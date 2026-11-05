@@ -4,9 +4,10 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -32,67 +33,25 @@ type Config struct {
 	Database DatabaseConfig `json:"database"`
 }
 
-func BaseDir() string {
-	exe, err := os.Executable()
-	if err != nil {
-		return "."
-	}
-	dir := filepath.Dir(exe)
-	if isGoRunDir(dir) {
-		return "." // throwaway `go run` binary → use CWD
-	}
-	return dir
-}
-
-// isGoRunDir reports whether dir is where `go run` parked its executable: under
-// the system temp dir (cache miss), or anywhere inside a Go build cache
-// (…/go-build/…, the cache-hit case — NOT under os.TempDir(), which is why the
-// old temp-only check failed intermittently). In both cases the binary is
-// throwaway, so config/data must resolve against the CWD.
-func isGoRunDir(dir string) bool {
-	if tmp := os.TempDir(); tmp != "" {
-		if rel, err := filepath.Rel(tmp, dir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return true
-		}
-	}
-	for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
-		if seg == "go-build" {
-			return true
-		}
-	}
-	return false
-}
-
-// Path returns the config file path. Resolution order:
-//  1. env MINISCA_CONFIG (explicit override)
-//  2. ./config.json in the current working directory (running from the project
-//     dir — robust no matter where `go run` placed the temp/cached binary)
-//  3. config.json next to the executable (a distributed binary keeps it beside)
-//
-// The first existing file wins. If none exist, the CWD path is returned so the
-// "not found" message points at the project dir the user most likely expected.
+// Path returns the config file path: env MINISCA_CONFIG (explicit override),
+// else ./config.json in the current working directory.
 func Path() string {
-	if v := strings.TrimSpace(os.Getenv("MINISCA_CONFIG")); v != "" {
+	if v := env("MINISCA_CONFIG"); v != "" {
 		return v
 	}
-	var candidates []string
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates, filepath.Join(cwd, "config.json"))
-	}
-	candidates = append(candidates, filepath.Join(BaseDir(), "config.json"))
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
-	}
-	return candidates[0]
+	return "config.json"
 }
 
-// Load reads and parses the config file. Missing or malformed files are
-// errors — fail loud, silent zero configs hide typos.
+// Load reads and parses the config file. A missing file is NOT an error — it
+// yields a zero Config so pure env-var mode (MINISCA_*) works without a file.
+// An existing-but-unreadable or malformed file IS an error: that's a real
+// typo, fail loud. Missing required fields are caught by ResolveLLM, not here.
 func Load() (Config, error) {
 	p := Path()
 	b, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Config{}, nil
+	}
 	if err != nil {
 		return Config{}, fmt.Errorf("read config %s: %w", p, err)
 	}

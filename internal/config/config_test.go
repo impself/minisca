@@ -3,7 +3,6 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -41,22 +40,10 @@ func TestPath(t *testing.T) {
 		}
 	})
 
-	t.Run("cwd config.json picked when file exists", func(t *testing.T) {
+	t.Run("defaults to relative config.json", func(t *testing.T) {
 		clearLLMEnv(t)
-		dir := t.TempDir()
-		writeFile(t, filepath.Join(dir, "config.json"), "{}")
-		t.Chdir(dir)
-		if want, got := filepath.Join(dir, "config.json"), Path(); got != want {
-			t.Errorf("Path() = %q, want %q", got, want)
-		}
-	})
-
-	t.Run("falls back to cwd path when no file exists", func(t *testing.T) {
-		clearLLMEnv(t)
-		dir := t.TempDir()
-		t.Chdir(dir)
-		if want, got := filepath.Join(dir, "config.json"), Path(); got != want {
-			t.Errorf("Path() = %q, want %q", got, want)
+		if got := Path(); got != "config.json" {
+			t.Errorf("Path() = %q, want %q", got, "config.json")
 		}
 	})
 }
@@ -64,8 +51,7 @@ func TestPath(t *testing.T) {
 func TestLoad(t *testing.T) {
 	t.Run("parses llm and database sections", func(t *testing.T) {
 		clearLLMEnv(t)
-		dir := t.TempDir()
-		cfgPath := filepath.Join(dir, "config.json")
+		cfgPath := filepath.Join(t.TempDir(), "config.json")
 		writeFile(t, cfgPath, `{
 			"llm": {
 				"base_url": "https://api.example.com",
@@ -101,11 +87,15 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
-	t.Run("missing file errors", func(t *testing.T) {
+	t.Run("missing file yields zero config, not an error", func(t *testing.T) {
 		clearLLMEnv(t)
 		t.Setenv("MINISCA_CONFIG", filepath.Join(t.TempDir(), "nope.json"))
-		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "read config") {
-			t.Errorf("Load() error = %v, want it to mention 'read config'", err)
+		c, err := Load()
+		if err != nil {
+			t.Fatalf("Load() error = %v, want nil (env-only mode)", err)
+		}
+		if c != (Config{}) {
+			t.Errorf("Load() = %+v, want zero Config", c)
 		}
 	})
 
@@ -118,6 +108,29 @@ func TestLoad(t *testing.T) {
 			t.Errorf("Load() error = %v, want it to mention 'parse config'", err)
 		}
 	})
+}
+
+// TestEnvOnlyMode is the CI contract: no config.json anywhere, everything
+// comes from MINISCA_* env vars. Load must not error.
+func TestEnvOnlyMode(t *testing.T) {
+	clearLLMEnv(t)
+	t.Chdir(t.TempDir()) // no config.json here
+	t.Setenv("MINISCA_BASE_URL", "https://env.example.com")
+	t.Setenv("MINISCA_API_KEY", "env-key")
+	t.Setenv("MINISCA_MODEL", "env-model")
+
+	c, err := Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v, want nil in env-only mode", err)
+	}
+	llm, err := c.ResolveLLM()
+	if err != nil {
+		t.Fatalf("ResolveLLM() error = %v", err)
+	}
+	want := LLMConfig{BaseURL: "https://env.example.com", APIKey: "env-key", Model: "env-model", Timeout: DefaultLLMTimeoutSeconds}
+	if llm != want {
+		t.Errorf("ResolveLLM() = %+v, want %+v", llm, want)
+	}
 }
 
 func TestResolveLLM(t *testing.T) {
@@ -142,10 +155,10 @@ func TestResolveLLM(t *testing.T) {
 		{
 			name: "env-only config works",
 			env: map[string]string{
-				"MINISCA_BASE_URL":         "https://env",
-				"MINISCA_API_KEY":          "env-key",
-				"MINISCA_MODEL":            "env-model",
-				"MINISCA_TIMEOUT_SECONDS":  "120",
+				"MINISCA_BASE_URL":        "https://env",
+				"MINISCA_API_KEY":         "env-key",
+				"MINISCA_MODEL":           "env-model",
+				"MINISCA_TIMEOUT_SECONDS": "120",
 			},
 			want: LLMConfig{BaseURL: "https://env", APIKey: "env-key", Model: "env-model", Timeout: 120},
 		},
@@ -213,31 +226,6 @@ func TestResolveDSN(t *testing.T) {
 			}
 			if got := (Config{Database: tt.file}).ResolveDSN(); got != tt.want {
 				t.Errorf("ResolveDSN() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestIsGoRunDir(t *testing.T) {
-	goBuildPath := "/home/u/.cache/go-build/1/2/3"
-	normalDir := "/usr/local/bin"
-	if runtime.GOOS == "windows" {
-		goBuildPath = `C:\Users\u\AppData\Local\go-build\1\2\3`
-		normalDir = `C:\Program Files\app\bin`
-	}
-	tests := []struct {
-		name string
-		dir  string
-		want bool
-	}{
-		{"under system temp", filepath.Join(os.TempDir(), "go-build123", "b001"), true},
-		{"inside go build cache", goBuildPath, true},
-		{"normal install dir", normalDir, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isGoRunDir(tt.dir); got != tt.want {
-				t.Errorf("isGoRunDir(%q) = %v, want %v", tt.dir, got, tt.want)
 			}
 		})
 	}

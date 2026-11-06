@@ -8,6 +8,8 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # postgres:18 的 PGDATA 位于 /var/lib/postgresql/18/docker，镜像声明卷为
+      # /var/lib/postgresql；挂到旧路径 /var/lib/postgresql/data 会生成匿名卷。
+      - pgdata:/var/lib/postgresql
 volumes:
   pgdata:

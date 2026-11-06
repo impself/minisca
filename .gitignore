@@ -1,4 +1,8 @@
 *.exe
 .env
-data/
 config.json
+
+# 本地运行数据整体忽略；验收与实验记录通过例外纳入版本库。
+data/*
+!data/acceptance/
+!data/experiments/

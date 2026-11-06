@@ -3,9 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/llm"
 	"log"
-	"minisca/internal/config"
-	"minisca/internal/llm"
 	"os"
 	"time"
 )

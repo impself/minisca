@@ -1,0 +1,143 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"minisca/internal/config"
+	"net/http"
+	"strings"
+	"time"
+)
+
+type Client struct { /* cfg + http.Client */
+	llmConfig config.LLMConfig
+	client    http.Client
+}
+
+func New(cfg config.LLMConfig) *Client {
+	return &Client{
+		llmConfig: cfg,
+		client: http.Client{
+			Timeout: time.Duration(cfg.Timeout) * time.Second,
+		},
+	}
+}
+
+type Reply struct {
+	Content          string
+	PromptTokens     int
+	CompletionTokens int
+}
+
+// APIError 表示服务端明确拒绝（HTTP 4xx/5xx），Message 优先取响应体里的
+// error.message，解析不出则截取响应体前 200 字符兜底。
+// 调用方用 errors.As(err, &apiErr) 识别，与网络/超时错误区分开。
+type APIError struct {
+	StatusCode int
+	Message    string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("LLM 请求失败 (HTTP %d): %s", e.StatusCode, e.Message)
+}
+
+// chatRequest / chatResponse 是 OpenAI 兼容 chat/completions 协议的最小子集。
+type chatRequest struct {
+	Model    string        `json:"model"`
+	Messages []chatMessage `json:"messages"`
+}
+
+type chatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"usage"`
+}
+
+// apiErrorResponse 是 OpenAI 兼容的错误负载：{"error":{"message":"..."}}
+type apiErrorResponse struct {
+	Error struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// endpoint 在 base_url 后拼 /chat/completions；TrimRight 防配置末尾多斜杠。
+func (c *Client) endpoint() string {
+	return strings.TrimRight(c.llmConfig.BaseURL, "/") + "/chat/completions"
+}
+
+// Chat 发一次非流式请求；错误要分类：网络/超时 vs HTTP 4xx/5xx（解析 error.message）
+func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
+	payload, err := json.Marshal(chatRequest{
+		Model:    c.llmConfig.Model,
+		Messages: []chatMessage{{Role: "user", Content: userPrompt}},
+	})
+	if err != nil {
+		return Reply{}, fmt.Errorf("marshal request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
+	if err != nil {
+		return Reply{}, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		// 网络层失败：DNS/连接拒绝/超时/ctx取消。%w 保留错误链，
+		// 调用方可 errors.Is(err, context.DeadlineExceeded) 细分。
+		return Reply{}, fmt.Errorf("llm request failed (network/timeout): %w", err)
+	}
+	defer resp.Body.Close()
+
+	// body 只读一次，错误分支和成功分支共用
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return Reply{}, fmt.Errorf("read response: %w", err)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var ae apiErrorResponse
+		msg := truncate(body, 200)
+		if json.Unmarshal(body, &ae) == nil && ae.Error.Message != "" {
+			msg = ae.Error.Message
+		}
+		return Reply{}, &APIError{StatusCode: resp.StatusCode, Message: msg}
+	}
+
+	var cr chatResponse
+	if err := json.Unmarshal(body, &cr); err != nil {
+		return Reply{}, fmt.Errorf("parse response: %w", err)
+	}
+	if len(cr.Choices) == 0 {
+		return Reply{}, fmt.Errorf("llm response has no choices (body: %s)", truncate(body, 200))
+	}
+
+	return Reply{
+		Content:          cr.Choices[0].Message.Content,
+		PromptTokens:     cr.Usage.PromptTokens,
+		CompletionTokens: cr.Usage.CompletionTokens,
+	}, nil
+}
+
+// truncate 截断非 JSON 的错误响应体（如 502 的 HTML 错误页），别灌满日志。
+func truncate(b []byte, n int) string {
+	if len(b) > n {
+		return string(b[:n]) + "..."
+	}
+	return string(b)
+}

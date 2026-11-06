@@ -28,12 +28,15 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "llm":
-		if len(os.Args) >= 3 && os.Args[2] == "test" {
+		if len(os.Args) == 3 && os.Args[2] == "test" {
 			runLLMTest()
 			return
 		}
 	case "help":
-		usage()
+		if len(os.Args) == 2 {
+			usage()
+			return
+		}
 	}
 	usage()
 	os.Exit(2)

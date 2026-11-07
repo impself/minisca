@@ -6,3 +6,4 @@ config.json
 data/*
 !data/acceptance/
 !data/experiments/
+openCode/

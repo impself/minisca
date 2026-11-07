@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/workspace"
 	"log"
 	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -20,6 +24,8 @@ func usage() {
 命令:
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
   db migrate  执行未应用的数据库迁移
+  task create --zip <file> --goal <text>
+              安全导入源码 ZIP 并创建 Task
   help        显示本帮助`)
 }
 
@@ -37,6 +43,11 @@ func main() {
 	case "db":
 		if len(os.Args) == 3 && os.Args[2] == "migrate" {
 			runDBMigrate()
+			return
+		}
+	case "task":
+		if len(os.Args) >= 3 && os.Args[2] == "create" {
+			runTaskCreate(os.Args[3:])
 			return
 		}
 	case "help":
@@ -118,4 +129,80 @@ func runDBMigrate() {
 	for _, m := range applied {
 		fmt.Printf("已应用: %03d_%s\n", m.Version, m.Name)
 	}
+}
+
+// runTaskCreate 实现导入目录协议（方案 A）：
+// 插入 importing 行 → staging 目录导入校验 → 原子 rename 发布 source/ →
+// 写 manifest.json → 更新 ready。任何失败：行标记 failed + 删除整个 task 目录。
+// 崩溃窗口（进程被杀）：行停在 importing，无孤儿"ready"假象，目录可整体删除重建。
+func runTaskCreate(args []string) {
+	fs := flag.NewFlagSet("task create", flag.ContinueOnError)
+	zipPath := fs.String("zip", "", "ZIP 源码包路径")
+	goal := fs.String("goal", "", "审计目标描述")
+	if err := fs.Parse(args); err != nil {
+		usage()
+		os.Exit(2)
+	}
+	if *zipPath == "" || *goal == "" || fs.NArg() != 0 {
+		usage()
+		os.Exit(2)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	task, err := st.CreateTask(ctx, *goal)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	taskDir := filepath.Join("data", "tasks", strconv.FormatInt(task.ID, 10))
+	staging := filepath.Join(taskDir, "source.staging")
+	// DB 里保存的路径统一用 `/` 分隔，与 taskDir 单一来源，避免两处手写漂移。
+	relSource := filepath.ToSlash(filepath.Join(taskDir, "source"))
+
+	// fail 统一失败路径：登记失败原因（尽力而为）→ 清理目录 → 退出 1。
+	// MarkTaskFailed 也失败时行留在 importing，等同崩溃窗口语义；但若行实际
+	// 已 ready（UPDATE 已提交但响应丢失），删除目录会制造"ready 却无源码"的
+	// 假象，此时保留目录待人工核对。
+	fail := func(err error) {
+		if ferr := st.MarkTaskFailed(ctx, task.ID, err.Error()); ferr != nil {
+			if g, gerr := st.GetTask(ctx, task.ID); gerr == nil && g.ImportStatus == "ready" {
+				fmt.Fprintf(os.Stderr, "task %d 可能已 ready（登记失败: %v）；目录保留待人工核对\n", task.ID, ferr)
+				os.Exit(1)
+			}
+		}
+		_ = os.RemoveAll(taskDir)
+		fmt.Fprintf(os.Stderr, "task %d 导入失败: %v\n", task.ID, err)
+		os.Exit(1)
+	}
+
+	snap, err := workspace.ImportZip(*zipPath, staging, workspace.DefaultLimits())
+	if err != nil {
+		fail(err)
+	}
+	// 同卷 rename：要么出现完整的 source/，要么什么都没有。
+	if err := os.Rename(staging, filepath.Join(taskDir, "source")); err != nil {
+		fail(fmt.Errorf("publish source dir: %w", err))
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "manifest.json"), snap.JSON, 0o644); err != nil {
+		fail(fmt.Errorf("write manifest: %w", err))
+	}
+	if err := st.MarkTaskReady(ctx, task.ID, relSource, snap.Digest); err != nil {
+		fail(err)
+	}
+
+	fmt.Printf("Task 已创建: id=%d 状态=ready 文件数=%d 快照摘要=%s...\n",
+		task.ID, len(snap.Files), snap.Digest[:16])
+	fmt.Printf("源码目录: %s\n", relSource)
 }

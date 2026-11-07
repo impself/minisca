@@ -2,12 +2,9 @@ package store
 
 import (
 	"context"
-	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // TestLoadMigrations 验证迁移文件的解析规则：按版本排序、拒绝重复版本与非法命名。
@@ -57,44 +54,10 @@ func TestLoadMigrations(t *testing.T) {
 
 // TestMigrateIntegration 在真实 PostgreSQL 上验证迁移器的核心承诺（验证项 T02）：
 // 首次按序应用、重复执行是 no-op、多语句迁移可用、已应用迁移被篡改时失败、
-// 数据库中存在二进制没有的版本时失败。
-//
-// 隔离方式：minisca 角色无 CREATEDB 权限，因此使用独立 schema + search_path，
-// 结束时 DROP SCHEMA 清理。跳过条件：未设置 MINISCA_TEST_PG_DSN。
+// 数据库中存在二进制没有的版本时失败。隔离方式见 newSchemaPool。
 func TestMigrateIntegration(t *testing.T) {
-	dsn := os.Getenv("MINISCA_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("set MINISCA_TEST_PG_DSN to run the real-PostgreSQL integration test")
-	}
+	pool := newSchemaPool(t)
 	ctx := context.Background()
-
-	admin, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatalf("connect admin pool: %v", err)
-	}
-	defer admin.Close()
-
-	const schema = "minisca_migrate_test"
-	if _, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
-		t.Fatalf("drop old schema: %v", err)
-	}
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatalf("create schema: %v", err)
-	}
-	defer admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
-
-	// 独立连接池，search_path 指向测试 schema：迁移器内的未限定表名都落在其中。
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		t.Fatalf("parse dsn: %v", err)
-	}
-	cfg.ConnConfig.RuntimeParams["search_path"] = schema
-	cfg.MaxConns = 2
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatalf("create test pool: %v", err)
-	}
-	defer pool.Close()
 
 	list := []migration{
 		{Version: 1, Name: "first", SQL: "CREATE TABLE t1 (i INT); INSERT INTO t1 VALUES (1);", Checksum: "c1"},

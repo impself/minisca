@@ -139,12 +139,18 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, ms []migration) ([]migrati
 	for _, m := range ms {
 		byVersion[m.Version] = m
 	}
-	for v, checksum := range applied {
+	// 校验按版本升序：map 迭代顺序随机，会导致报错内容不可复现。
+	appliedVersions := make([]int64, 0, len(applied))
+	for v := range applied {
+		appliedVersions = append(appliedVersions, v)
+	}
+	sort.Slice(appliedVersions, func(i, j int) bool { return appliedVersions[i] < appliedVersions[j] })
+	for _, v := range appliedVersions {
 		m, ok := byVersion[v]
 		if !ok {
 			return nil, fmt.Errorf("applied migration %d missing from binary; refusing to continue", v)
 		}
-		if m.Checksum != checksum {
+		if m.Checksum != applied[v] {
 			return nil, fmt.Errorf("migration %03d_%s changed after being applied; refusing to run", v, m.Name)
 		}
 	}

@@ -26,10 +26,18 @@ func New(cfg config.LLMConfig) *Client {
 	}
 }
 
+// Usage 是服务端报告的一次调用 token 用量，字段语义见 Reply.Usage。
+type Usage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+}
+
 type Reply struct {
-	Content          string
-	PromptTokens     int
-	CompletionTokens int
+	Content string
+	// Usage 为 nil 表示服务端响应中没有 usage 对象（未知），不能伪造为 0；
+	// 对象存在但数值为 0 表示服务端明确报告的零。P1 保存调用记录时，
+	// usage_status=unknown/known 由 nil 与否推导（见 MVP 文档 §7.3）。
+	Usage *Usage
 }
 
 // APIError 表示服务端明确拒绝（HTTP 4xx/5xx），Message 优先取响应体里的
@@ -61,10 +69,8 @@ type chatResponse struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
-	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-	} `json:"usage"`
+	// 指针：nil = 响应体没有 usage 对象，与对象存在但数值为 0 区分。
+	Usage *Usage `json:"usage"`
 }
 
 // apiErrorResponse 是 OpenAI 兼容的错误负载：{"error":{"message":"..."}}
@@ -128,9 +134,8 @@ func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
 	}
 
 	return Reply{
-		Content:          cr.Choices[0].Message.Content,
-		PromptTokens:     cr.Usage.PromptTokens,
-		CompletionTokens: cr.Usage.CompletionTokens,
+		Content: cr.Choices[0].Message.Content,
+		Usage:   cr.Usage,
 	}, nil
 }
 

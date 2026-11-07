@@ -43,7 +43,8 @@ func main() {
 }
 
 // runLLMTest: config.Load → ResolveLLM → llm.New → 计时调 Chat →
-// 打四行：模型名 / 回复(截断200字符) / 耗时ms / token用量；错误→stderr+exit 1
+// 打四行：模型名 / 回复(截断200字符) / 耗时ms / token用量（区分 known/unknown）；
+// 错误→stderr+exit 1
 func runLLMTest() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -65,7 +66,11 @@ func runLLMTest() {
 	fmt.Printf("模型:   %s\n", llmCfg.Model)
 	fmt.Printf("回复:   %s\n", truncateRunes(reply.Content, 200))
 	fmt.Printf("耗时:   %v\n", time.Since(start).Round(time.Millisecond))
-	fmt.Printf("token:  prompt=%d completion=%d\n", reply.PromptTokens, reply.CompletionTokens)
+	if reply.Usage != nil {
+		fmt.Printf("token:  prompt=%d completion=%d (usage: known)\n", reply.Usage.PromptTokens, reply.Usage.CompletionTokens)
+	} else {
+		fmt.Printf("token:  usage unknown（服务端未返回 usage 对象）\n")
+	}
 }
 
 // truncateRunes 按 rune 截断——中文按字节切会切出乱码。

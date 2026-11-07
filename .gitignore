@@ -2,6 +2,10 @@
 .env
 config.json
 
+# 开发语料的运行产物（shop.db、__pycache__）不入库；语料源码入库。
+benchmarks/dev/*/shop.db
+benchmarks/dev/*/__pycache__/
+
 # 本地运行数据整体忽略；验收与实验记录通过例外纳入版本库。
 data/*
 !data/acceptance/

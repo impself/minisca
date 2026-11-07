@@ -2,9 +2,16 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// ErrTaskNotFound 表示查询的 Task 不存在。CLI 层用它给出面向用户的提示，
+// 避免把 pgx 的驱动错误类型暴露到上层。
+var ErrTaskNotFound = errors.New("task not found")
 
 // Task 对应 tasks 表（MVP 文档 §5.1）。SourcePath/SourceDigest/ImportError
 // 用指针表达 NULL：importing 阶段三者均为 nil。
@@ -72,20 +79,58 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id int64, importErr string) 
 	return nil
 }
 
-// GetTask 按 ID 查询 Task；不存在返回错误。
+// GetTask 按 ID 查询 Task；不存在时返回包装了 ErrTaskNotFound 的错误。
 func (s *Store) GetTask(ctx context.Context, id int64) (Task, error) {
 	row := s.pool.QueryRow(ctx,
 		`SELECT id, goal, import_status, source_path, source_digest, import_error, created_at
 		 FROM tasks WHERE id = $1`, id,
 	)
-	return scanTask(row)
+	t, err := scanTask(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Task{}, fmt.Errorf("get task %d: %w", id, ErrTaskNotFound)
+	}
+	return t, err
 }
 
-func scanTask(row interface {
+// ListTasks 按创建顺序返回全部 Task。M2 起 run 存在后，task list 在 CLI 层
+// 关联最近一次 run；本方法保持单一职责，只查 tasks。
+func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, goal, import_status, source_path, source_digest, import_error, created_at
+		 FROM tasks ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
+	defer rows.Close()
+
+	var tasks []Task
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
+	return tasks, nil
+}
+
+// rowScanner 是 pgx.Row（QueryRow 单行）与 pgx.Rows（查询迭代）共有的
+// 扫描接口；scanTask 只依赖它，两种行类型走同一份列序映射。
+type rowScanner interface {
 	Scan(dest ...any) error
-}) (Task, error) {
+}
+
+// scanTask 把一行 tasks 记录填入 Task。列序与本文件各 SELECT 的列序
+// 一一对应（id, goal, import_status, source_path, source_digest,
+// import_error, created_at），任一侧改动必须同步另一侧。
+func scanTask(row rowScanner) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus,
+		&t.SourcePath, &t.SourceDigest, &t.ImportError, &t.CreatedAt)
 	if err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
 	}

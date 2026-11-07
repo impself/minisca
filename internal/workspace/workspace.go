@@ -55,6 +55,21 @@ type manifestFile struct {
 	Files []FileEntry `json:"files"`
 }
 
+// ReadManifest 解析 manifest.json（由 ImportZip 生成、导入完成时随源码发布）。
+// 布局契约：manifest.json 与 source/ 目录同级（不在其内部），路径由调用方拼出。
+// 只负责解析；清单与磁盘内容的一致性核对属于后续阶段的引用校验器。
+func ReadManifest(path string) ([]FileEntry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	var m manifestFile
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("parse manifest %s: %w", path, err)
+	}
+	return m.Files, nil
+}
+
 // ImportZip 校验并解压 zipPath 到 stagingDir，返回快照清单。
 // stagingDir 必须是专用暂存目录：任何错误发生时由调用方整体删除，
 // 不产生部分可见的正式快照。至少要求一个文件条目。

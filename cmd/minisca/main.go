@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/impself/minisca/internal/config"
@@ -26,6 +27,9 @@ func usage() {
   db migrate  执行未应用的数据库迁移
   task create --zip <file> --goal <text>
               安全导入源码 ZIP 并创建 Task
+  task list   列出全部 Task 与导入状态
+  task show <taskID>
+              查询 Task 目标、源码摘要与文件清单
   help        显示本帮助`)
 }
 
@@ -46,9 +50,22 @@ func main() {
 			return
 		}
 	case "task":
-		if len(os.Args) >= 3 && os.Args[2] == "create" {
-			runTaskCreate(os.Args[3:])
-			return
+		if len(os.Args) >= 3 {
+			switch os.Args[2] {
+			case "create":
+				runTaskCreate(os.Args[3:])
+				return
+			case "list":
+				if len(os.Args) == 3 {
+					runTaskList()
+					return
+				}
+			case "show":
+				if len(os.Args) == 4 {
+					runTaskShow(os.Args[3])
+					return
+				}
+			}
 		}
 	case "help":
 		if len(os.Args) == 2 {
@@ -205,4 +222,99 @@ func runTaskCreate(args []string) {
 	fmt.Printf("Task 已创建: id=%d 状态=ready 文件数=%d 快照摘要=%s...\n",
 		task.ID, len(snap.Files), snap.Digest[:16])
 	fmt.Printf("源码目录: %s\n", relSource)
+}
+
+// runTaskList: 全部 Task 一览。M2 起 run 存在后在每行附加最近一次 run 状态。
+func runTaskList() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	tasks, err := st.ListTasks(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(tasks) == 0 {
+		fmt.Println("尚无 Task（用 task create 导入源码）")
+		return
+	}
+	fmt.Printf("%-4s %-10s %-20s %s\n", "ID", "状态", "创建时间", "目标")
+	for _, t := range tasks {
+		fmt.Printf("%-4d %-10s %-20s %s\n",
+			t.ID, t.ImportStatus,
+			t.CreatedAt.Local().Format("2006-01-02 15:04"),
+			truncateRunes(t.Goal, 40))
+	}
+}
+
+// runTaskShow: 单个 Task 详情 + manifest 文件清单（存在时）。
+func runTaskShow(idArg string) {
+	id, err := strconv.ParseInt(idArg, 10, 64)
+	if err != nil {
+		usage()
+		os.Exit(2)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	task, err := st.GetTask(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrTaskNotFound) {
+			fmt.Fprintf(os.Stderr, "task %d 不存在\n", id)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		os.Exit(1)
+	}
+
+	fmt.Printf("Task %d\n", task.ID)
+	fmt.Printf("状态:     %s\n", task.ImportStatus)
+	fmt.Printf("目标:     %s\n", task.Goal)
+	fmt.Printf("创建时间: %s\n", task.CreatedAt.Local().Format("2006-01-02 15:04:05"))
+	if task.SourcePath != nil {
+		fmt.Printf("源码目录: %s\n", *task.SourcePath)
+	}
+	if task.SourceDigest != nil {
+		fmt.Printf("快照摘要: %s...\n", (*task.SourceDigest)[:16])
+	}
+	if task.ImportError != nil {
+		fmt.Printf("失败原因: %s\n", *task.ImportError)
+	}
+	if task.SourcePath == nil {
+		return // importing/failed：没有可展示的清单
+	}
+
+	manifestPath := filepath.Join(filepath.Dir(filepath.FromSlash(*task.SourcePath)), "manifest.json")
+	entries, err := workspace.ReadManifest(manifestPath)
+	if err != nil {
+		fmt.Printf("文件清单: 不可用（%v）\n", err)
+		return
+	}
+	fmt.Printf("文件清单: %d 个文件\n", len(entries))
+	const maxShow = 50
+	for i, e := range entries {
+		if i >= maxShow {
+			fmt.Printf("  ... 其余 %d 个文件省略\n", len(entries)-maxShow)
+			return
+		}
+		fmt.Printf("  %-48s %8d B\n", e.Path, e.Bytes)
+	}
 }

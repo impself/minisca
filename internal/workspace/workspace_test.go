@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,32 @@ func TestImportZipHappyPath(t *testing.T) {
 	sum := sha256.Sum256(snap.JSON)
 	if snap.Digest != hex.EncodeToString(sum[:]) {
 		t.Errorf("digest %s does not match sha256 of manifest JSON", snap.Digest)
+	}
+}
+
+// TestManifestRoundTrip 验证 ReadManifest 能无损读回 ImportZip 生成的清单
+// （写侧与读侧的 JSON schema 一致，这是 manifest 布局契约的一半）。
+func TestManifestRoundTrip(t *testing.T) {
+	zipPath := writeZip(t, []zEntry{
+		{name: "a.py", content: "x"},
+		{name: "d/b.py", content: "yy"},
+	})
+	dir := t.TempDir()
+	snap, err := ImportZip(zipPath, filepath.Join(dir, "staging"), smallLimits())
+	if err != nil {
+		t.Fatalf("ImportZip: %v", err)
+	}
+	manifestPath := filepath.Join(dir, "manifest.json") // 与 source/ 同级
+	if err := os.WriteFile(manifestPath, snap.JSON, 0o644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+
+	got, err := ReadManifest(manifestPath)
+	if err != nil {
+		t.Fatalf("ReadManifest: %v", err)
+	}
+	if !reflect.DeepEqual(got, snap.Files) {
+		t.Errorf("round-trip mismatch:\ngot  %+v\nwant %+v", got, snap.Files)
 	}
 }
 

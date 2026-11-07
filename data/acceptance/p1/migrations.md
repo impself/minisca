@@ -49,6 +49,32 @@ $ MINISCA_TEST_PG_DSN=<dsn> go test ./internal/store/ -count=1 -v
 隔离方式：minisca 角色无 CREATEDB，集成测试使用独立 schema + search_path，结束
 DROP SCHEMA 清理；测试库内无残留（可复核：`select schema_name from information_schema.schemata;`）。
 
+## 2026-11-08 修订：Task ID 改用 uuidv7（决策 A1/B1，学习者裁决）
+
+背景：M1-S1 期间 AI 在学习者未裁决的情况下按推荐实现了 BIGINT IDENTITY（违反
+选择题规则，规则已于同日增补"未裁决不得先行实现"）。学习者裁决改用 UUID：
+- A1 迁移路径：重写 001 + 重置 dev 库。前提已核实：含 001 的提交（d14a5ad）未推送，
+  无第二个环境消费该历史；推送后 001 即为不可变历史。
+- B1 变体：`UUID PRIMARY KEY DEFAULT uuidv7()`（PG 18 内置，时间有序，零客户端依赖）；
+  Go 侧以 string 承载，SQL 内显式 `::uuid`/`::text` cast；`ListTasks` 排序改
+  `created_at, id`——uuidv7 仅保证单后端内单调，并发写入无全局顺序保证，
+  排序语义以 created_at 为准、id 作确定性 tiebreak。
+
+重放证据（真实命令）：
+
+```
+$ rm -rf data/tasks && psql <dsn> -c "DROP TABLE IF EXISTS tasks, schema_migrations;"
+$ go run ./cmd/minisca db migrate
+已应用: 001_create_tasks
+$ go run ./cmd/minisca task create --zip data/tmp-imports/corpus-vuln.zip …
+Task 已创建: id=01a1b6df-47a7-7516-b1de-88356d383403 状态=ready 文件数=4 快照摘要=e2441cdc495546a2...
+（两个语料 Task 重导成功；快照摘要与重置前完全一致——清单确定性跨重放成立）
+$ ./main.exe task show 42        # 非法 ID
+exit=2                           # 用编译产物验证；go run 会把子进程非零码统一包成 1
+```
+
+本文件前述 BIGINT 时代的记录为当时真实行为，保留不改。
+
 ## 结果
 
 - 状态：通过

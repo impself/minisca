@@ -12,7 +12,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 )
 
@@ -117,6 +116,28 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
+// isUUIDText 做 8-4-4-4-12 十六进制的轻量格式校验，把参数错误挡在数据库
+// 请求前（退出码 2）；真正的合法性由 SQL 侧的 ::uuid cast 保证。
+func isUUIDText(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+			if !isHex {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // runDBMigrate: config.Load → ResolveDSN → store.Connect → Migrate →
 // 打印本次应用的迁移；无待应用时输出已是最新。错误→stderr+exit 1。
 // Ctrl+C 中途杀进程也安全：单事务迁移，数据库会回滚到执行前状态。
@@ -183,7 +204,7 @@ func runTaskCreate(args []string) {
 		os.Exit(1)
 	}
 
-	taskDir := filepath.Join("data", "tasks", strconv.FormatInt(task.ID, 10))
+	taskDir := filepath.Join("data", "tasks", task.ID)
 	staging := filepath.Join(taskDir, "source.staging")
 	// DB 里保存的路径统一用 `/` 分隔，与 taskDir 单一来源，避免两处手写漂移。
 	relSource := filepath.ToSlash(filepath.Join(taskDir, "source"))
@@ -195,12 +216,12 @@ func runTaskCreate(args []string) {
 	fail := func(err error) {
 		if ferr := st.MarkTaskFailed(ctx, task.ID, err.Error()); ferr != nil {
 			if g, gerr := st.GetTask(ctx, task.ID); gerr == nil && g.ImportStatus == "ready" {
-				fmt.Fprintf(os.Stderr, "task %d 可能已 ready（登记失败: %v）；目录保留待人工核对\n", task.ID, ferr)
+				fmt.Fprintf(os.Stderr, "task %s 可能已 ready（登记失败: %v）；目录保留待人工核对\n", task.ID, ferr)
 				os.Exit(1)
 			}
 		}
 		_ = os.RemoveAll(taskDir)
-		fmt.Fprintf(os.Stderr, "task %d 导入失败: %v\n", task.ID, err)
+		fmt.Fprintf(os.Stderr, "task %s 导入失败: %v\n", task.ID, err)
 		os.Exit(1)
 	}
 
@@ -219,7 +240,7 @@ func runTaskCreate(args []string) {
 		fail(err)
 	}
 
-	fmt.Printf("Task 已创建: id=%d 状态=ready 文件数=%d 快照摘要=%s...\n",
+	fmt.Printf("Task 已创建: id=%s 状态=ready 文件数=%d 快照摘要=%s...\n",
 		task.ID, len(snap.Files), snap.Digest[:16])
 	fmt.Printf("源码目录: %s\n", relSource)
 }
@@ -247,19 +268,18 @@ func runTaskList() {
 		fmt.Println("尚无 Task（用 task create 导入源码）")
 		return
 	}
-	fmt.Printf("%-4s %-10s %-20s %s\n", "ID", "状态", "创建时间", "目标")
+	fmt.Printf("%-38s %-10s %-16s %s\n", "ID", "状态", "创建时间", "目标")
 	for _, t := range tasks {
-		fmt.Printf("%-4d %-10s %-20s %s\n",
+		fmt.Printf("%-38s %-10s %-16s %s\n",
 			t.ID, t.ImportStatus,
 			t.CreatedAt.Local().Format("2006-01-02 15:04"),
-			truncateRunes(t.Goal, 40))
+			truncateRunes(t.Goal, 30))
 	}
 }
 
 // runTaskShow: 单个 Task 详情 + manifest 文件清单（存在时）。
-func runTaskShow(idArg string) {
-	id, err := strconv.ParseInt(idArg, 10, 64)
-	if err != nil {
+func runTaskShow(id string) {
+	if !isUUIDText(id) {
 		usage()
 		os.Exit(2)
 	}
@@ -278,14 +298,14 @@ func runTaskShow(idArg string) {
 	task, err := st.GetTask(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrTaskNotFound) {
-			fmt.Fprintf(os.Stderr, "task %d 不存在\n", id)
+			fmt.Fprintf(os.Stderr, "task %s 不存在\n", id)
 		} else {
 			fmt.Fprintln(os.Stderr, err)
 		}
 		os.Exit(1)
 	}
 
-	fmt.Printf("Task %d\n", task.ID)
+	fmt.Printf("Task %s\n", task.ID)
 	fmt.Printf("状态:     %s\n", task.ImportStatus)
 	fmt.Printf("目标:     %s\n", task.Goal)
 	fmt.Printf("创建时间: %s\n", task.CreatedAt.Local().Format("2006-01-02 15:04:05"))

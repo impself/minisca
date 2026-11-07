@@ -10,7 +10,7 @@
 
 minisca 是使用 Go 开发的 LLM 多 Agent 代码审计内核。用户通过 CLI 导入代码仓库，系统在预算限制内只读调查源码，生成接口资产清单、带文件与行号证据的缺陷结论、独立复核结果和 Markdown 报告。
 
-项目借鉴 CodeScan-Artex 的工具循环、planner/worker 编排、探索图、资产图和独立复核思想，由学习者设计并重新实现。参考源码只用于阅读和记录事实，不复制代码、注释或提示词原文；当前仓库不包含参考项目代码。若后续确实复制了参考代码，先登记来源与许可，并将相关文件和分发方式改为 AGPL-3.0。README 标注参考项目、参考提交和复用内容；公开发布前核对许可与署名要求。
+项目借鉴 CodeScan-Artex 的工具循环、planner/worker 编排、探索图、资产图和独立复核思想，由学习者主导设计并在 AI 辅助下重新实现。参考源码只用于阅读和记录事实，不复制代码、注释或提示词原文；当前仓库不包含参考项目代码。若后续确实复制了参考代码，先登记来源与许可，并将相关文件和分发方式改为 AGPL-3.0。README 标注参考项目、参考提交和复用内容；公开发布前核对许可与署名要求。
 
 面向 2027 届 Go 后端和 AI Agent 开发岗位。项目应当能够展示真实的持久化、并发执行、Agent 调查过程和可复算的实验结果。
 
@@ -56,7 +56,7 @@ minisca 是使用 Go 开发的 LLM 多 Agent 代码审计内核。用户通过 C
 |---|---|---|
 | `cmd/minisca/main.go` | `llm test`、帮助与退出码处理 | 真实模型调用成功；`help` 退出码 0，无参数、未知命令与多余参数退出码 2；自动测试待 P0 补充 |
 | `internal/config/config.go` | JSON 配置、环境变量覆盖、参数检查 | `go test ./internal/config/ -cover` 通过，覆盖率 97.4% |
-| `internal/llm/client.go` | 一次非流式模型请求、HTTP 错误处理、usage 读取 | 真实请求成功（glm-5.3-flash，3.153 秒，usage 18/48）；尚无单元测试，原始响应与未知 usage 处理待 P0–P1 补充 |
+| `internal/llm/client.go` | 一次非流式模型请求、HTTP 错误处理、usage 已知/未知区分 | 真实请求成功（glm-5.3-flash，最近一次 2.409 秒，usage 18/76，known）；错误配置真实请求返回 HTTP 401 APIError；单测覆盖 context 超时传播、usage 三种形态与 APIError 分类；原始响应保存待 P1 随数据库实现 |
 | `internal/config/config_test.go` | 配置相关测试 | `go test -race ./internal/config/` 通过（2.167 秒） |
 | `docker-compose.yml` | PostgreSQL 18 容器配置 | Docker 引擎未运行，容器路径未验证；卷路径已按 PostgreSQL 18 镜像规则修正 |
 | `go.mod` | Go 版本声明与模块路径 | Go 1.27.3 可用；gcc 15.2.0 支持 `go test -race` |
@@ -147,6 +147,8 @@ D20 检查 P4 是否通过；D24 检查 P5 是否通过。Java 启用条件为�
 **理解检查：** 说明配置优先级、HTTP 请求经过的位置、API 错误与网络错误的区别、超时如何结束。
 
 Day-0 基线（2026-11-07）：模块路径、gofmt、`help` 退出码和文档校验脚本已完成；真实模型调用与数据库连接已由当前代码验证。P0 仍需验证 context 超时传递、独立错误配置的明确错误，并生成 `data/acceptance/p0/` 记录。
+
+Day-1 收尾（2026-11-07）：`Reply.Usage` 改为指针，nil 表示服务端未返回 usage（未知），与显式零区分，`llm test` 输出 known/unknown；错误配置真实请求返回 HTTP 401 的明确错误；`internal/llm` 单测覆盖 context 超时传播、usage 三种形态与 APIError 分类。真实调用、错误请求、数据库连接与单测证据保存在 `data/acceptance/p0/`；PostgreSQL 连接以 psql 外部命令验证，Go 层连接在 M1 实现后补充程序级证据。
 
 ### 4.2 P1：任务与最小审计流程，16h
 

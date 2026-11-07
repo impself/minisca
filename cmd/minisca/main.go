@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
+	"github.com/impself/minisca/internal/store"
 	"log"
 	"os"
 	"time"
@@ -18,6 +19,7 @@ func usage() {
 
 命令:
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
+  db migrate  执行未应用的数据库迁移
   help        显示本帮助`)
 }
 
@@ -30,6 +32,11 @@ func main() {
 	case "llm":
 		if len(os.Args) == 3 && os.Args[2] == "test" {
 			runLLMTest()
+			return
+		}
+	case "db":
+		if len(os.Args) == 3 && os.Args[2] == "migrate" {
+			runDBMigrate()
 			return
 		}
 	case "help":
@@ -80,4 +87,35 @@ func truncateRunes(s string, n int) string {
 		return string(r[:n]) + "..."
 	}
 	return s
+}
+
+// runDBMigrate: config.Load → ResolveDSN → store.Connect → Migrate →
+// 打印本次应用的迁移；无待应用时输出已是最新。错误→stderr+exit 1。
+// Ctrl+C 中途杀进程也安全：单事务迁移，数据库会回滚到执行前状态。
+func runDBMigrate() {
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	applied, err := st.Migrate(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if len(applied) == 0 {
+		fmt.Println("数据库结构已是最新（无待应用迁移）")
+		return
+	}
+	for _, m := range applied {
+		fmt.Printf("已应用: %03d_%s\n", m.Version, m.Name)
+	}
 }

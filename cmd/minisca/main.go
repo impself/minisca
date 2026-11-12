@@ -5,14 +5,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/impself/minisca/internal/config"
-	"github.com/impself/minisca/internal/llm"
-	"github.com/impself/minisca/internal/store"
-	"github.com/impself/minisca/internal/workspace"
 	"log"
 	"os"
 	"path/filepath"
 	"time"
+	"uuid"
+
+	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/llm"
+	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/workspace"
 )
 
 func usage() {
@@ -22,6 +24,9 @@ func usage() {
   minisca <command> [args]
 
 命令:
+  review run --task <taskID> --allow-file <path> [--allow-file <path>] [--max-calls 4]
+              使用单 Agent 审查指定源码并保存技术报告
+  review show <runID>  导出报告、读取记录和调用用量
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
   db migrate  执行未应用的数据库迁移
   task create --zip <file> --goal <text>
@@ -38,6 +43,10 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "review":
+		if err := reviewCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
 	case "llm":
 		if len(os.Args) == 3 && os.Args[2] == "test" {
 			runLLMTest()
@@ -116,26 +125,13 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
-// isUUIDText 做 8-4-4-4-12 十六进制的轻量格式校验，把参数错误挡在数据库
-// 请求前（退出码 2）；真正的合法性由 SQL 侧的 ::uuid cast 保证。
+// 命令行只接受带连字符的 36 字符 UUID。
 func isUUIDText(s string) bool {
 	if len(s) != 36 {
 		return false
 	}
-	for i, c := range s {
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-			if !isHex {
-				return false
-			}
-		}
-	}
-	return true
+	_, err := uuid.Parse(s)
+	return err == nil
 }
 
 // runDBMigrate: config.Load → ResolveDSN → store.Connect → Migrate →
@@ -313,20 +309,22 @@ func runTaskShow(id string) {
 		fmt.Printf("源码目录: %s\n", *task.SourcePath)
 	}
 	if task.SourceDigest != nil {
-		fmt.Printf("快照摘要: %s...\n", (*task.SourceDigest)[:16])
+		fmt.Printf("快照摘要: %s\n", *task.SourceDigest)
 	}
 	if task.ImportError != nil {
 		fmt.Printf("失败原因: %s\n", *task.ImportError)
 	}
-	if task.SourcePath == nil {
-		return // importing/failed：没有可展示的清单
+	if task.ImportStatus != "ready" {
+		return
+	}
+	if task.SourcePath == nil || task.SourceDigest == nil {
+		log.Fatal("就绪任务缺少快照路径或摘要")
 	}
 
 	manifestPath := filepath.Join(filepath.Dir(filepath.FromSlash(*task.SourcePath)), "manifest.json")
-	entries, err := workspace.ReadManifest(manifestPath)
+	entries, err := workspace.ReadManifest(manifestPath, *task.SourceDigest)
 	if err != nil {
-		fmt.Printf("文件清单: 不可用（%v）\n", err)
-		return
+		log.Fatalf("文件清单核验失败: %v", err)
 	}
 	fmt.Printf("文件清单: %d 个文件\n", len(entries))
 	const maxShow = 50

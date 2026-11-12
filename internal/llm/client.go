@@ -22,6 +22,9 @@ func New(cfg config.LLMConfig) *Client {
 		llmConfig: cfg,
 		client: http.Client{
 			Timeout: time.Duration(cfg.Timeout) * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 		},
 	}
 }
@@ -87,9 +90,18 @@ func (c *Client) endpoint() string {
 
 // Chat 发一次非流式请求；错误要分类：网络/超时 vs HTTP 4xx/5xx（解析 error.message）
 func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
+	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}})
+}
+
+// Review 将工具说明与不受信任的源码材料分开提交。
+func (c *Client) Review(ctx context.Context, instruction, materials string) (Reply, error) {
+	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}})
+}
+
+func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model:    c.llmConfig.Model,
-		Messages: []chatMessage{{Role: "user", Content: userPrompt}},
+		Messages: messages,
 	})
 	if err != nil {
 		return Reply{}, fmt.Errorf("marshal request: %w", err)

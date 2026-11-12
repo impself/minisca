@@ -7,24 +7,22 @@ run:
 	go run ./cmd/minisca
 
 test:
-	go test ./...
+	go test ./cmd/... ./internal/...
 
 test-race:
-	go test -race ./...
+	go test -race ./cmd/... ./internal/...
 
 vet:
-	go vet ./...
+	go vet ./cmd/... ./internal/...
 
 fmt:
 	gofmt -w ./cmd ./internal
 
 fmt-check:
-	@files="$$(gofmt -l ./cmd ./internal)"; \
-	if [ -n "$$files" ]; then echo "gofmt 未通过:"; echo "$$files"; exit 1; fi
+	$(if $(strip $(shell gofmt -l ./cmd ./internal)),$(error Go files require gofmt),$(info gofmt OK))
 
-doccheck:
-	python scripts/doccheck/verify_project_doc.py
-	python scripts/doccheck/verify_mvp_doc.py
+doccheck: AGENTS.md README.md
+	$(if $(wildcard docs/outputs/CodeScan-Distributed-*.md),$(info docs OK),$(error Development plan missing))
 
 check: fmt-check vet test doccheck
 

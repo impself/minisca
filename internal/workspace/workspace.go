@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// Limits 是导入与解压的边界（MVP 文档 §7.1）。声明值（zip header）只做
+// Limits 是导入与解压的边界。声明值（zip header）只做
 // 快速预检；实际字节数在写入时逐条计数，超限立即失败——header 可以撒谎。
 type Limits struct {
 	MaxZipBytes   int64 // ZIP 文件本身的大小
@@ -24,8 +24,7 @@ type Limits struct {
 	MaxFileBytes  int64 // 单个条目解压后的大小
 }
 
-// DefaultLimits 返回 MVP 文档 §7.1 规定的默认限制
-// （2026-11-07 由学习者从 5/20/1 MiB 放宽至 100/400/50 MiB，以容纳真实语料）。
+// DefaultLimits 返回导入时允许的文件数量和字节数。
 func DefaultLimits() Limits {
 	return Limits{
 		MaxZipBytes:   100 << 20, // 100 MiB
@@ -55,13 +54,15 @@ type manifestFile struct {
 	Files []FileEntry `json:"files"`
 }
 
-// ReadManifest 解析 manifest.json（由 ImportZip 生成、导入完成时随源码发布）。
-// 布局契约：manifest.json 与 source/ 目录同级（不在其内部），路径由调用方拼出。
-// 只负责解析；清单与磁盘内容的一致性核对属于后续阶段的引用校验器。
-func ReadManifest(path string) ([]FileEntry, error) {
+// ReadManifest 核对任务记录的摘要，再解析同一份清单内容。
+func ReadManifest(path, expectedDigest string) ([]FileEntry, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read manifest: %w", err)
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != expectedDigest {
+		return nil, fmt.Errorf("manifest digest mismatch: %s", path)
 	}
 	var m manifestFile
 	if err := json.Unmarshal(b, &m); err != nil {

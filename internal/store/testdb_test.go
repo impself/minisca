@@ -10,14 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// mustTestDSN 读取集成测试连接串：优先 MINISCA_TEST_PG_DSN，回退 MINISCA_PG_DSN。
-// 都未设置时跳过测试（证据规则：外部交互用真实服务验证）。
+// 集成测试只使用明确指定的测试库。
 func mustTestDSN(t *testing.T) string {
 	t.Helper()
-	for _, k := range []string{"MINISCA_TEST_PG_DSN", "MINISCA_PG_DSN"} {
-		if v := os.Getenv(k); v != "" {
-			return v
-		}
+	if v := os.Getenv("MINISCA_TEST_PG_DSN"); v != "" {
+		return v
 	}
 	t.Skip("set MINISCA_TEST_PG_DSN to run the real-PostgreSQL integration test")
 	return ""

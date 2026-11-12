@@ -11,3 +11,6 @@ data/*
 !data/acceptance/
 !data/experiments/
 openCode/
+docs/work
+cloudbuy-audit-v3.zip
+audit

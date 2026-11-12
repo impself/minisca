@@ -109,12 +109,18 @@ func TestManifestRoundTrip(t *testing.T) {
 		t.Fatalf("write manifest: %v", err)
 	}
 
-	got, err := ReadManifest(manifestPath)
+	got, err := ReadManifest(manifestPath, snap.Digest)
 	if err != nil {
 		t.Fatalf("ReadManifest: %v", err)
 	}
 	if !reflect.DeepEqual(got, snap.Files) {
 		t.Errorf("round-trip mismatch:\ngot  %+v\nwant %+v", got, snap.Files)
+	}
+	if err := os.WriteFile(manifestPath, append(snap.JSON, ' '), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := ReadManifest(manifestPath, snap.Digest); err == nil || entries != nil {
+		t.Fatal("修改清单后必须拒绝返回文件记录")
 	}
 }
 

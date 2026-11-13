@@ -1,18 +1,45 @@
 # MiniSCA
 
-MiniSCA 是一个用 Go 开发的多语言 Agent 漏洞审查项目，目标是逐条提供带源码依据、可人工核对的漏洞报告。固定的[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)规定了 12 周正式版和 24 周扩展版的范围；[开发约定](AGENTS.md)说明自研边界与验收方法。
+MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
-**已有实现：** 配置加载、模型连通性检查、PostgreSQL 迁移、ZIP 导入、任务查询，以及单 Agent 的 `review run` 与 `review show` 命令。`task show` 校验文件清单摘要；这一步不逐个验证源码文件。
+## 当前进度
 
-**端到端验收状态：** V1 的真实模型双语言验收尚未完成。已有审查命令不代表五字段漏洞报告和分级收录已经验收。计划中的独立复核、分布式执行和业务续审以完整计划为准。
+- **已有代码：** 配置加载、模型连接检查、PostgreSQL 迁移、ZIP 导入、任务查询，以及 `review run`、`review show`。`task show` 检查文件清单摘要；逐个文件的内容在读取时检查。
+- **V1 待开发：** 聊天式 Web、Go HTTP 服务、WorkerHost、Python 单 Agent 和进程通信。WorkerHost 是启动并管理 Python 进程的 Go 模块；两者通过 JSONL 通信，即每行传递一个 JSON 消息。
+- **V1 待验收：** 两种源码语言、Go 与 Python 的完整执行过程、五字段报告和候选收录。验收需要从页面提交源码，一直完成到报告、引用和下载的真实记录。
 
-**V1 待开发：** 聊天式 Web 使用 React、TypeScript、Vite、Ant Design。用户上传一个 ZIP，填写可选需求并发送；默认分析整个快照，在页面查看真实进度、逐条漏洞、源码引用、下载和历史。HTTP、SSE 与 Web 尚未实现，当前可用命令见下文。开发任务与验收条件见 [V1 开发规格](docs/specs/V1-单Agent源码审查.md)。
+Go Web 使用 Gin，Python 使用自研 Agent 循环。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器；界面规则见 [DESIGN.md](DESIGN.md)。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
-**静态分析器安排：** V1 使用目录浏览、文本检索和源码阅读；V2 接入 Tree-sitter、Semgrep 与 CodeQL，保留实际覆盖、运行条件与源码核对记录。分析器由服务端管理，用户输入保持为 ZIP 和可选需求。分析器结果须经 Agent 核对，不能直接当作已确认漏洞。
+[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)安排 V1–V9：12 周交付可演示版，24 周交付扩展版。[V1 开发规格](docs/specs/V1-单Agent源码审查.md)列出任务和验收条件，[开发约定](AGENTS.md)规定实现和检查要求。
+
+## 一次审查怎样执行
+
+1. 用户提交 ZIP 和可选需求。Gin 接收上传，Go 校验压缩包并固定源码，保存文件清单和摘要，形成源码快照。
+2. Go 创建运行记录，由 WorkerHost 启动 Python Agent。HTTP 与执行 CLI 使用同一条处理路径。
+3. Python 选择要调查的问题、文件和工具。Go 检查读取权限、模型调用资格及剩余次数，执行请求并返回结果。
+4. Python 根据取得的源码提交候选、排除项或未决项。Go 检查引用和字段，将报告与结束状态一起保存。
+5. Go 保存执行事件后通过 SSE 推送页面。任务按已保存的状态执行，关闭页面后继续；刷新、打开历史、查看引用和下载都读取原记录。
+
+默认分析对象和读取范围均为整个快照。用户可以说明重点、限定分析对象或禁止读取某些文件，系统分别保存这些要求。
+
+V1 使用目录浏览、文本检索和源码阅读；V2 接入 Tree-sitter 官方 Go 绑定与 Semgrep；V6 接入 CodeQL。服务端负责选择和执行分析器，Agent 回读源码后判断线索是否成立。
 
 ## 本地运行
 
-**语言分工：** Go 负责在线 Agent 和后端。计划从 V2 起提供独立的 Python 评测入口，通过 CLI 或 HTTP 接口比较单 Agent 与多 Agent，后续用于业务背景对照实验。Python 评测程序尚未交付，运行下面的 Go 命令无需安装评测环境。
+### Go 与 Python 的分工
+
+- **Go：** 接收上传，保存会话与源码，管理 Python 进程、任务状态、工具权限、模型请求和报告。
+- **Python 在线 Agent：** 从 V1 起选择调查问题、阅读代码、组织模型输入并提交判断；V2 增加角色协作与独立复核，V5 增加业务问答。
+- **进程通信：** Go 与 Python 双向发送 JSONL 消息，交换工具结果、模型回复、进度、检查点和报告。检查点保存当前问题、引用和待办操作，供查询及后续恢复使用。
+- **Python 独立评测：** V2 提供评测入口，通过公开 CLI／HTTP 提交任务和读取报告。人工标签单独保存，只供报告评分使用。
+
+Python 内部由 `BaseAgent` 管理调查循环与上下文，`ScanPipeline` 组织阶段输入输出，`ToolDispatcher` 将工具请求交给 Go，`LLMClient` 将模型请求交给 Go。工具返回快照、文件、行号、内容摘要及截断信息，供调查和报告引用使用。
+
+该分工参考 AIG 的 Skill Scan，版本和源码位置见完整计划第 2、4 节。Gin 组织上传、查询和事件接口；自研 Agent 循环便于直接实现调查策略与证据判断；Go 同时提供生产页面与 API，便于个人部署。V1 的 T、W、P 三组任务分别负责源码与报告、Web、Python 进程及通信。技术续审和额外用量展示作为增强项单独验收。
+
+### 当前可用的 Go 命令
+
+以下命令可用于当前已有的 Go 实现。
 
 使用 go.mod 指定的 Go 工具链和 PostgreSQL 18。推荐在仓库根目录运行。将 config.example.json 的配置填写到本地 config.json；Docker Compose 从本地 .env 读取 POSTGRES_PASSWORD，示例见 .env.example。已有配置应保留。数据库账号、密码和连接串须一致。
 
@@ -25,7 +52,7 @@ go run ./cmd/minisca task list
 go run ./cmd/minisca task show <任务编号>
 ~~~
 
-配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。配置真实端点后，`go run ./cmd/minisca llm test` 会产生模型调用；本命令只检查连通性。
+配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
 ### 单 Agent 审查入口（已有实现，待端到端验收）
 
@@ -35,4 +62,5 @@ go run ./cmd/minisca task show <任务编号>
 
 - internal/config、internal/llm、internal/store、internal/workspace 分别管理配置、模型通信、持久化和快照导入。cmd/minisca 提供命令行入口。
 - 在仓库根目录运行 `make check`，检查代码格式、执行 Go 静态检查和测试，并检查计划文件是否存在。Go 检查仅覆盖 `cmd` 与 `internal`，不执行导入项目或参考仓库中的测试。数据库测试使用 MINISCA_TEST_PG_DSN 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
-- docs/work 保存参考材料。正式架构、Agent 角色、CloudBuy 评测与简历证据均以完整计划为准；不把尚未运行的功能写作成果。
+- Python、协议及前端检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
+- docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MiniSCA 前端设计与开发"
+  short_description: "按照项目设计规范开发与检查 MiniSCA 桌面聊天式源码审查界面"
+  default_prompt: "使用 $minisca-frontend，按照当前项目 DESIGN.md 完成指定前端任务并验证真实交互。"

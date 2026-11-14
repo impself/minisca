@@ -2,7 +2,9 @@
 
 个人简历项目 · Go 后端与中间件、Python Agent 工程 · 12 周交付可演示版本，24 周交付扩展版
 
-> **当前安排（2026-11-13）。** Go 使用 Gin 提供 Web 服务并管理任务，Python 运行自研 Agent 并提供独立评测。从 V1 起，Go 启动和管理 Python 进程，两者双向交换 JSONL 消息。Python 以 BaseAgent、ScanPipeline、ToolDispatcher、LLMClient 分别组织调查循环、阶段、工具请求和模型请求。V2 接入 Semgrep 和 Tree-sitter 官方 Go 绑定，V3 接入 Redis 与 Asynq，V6 接入 CodeQL。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X；具体依赖版本和锁文件随开发任务固定。当前已有命令与验收进度见 README。
+> **当前安排（2026-11-14）。** Go 使用 Gin 提供 Web 服务并管理任务，Python 运行自研 Agent 并提供独立评测，环境和依赖统一由 uv 管理。从 V1 起，Go 启动和管理 Python 进程，两者双向交换 JSONL 消息。Python 以 BaseAgent、ScanPipeline、ToolDispatcher、LLMClient 分别组织调查循环、阶段、工具请求和模型请求。V2 接入 Semgrep 和 Tree-sitter 官方 Go 绑定，V3 接入 Redis 与 Asynq，V6 接入 CodeQL。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X；具体依赖版本和锁文件随开发任务固定。当前已有命令与验收进度见 README。
+
+产品需求与验收目标见 [prd.md](../../prd.md)，技术、目录和架构约束见 [arch.md](../../arch.md)。本文件维护版本排期、开发安排与交付要求。
 
 ## 1. 项目背景与成功标准
 
@@ -76,14 +78,15 @@ Agent 与用户交互 45%；后端执行与模型调用管理 35%；可靠性试
 
 **Go 管理执行，Python 组织调查。** Python 选择下一步要回答的问题、要读的文件和要用的工具。Go 检查请求的权限与额度，调用工具或模型，将结果返回 Python。任务状态、数据库、队列和供应商密钥由 Go 管理；Python 通过进程消息请求这些操作。
 
-Go Web 使用 Gin，Python 自行实现 Agent 循环。Python 的模型请求由 LLMClient 交给 Go，工具请求由 ToolDispatcher 交给 Go，摘要与格式修订同样计入预算。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，界面要求见 [DESIGN.md](../../DESIGN.md)。
+Go Web 使用 Gin，Python 自行实现 Agent 循环并通过 uv 管理独立环境。Python 的模型请求由 LLMClient 交给 Go，工具请求由 ToolDispatcher 交给 Go，摘要与格式修订同样计入预算。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，界面要求见 [DESIGN.md](../../DESIGN.md)。
 
-### 选型记录（2026-11-13 确认）
+### 已确定的技术
 
 | 决定 | 内容与理由 |
 | --- | --- |
 | Web：Gin；React、TypeScript、Vite、Ant Design 与 Ant Design X | Gin 组织上传、任务查询、SSE 和静态页面服务；前端使用通用控件与聊天组件展示文件、执行记录和证据。生产环境由 Go 同时提供页面与 API，便于个人部署 |
 | Python Agent：自研 BaseAgent、ScanPipeline、ToolDispatcher、LLMClient | 调查循环、阶段输入输出、工具转交和模型转交分别负责清楚的工作；便于实现并验证调查策略、证据判断与角色交接。模型请求和工具执行由 Go 授权 |
+| Python 环境：uv | 在线 Agent 与独立评测分别管理 pyproject.toml、uv.lock、.python-version 与 .venv；构建时按锁文件准备，运行时使用固定解释器和包入口。完整约定见 arch.md |
 | 在线运行：Go WorkerHost + Python Agent，双向 JSONL | Go 启动、监督并结束每个运行对应的 Python 进程；Python 提交工具、模型和报告请求。协议贯穿单机与多 Worker 部署，任务状态和平台数据库统一由 Go 管理 |
 | 任务队列：Asynq + Redis，固定 v0.26.0 | Asynq 负责消息派发、投递与重投；任务状态、租约、幂等、检查点由 MiniSCA 自行实现并保存在 PostgreSQL；队列适配与审查算法分别维护 |
 | Tree-sitter 绑定：官方 `tree-sitter/go-tree-sitter` | 由 Go 工具服务提供定义与引用导航，Python Agent 通过 ToolGateway 使用结果；V2 构建环境准备 CGO（Go 调用 C 代码的机制）所需依赖 |
@@ -95,14 +98,14 @@ Go Web 使用 Gin，Python 自行实现 Agent 循环。Python 的模型请求由
 | 层次 | 选用技术 | 负责什么 |
 | --- | --- | --- |
 | 平台后端与中间件 | Go、Gin、现有模型通信与存储模块、HTTP / JSON | 管理会话、源码、Python 进程、任务和只读工具权限，检查模型请求的权限与额度，保存报告和事件；版本以 MiniSCA 的 go.mod 为准 |
-| 在线 Agent | Python，自研 BaseAgent、ScanPipeline、ToolDispatcher、LLMClient；双向 JSONL 连接 WorkerHost | 调查循环、工具选择、上下文组织、角色交接、漏洞语义判断与业务问答；模型和工具请求均经过 Go |
-| 独立评测与研究实验 | Python，通过公开 CLI 或 HTTP 接口访问 MiniSCA | 管理样例与人工标签、发起对照实验、读取导出的报告和费用记录；不直接改工作状态、领任务或调供应商 |
+| 在线 Agent | Python、uv，自研 BaseAgent、ScanPipeline、ToolDispatcher、LLMClient；双向 JSONL 连接 WorkerHost | 调查循环、工具选择、上下文组织、角色交接、漏洞语义判断与业务问答；模型和工具请求均经过 Go |
+| 独立评测与研究实验 | Python、独立 uv 环境，通过公开 CLI 或 HTTP 接口访问 MiniSCA | 管理样例与人工标签、发起对照实验、读取导出的报告和费用记录；不直接改工作状态、领任务或调供应商 |
 | 前端与操作入口 | React、TypeScript、Vite、Ant Design、Ant Design X；Go HTTP 与 SSE | 桌面页面提交 ZIP 和可选需求，查看进度、报告、源码引用与历史；HTTP 与 CLI 调用同一 Go 业务代码和 Python Agent |
 | 持久化与队列 | PostgreSQL、pgx；Redis、Asynq | PostgreSQL 是唯一事实来源，保存任务、规则、证据、费用账本；Redis 只做队列派发和共享窗口计数。pgx 版本按 go.mod 固定；Asynq 固定 v0.26.0 |
 | 源码工具 | V1 只读检索与原文；V2 Tree-sitter（官方 Go 绑定）+ Semgrep；V6 CodeQL | 分阶段接入结构导航和分析器；结果绑定快照、工具与规则版本、文件位置，经 Agent 核对后进入候选和复核流程 |
 | 部署与观察 | Docker Compose；结构化日志 + trace_id（V1 起）；Prometheus（V3 起） | 12 周版同机独立进程；24 周版在两台真实机器上重复恢复试验。日志按运行编号查询；指标避免使用文件路径等高数量标签 |
 
-运行依赖和参考资料分别登记。P01、W01、W02 按已确定的技术建立入口、固定依赖版本和锁文件；第一周记录 Go、Python、前端的版本、镜像摘要、配置和授权范围。安装结果与完整流程验收分别记录。
+运行依赖和参考资料分别登记。P01 使用 uv 固定 Python 版本、依赖与锁文件，W01、W02 固定 Go 与前端入口和依赖；第一周记录版本、镜像摘要、配置和授权范围。安装结果与完整流程验收分别记录。
 
 ### 各模块负责什么
 
@@ -358,7 +361,9 @@ ModelGate 是 Go 的模型请求管理模块。V1 统一登记调用次数，Pyt
 
 **评测程序随版本交付。** V1 交付 Python 在线单 Agent，保存公开样例、运行编号和原始报告作为基准；V2 交付独立 Python 评测入口，比较单 Agent 与多 Agent；V6 比较 CloudBuy 有无业务背景的两组结果；V9 用于独立仓库。各版本的 Web 与 CLI 通过 Go 创建执行，在线分析统一由 Python Agent 完成；评测标签和答案存于独立目录与运行身份中。
 
-第 1–2 天：按 Gin、自研 Python Agent 和已确定的前端组件固定依赖版本，登记 Go 与 Python 入口、JSONL 消息、Web 接口、公开双语言样例及授权预算。第 3–5 天：接通上传、会话、SSE、WorkerHost 和 Python 进程，完成只读工具与统一模型请求入口。第二周：完成 Python 调查循环、五字段报告、证据查看、历史、下载及真实进程中断检查；增强项单独验收。使用跨文件问题及双语言样例核对代码判断、已有保护和证据不足情形。全部真实模型请求合计最多 10 次，相同运行支撑前端、Agent 与基准检查。构建和测试仅枚举 MiniSCA 自有 Go、Python 与前端，不执行导入源码的测试或脚本。V1 不要求分布式队列和业务问答；详细任务见 [V1 开发规格](../specs/V1-单Agent源码审查.md)。
+V1 按 S01–S36 共 36 个必交步骤执行，每步通过测试并从真实入口取得结果。第 1–2 天安排 S01–S08 与已满足前置的 S14，完成已有命令、公开样例、上传与页面，并准备 uv 环境；第 3–5 天安排 S09–S19，完成源码查询、权限、进程、工具、模型准入与检查点；第 6–8 天安排 S20–S24，完成停止报告、共享执行、中断检查与无历史环境准备；第 9–10 天安排 S25–S36，取得真实模型报告，完成展示、引用、下载、双语言核对与评分。技术续审 E01、集中用量展示 E02 独立验收。
+
+S01–S24 不发送供应商请求。S25、S32、S33 的模型分配上限为 4、3、3 次，合计受本轮扣除历史调用后的实际余额限制；相同运行支撑前端、Agent 与基准检查。构建和测试仅枚举 MiniSCA 自有 Go、Python 与前端，不执行导入源码的测试或脚本。分布式队列与业务问答按对应版本交付；步骤前置、入口、输出、测试和 73 个能力编号的归属统一见 [V1 开发规格](../specs/V1-单Agent源码审查.md)。
 
 **每个版本的交付物。** 版本标签、依赖和镜像清单、可授权分发的输入、启动说明、独立核对入口、预期行为与真实运行记录。技术报告用 `snapshot_id + run_id` 核对；业务报告增加 `parent_report_id + context_revision`。工作中断、预算不足或材料缺失时保留部分结果及原因。V1、V2 可使用 MiniSCA 既有持久化；分布式队列从 V3 成为运行条件；业务问答从 V5 成为发布要求。
 

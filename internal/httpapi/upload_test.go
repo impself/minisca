@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -141,6 +142,112 @@ func TestCreateScanContentLengthTooLarge(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusRequestEntityTooLarge || !strings.Contains(w.Body.String(), `"code":"archive_too_large"`) {
 		t.Fatalf("Content-Length 超限应返回 413: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// postUploadWithKey 携带 Idempotency-Key 的上传请求。
+func postUploadWithKey(t *testing.T, r *gin.Engine, key, archivePath string, prompt string, hasPrompt bool) (int, string) {
+	t.Helper()
+	body := &bytes.Buffer{}
+	writer := multipart.NewWriter(body)
+	part, err := writer.CreateFormFile("archive", filepath.Base(archivePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(readFile(t, archivePath)); err != nil {
+		t.Fatal(err)
+	}
+	if hasPrompt {
+		if err := writer.WriteField("prompt", prompt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("Idempotency-Key", key)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+func TestIdempotentCreateSameContent(t *testing.T) {
+	r, _ := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, first := postUploadWithKey(t, r, "key-1", archive, "同一需求", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("首次提交: %d %s", code, first)
+	}
+	code, second := postUploadWithKey(t, r, "key-1", archive, "同一需求", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("重复提交应返回原任务: %d %s", code, second)
+	}
+	if jsonField(t, first, "scan_id") != jsonField(t, second, "scan_id") {
+		t.Fatalf("相同键相同内容应返回相同 scan_id: %s vs %s", first, second)
+	}
+	if total := totalOf(t, r); total != 1 {
+		t.Fatalf("重复提交不应新增任务: total=%d", total)
+	}
+}
+
+func TestIdempotencyConflict(t *testing.T) {
+	r, _ := newTestRouter(t)
+	firstZip := writeSourceZip(t, "main.go", "package main\n")
+	otherZip := writeSourceZip(t, "other.go", "package other\n")
+	if code, _ := postUploadWithKey(t, r, "key-2", firstZip, "", false); code != http.StatusAccepted {
+		t.Fatal("首次提交失败")
+	}
+	code, body := postUploadWithKey(t, r, "key-2", otherZip, "", false)
+	if code != http.StatusConflict || !strings.Contains(body, `"code":"idempotency_conflict"`) {
+		t.Fatalf("相同键不同压缩包应返回 409: %d %s", code, body)
+	}
+	code, body = postUploadWithKey(t, r, "key-2", firstZip, "换一个需求", true)
+	if code != http.StatusConflict {
+		t.Fatalf("相同键不同需求也应返回 409: %d %s", code, body)
+	}
+	if total := totalOf(t, r); total != 1 {
+		t.Fatalf("冲突不应新增任务: total=%d", total)
+	}
+}
+
+func TestConcurrentIdempotentCreate(t *testing.T) {
+	r, _ := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	const n = 4
+	results := make(chan string, n)
+	for range n {
+		go func() {
+			code, body := postUploadWithKey(t, r, "key-race", archive, "", false)
+			if code != http.StatusAccepted {
+				results <- "ERR:" + body
+				return
+			}
+			results <- jsonField(t, body, "scan_id")
+		}()
+	}
+	first := <-results
+	for range n - 1 {
+		if got := <-results; got != first {
+			t.Fatalf("并发重复提交应取得同一 scan_id: %s vs %s", first, got)
+		}
+	}
+	if total := totalOf(t, r); total != 1 {
+		t.Fatalf("并发提交只应创建一个任务: total=%d", total)
+	}
+}
+
+func TestCreateWithoutKeyAlwaysNew(t *testing.T) {
+	r, _ := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, _ := postUpload(t, r, "sample.zip", readFile(t, archive), "", false)
+	if code != http.StatusAccepted {
+		t.Fatal("首次无键提交失败")
+	}
+	postUpload(t, r, "sample.zip", readFile(t, archive), "", false)
+	if total := totalOf(t, r); total != 2 {
+		t.Fatalf("无提交键的两次请求应创建两个任务: total=%d", total)
 	}
 }
 

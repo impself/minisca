@@ -117,7 +117,7 @@ func TestListScansEmpty(t *testing.T) {
 func TestListScansPagination(t *testing.T) {
 	r, svc := newTestRouter(t)
 	for i := range 3 {
-		if _, err := svc.Store.CreateTask(t.Context(), fmt.Sprintf("会话 %d", i)); err != nil {
+		if _, err := svc.Store.CreateTask(t.Context(), fmt.Sprintf("会话 %d", i), nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestListScansPagination(t *testing.T) {
 func TestScanDetails(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "核对导入")
+	imported, err := svc.ImportTask(t.Context(), archive, "核对导入", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

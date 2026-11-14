@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -18,6 +21,9 @@ var maxUploadBytes = workspace.DefaultLimits().MaxZipBytes + 1<<20
 
 // prompt 是用户原文，只限制长度防止异常超大输入，内容不做解释。
 const maxPromptRunes = 4000
+
+// Idempotency-Key 由调用方生成，只限制长度防止异常超大输入。
+const maxIdempotencyKeyBytes = 128
 
 // createScan 处理 POST /api/scans：接收一个 archive ZIP 与可选 prompt，
 // 同步导入固定快照后返回 scan_id。入口只做能立即判定的检查（字段、大小、
@@ -55,6 +61,11 @@ func (a api) createScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_prompt", "需求说明超过长度限制")
 		return
 	}
+	idemKey := c.GetHeader("Idempotency-Key")
+	if len(idemKey) > maxIdempotencyKeyBytes {
+		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
+		return
+	}
 
 	path, err := saveUpload(file)
 	if err != nil {
@@ -63,10 +74,21 @@ func (a api) createScan(c *gin.Context) {
 	}
 	defer os.Remove(path)
 
-	result, err := a.svc.ImportTask(c.Request.Context(), path, prompt)
+	var idem *app.Idempotency
+	if idemKey != "" {
+		digest, err := idemDigest(path, prompt)
+		if err != nil {
+			respondInternal(c, err)
+			return
+		}
+		idem = &app.Idempotency{Key: idemKey, ContentDigest: digest}
+	}
+	result, err := a.svc.ImportTask(c.Request.Context(), path, prompt, idem)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})
+	case errors.Is(err, app.ErrIdempotencyConflict):
+		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
 	case errors.Is(err, app.ErrInvalidArchive):
 		// 具体校验原因不回传，避免携带服务端路径；failed 会话行可按列表查询。
 		respondError(c, http.StatusBadRequest, "invalid_archive", "压缩包无效：须为合法 ZIP 且符合路径与解压限制")
@@ -87,6 +109,25 @@ func limitBody() gin.HandlerFunc {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
 		c.Next()
 	}
+}
+
+// idemDigest 以压缩包字节与需求原文计算提交内容摘要。
+// prompt 采用 8 字节大端长度前缀，保证不同 (zip, prompt) 组合不会拼出相同序列。
+func idemDigest(zipPath, prompt string) (string, error) {
+	f, err := os.Open(zipPath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	var size [8]byte
+	binary.BigEndian.PutUint64(size[:], uint64(len(prompt)))
+	h.Write(size[:])
+	h.Write([]byte(prompt))
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // saveUpload 把上传文件落到系统临时目录，交给按路径工作的导入流程。

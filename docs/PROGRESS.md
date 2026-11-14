@@ -10,7 +10,7 @@
 | CLI 单 Agent | 已有 `review run`、`review show`，支持授权文件、片段读取、引用核验及单次调用上限；完整端到端验收待执行 | [审查命令](../cmd/minisca/review.go)、[审查实现](../internal/review/review.go) |
 | 架构设计 | 已确定 Gin、自研 Python Agent、uv、Go WorkerHost 与双向 JSONL；工具、模型、数据库和完成状态由 Go 管理；Python 项目与环境尚待创建 | [架构方案](../arch.md) |
 | 桌面前端设计 | 已确定 React、TypeScript、Vite、Ant Design 与 Ant Design X；布局、主题、交互和项目内 skill 已有文件 | [设计规范](../DESIGN.md)、[前端 skill](../.agents/skills/minisca-frontend/SKILL.md) |
-| V1 新增功能 | Web、Gin HTTP、WorkerHost、Python 在线 Agent 和进程通信待开发；S01、S03、S04 已通过，S02 进行中（导入一致性已验证，样例公开来源与许可待补充），其余步骤未开始 | [V1 开发规格](specs/V1-单Agent源码审查.md) |
+| V1 新增功能 | Web、Gin HTTP、WorkerHost、Python 在线 Agent 和进程通信待开发；S01、S03–S05 已通过，S02 进行中（导入一致性已验证，样例公开来源与许可待补充），其余步骤未开始 | [V1 开发规格](specs/V1-单Agent源码审查.md) |
 | 验收 | 文档一致性检查与实施计划复核通过；独立架构复核、真实进程、数据库、模型、权限及浏览器的完整验收待执行 | [架构与文档检查记录](reviews/V1-架构审查.md) |
 
 ## 2. 当前问题与处理任务
@@ -37,6 +37,7 @@
 | S02 固定样例与导入 | public-go.zip 导入两次、public-web.zip 导入一次，`task show` 逐项核对；标签目录建在仓库外 | Go 样例两次导入快照摘要逐字节一致；三个任务 ready。待补充：样例公开来源与许可的书面依据、标签内容由独立身份填写、历史模型调用次数确认（当前记为未知）。记录位于 `data/doc-updates/S02-20261114/` |
 | S03 serve 会话查询 | Gin v1.12.0；`serve` 默认 127.0.0.1:8080；`GET /api/scans` 分页与详情返回 S02 真实记录 | S03 通过：httptest 真实库测试与 `make check` 通过；真实 HTTP 验证分页、详情、404/400 稳定错误与进程重启后查询一致；不暴露 source_path；供应商请求 0 次。S03 前置中 S02 的导入记录已存在，来源说明缺口不影响本步查询验收。记录位于 `data/doc-updates/S03-20261114/` |
 | S04 上传导入 | `POST /api/scans` multipart 接收 ZIP 与可选 prompt，同步导入返回 202 与 scan_id | S04 通过：真实/空/无效/超限（106MB→413）与编码校验均有真实记录；prompt 原文保存于 tasks.goal，未引入新迁移；失败导入保留 failed 会话行；修复 Content-Length 预检顺序与非 UTF-8 prompt 曾 500 的问题。记录位于 `data/doc-updates/S04-20261114/` |
+| S05 幂等提交 | 迁移 003 增加提交键与内容摘要唯一约束；同键同内容返回原任务，同键异内容 409 | S05 通过：并发 4 请求同键只建一个任务；dev 库应用 003 后 6 个既有任务全部保留；真实 HTTP 验证幂等、冲突与并发。记录位于 `data/doc-updates/S05-20261114/` |
 | Go 基础回归 | 在独立 PostgreSQL 18 上执行 `make check`、全部自有 Go 测试与构建；分别使用 URL 和关键字连接；用实际 CLI 执行重复迁移、导入、历史任务及报告查询 | 检查通过；历史报告内容保持，查询成功退出状态为 0；原迁移、本地配置与业务数据库保持。记录位于 `data/changes/20261114-140022-go-foundation/`，供应商请求数为 0 |
 
 AIG 的运行效果尚未在 MiniSCA 中验证。模型审查质量依据获准的真实运行记录计分。
@@ -45,7 +46,7 @@ AIG 的运行效果尚未在 MiniSCA 中验证。模型审查质量依据获准�
 
 - 当前开发任务与验收状态按 [V1 规格第 5–6 节](specs/V1-单Agent源码审查.md)登记，任务编号和依赖由该文件统一维护。
 - 现有 Go 基础整理与回归检查已完成；S01–S36 的功能开发与验收继续按规格登记，本次不将基础整理计为新增 Agent、HTTP 或 Web 能力。
-- 当前执行入口为 S05：相同 Idempotency-Key 重复提交返回原任务，相同键不同内容返回 409。S02 的样例来源与许可说明待用户补充后标记通过。Python、前端环境准备与真实模型验收按各自前置执行。
+- 当前执行入口为 S06：建立 React 桌面入口、锁文件、开发代理与 Go 静态服务。S02 的样例来源与许可说明待用户补充后标记通过。Python 环境准备与真实模型验收按各自前置执行。
 - 新增进展记录完成内容、代码版本、实际命令、结果与证据位置；问题记录观察现象、实际尝试、结果及下一项处理任务。
 - 运行记录保留成功、失败、未知与未执行项，配置和日志去除密钥与连接串。文档检查、构建、进程联调和模型审查分别说明结果。
 - 产品要求见 [prd.md](../prd.md)，技术、uv 环境与目录见 [arch.md](../arch.md)，版本安排见[完整开发计划](outputs/CodeScan-Distributed-完整开发计划.md)，编码与修改约定见[开发约定](../AGENTS.md)。

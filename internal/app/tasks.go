@@ -30,8 +30,33 @@ type TaskDetails struct {
 // 区别于发布或登记失败等服务端故障；HTTP 层据此返回 4xx。
 var ErrInvalidArchive = errors.New("invalid archive")
 
-func (s *Service) ImportTask(ctx context.Context, zipPath, goal string) (ImportResult, error) {
-	task, err := s.Store.CreateTask(ctx, goal)
+// ErrIdempotencyConflict 表示提交键已绑定不同内容（摘要不一致），拒绝新任务。
+var ErrIdempotencyConflict = errors.New("idempotency key conflict")
+
+// Idempotency 是一次提交的幂等身份：Key 来自 Idempotency-Key 头，
+// ContentDigest 由压缩包字节与需求原文计算。
+type Idempotency struct {
+	Key           string
+	ContentDigest string
+}
+
+func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Idempotency) (ImportResult, error) {
+	var key, digest *string
+	if idem != nil {
+		key, digest = &idem.Key, &idem.ContentDigest
+	}
+	task, err := s.Store.CreateTask(ctx, goal, key, digest)
+	if errors.Is(err, store.ErrDuplicateTaskKey) {
+		existing, gerr := s.Store.GetTaskByIdempotencyKey(ctx, *key)
+		if gerr != nil {
+			return ImportResult{}, gerr
+		}
+		if existing.ContentDigest == nil || *existing.ContentDigest != *digest {
+			return ImportResult{Task: existing}, ErrIdempotencyConflict
+		}
+		// 幂等命中：返回原任务，不重复导入、不新增执行。
+		return ImportResult{Task: existing}, nil
+	}
 	if err != nil {
 		return ImportResult{}, err
 	}

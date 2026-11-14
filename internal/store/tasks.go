@@ -7,36 +7,63 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrTaskNotFound 表示查询的 Task 不存在。CLI 层用它给出面向用户的提示，
 // 避免把 pgx 的驱动错误类型暴露到上层。
 var ErrTaskNotFound = errors.New("task not found")
 
+// ErrDuplicateTaskKey 表示 idempotency_key 唯一索引冲突：该提交键已被使用。
+// 上层按键查回已有任务并比对内容摘要，决定幂等命中还是内容冲突。
+var ErrDuplicateTaskKey = errors.New("duplicate task idempotency key")
+
 // Task 对应 tasks 表（MVP 文档 §5.1）。ID 为 uuid 字符串（服务端 uuidv7()
 // 生成、时间有序），Go 侧统一用 string 承载，SQL 里以显式 cast 往来。
 // SourcePath/SourceDigest/ImportError 用指针表达 NULL：importing 阶段均为 nil。
 type Task struct {
-	ID           string
-	Goal         string
-	ImportStatus string
-	SourcePath   *string
-	SourceDigest *string
-	ImportError  *string
-	CreatedAt    time.Time
+	ID             string
+	Goal           string
+	ImportStatus   string
+	SourcePath     *string
+	SourceDigest   *string
+	ImportError    *string
+	IdempotencyKey *string
+	ContentDigest  *string
+	CreatedAt      time.Time
 }
 
 // CreateTask 插入一条 importing 状态的 Task 并返回完整行。
 // 初始状态由插入方显式给出，不依赖数据库默认值；ID 由 uuidv7() 默认生成，
 // 经 RETURNING id::text 取回。目录布局由调用方决定：先用本方法取得 ID，
-// 再创建 data/tasks/<id>/ 目录。
-func (s *Store) CreateTask(ctx context.Context, goal string) (Task, error) {
+// 再创建 data/tasks/<id>/ 目录。idemKey 与 contentDigest 为 nil 表示未携带
+// 提交键；携带时由唯一索引保证一键一任务。
+func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDigest *string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO tasks (goal, import_status) VALUES ($1, 'importing')
-		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, created_at`,
-		goal,
+		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest)
+		 VALUES ($1, 'importing', $2, $3)
+		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at`,
+		goal, idemKey, contentDigest,
 	)
-	return scanTask(row)
+	task, err := scanTask(row)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return Task{}, fmt.Errorf("%w: %s", ErrDuplicateTaskKey, *idemKey)
+	}
+	return task, err
+}
+
+// GetTaskByIdempotencyKey 按提交键查询 Task，冲突处理时用于取回已有任务。
+func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, key string) (Task, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
+		 FROM tasks WHERE idempotency_key = $1`, key,
+	)
+	t, err := scanTask(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Task{}, fmt.Errorf("get task by key %s: %w", key, ErrTaskNotFound)
+	}
+	return t, err
 }
 
 // MarkTaskReady 在导入全部完成（源码已发布 + 清单已生成）后调用。
@@ -83,7 +110,7 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string)
 // GetTask 按 ID 查询 Task；不存在时返回包装了 ErrTaskNotFound 的错误。
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
 		 FROM tasks WHERE id = $1::uuid`, id,
 	)
 	t, err := scanTask(row)
@@ -98,7 +125,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 // tiebreak。M2 起 run 存在后，task list 在 CLI 层关联最近一次 run。
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
 		 FROM tasks ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -134,7 +161,7 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int) ([]Task, i
 		return []Task{}, total, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
 		 FROM tasks ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks page: %w", err)
@@ -161,7 +188,7 @@ func scanTask(row interface {
 	Scan(dest ...any) error
 }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.IdempotencyKey, &t.ContentDigest, &t.CreatedAt)
 	if err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
 	}

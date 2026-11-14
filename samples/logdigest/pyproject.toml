@@ -1,0 +1,12 @@
+[project]
+name = "logdigest"
+version = "0.2.1"
+description = "访问日志摘要工具：解析日志、统计热点并生成 Markdown 报表"
+requires-python = ">=3.9"
+
+[project.scripts]
+logdigest = "logdigest.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

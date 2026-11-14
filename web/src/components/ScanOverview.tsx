@@ -1,9 +1,6 @@
 import { Alert, Descriptions, Table, Typography } from 'antd';
 import type { ScanDetail, ScanRun } from '../api';
-
-function formatTime(iso: string): string {
-  return new Date(iso).toLocaleString();
-}
+import { formatTime } from '../format';
 
 // 会话概览：当前固定记录的关键信息。对话区域与执行记录随 S07、S08 交付。
 export function ScanOverview({ scan }: { scan: ScanDetail }) {
@@ -19,7 +16,7 @@ export function ScanOverview({ scan }: { scan: ScanDetail }) {
     },
   ];
   return (
-    <>
+    <div className="ms-overview">
       {scan.import_error && (
         <Alert
           type="error"
@@ -60,6 +57,6 @@ export function ScanOverview({ scan }: { scan: ScanDetail }) {
         pagination={false}
         locale={{ emptyText: '尚未创建审查运行' }}
       />
-    </>
+    </div>
   );
 }

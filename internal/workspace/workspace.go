@@ -4,16 +4,21 @@ package workspace
 
 import (
 	"archive/zip"
+	"compress/flate"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+var ErrInvalidArchive = errors.New("invalid archive")
 
 // Limits 是导入与解压的边界。声明值（zip header）只做
 // 快速预检；实际字节数在写入时逐条计数，超限立即失败——header 可以撒谎。
@@ -80,10 +85,13 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		return nil, fmt.Errorf("stat zip: %w", err)
 	}
 	if fi.Size() > lim.MaxZipBytes {
-		return nil, fmt.Errorf("zip file %d bytes exceeds limit %d", fi.Size(), lim.MaxZipBytes)
+		return nil, fmt.Errorf("%w: zip file %d bytes exceeds limit %d", ErrInvalidArchive, fi.Size(), lim.MaxZipBytes)
 	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
+		if errors.Is(err, zip.ErrFormat) || errors.Is(err, zip.ErrInsecurePath) {
+			return nil, fmt.Errorf("%w: open zip: %w", ErrInvalidArchive, err)
+		}
 		return nil, fmt.Errorf("open zip: %w", err)
 	}
 	defer zr.Close()
@@ -93,43 +101,53 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 	}
 
 	var (
-		files    []FileEntry
-		total    int64
-		seen     = map[string]bool{} // 精确路径查重
-		seenFold = map[string]bool{} // 大小写折叠查重：Windows 解压同名覆盖
+		files       []FileEntry
+		total       int64
+		seen        = map[string]bool{} // 精确路径查重
+		seenFold    = map[string]bool{} // 大小写折叠查重：Windows 解压同名覆盖
+		directories = map[string]bool{}
 	)
 	for _, zf := range zr.File {
 		if strings.HasSuffix(zf.Name, "/") {
 			continue // 目录条目：按需创建目录，不落盘、不计数
 		}
 		if int64(len(files)+1) > lim.MaxEntries {
-			return nil, fmt.Errorf("zip has more than %d file entries", lim.MaxEntries)
+			return nil, fmt.Errorf("%w: zip has more than %d file entries", ErrInvalidArchive, lim.MaxEntries)
 		}
 
 		rel, err := SafeRelPath(zf.Name)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%w: %w", ErrInvalidArchive, err)
 		}
 		if seen[rel] {
-			return nil, fmt.Errorf("duplicate zip entry %q", rel)
+			return nil, fmt.Errorf("%w: duplicate zip entry %q", ErrInvalidArchive, rel)
 		}
 		fold := strings.ToLower(rel)
 		if seenFold[fold] {
-			return nil, fmt.Errorf("duplicate zip entry after case folding %q", rel)
+			return nil, fmt.Errorf("%w: duplicate zip entry after case folding %q", ErrInvalidArchive, rel)
+		}
+		if directories[fold] {
+			return nil, fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, rel)
+		}
+		for parent := path.Dir(fold); parent != "."; parent = path.Dir(parent) {
+			if seenFold[parent] {
+				return nil, fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, parent)
+			}
+			directories[parent] = true
 		}
 		seen[rel] = true
 		seenFold[fold] = true
 
 		// 符号链接与其他非常规文件是路径逃逸与设备访问的后门，一律拒绝。
 		if !zf.FileInfo().Mode().IsRegular() {
-			return nil, fmt.Errorf("zip entry %q is not a regular file (mode %v)", rel, zf.FileInfo().Mode())
+			return nil, fmt.Errorf("%w: zip entry %q is not a regular file (mode %v)", ErrInvalidArchive, rel, zf.FileInfo().Mode())
 		}
 		// 声明大小预检：只为快速失败，不代表信任。
 		if int64(zf.UncompressedSize64) > lim.MaxFileBytes {
-			return nil, fmt.Errorf("zip entry %q declares %d bytes, exceeds limit %d", rel, zf.UncompressedSize64, lim.MaxFileBytes)
+			return nil, fmt.Errorf("%w: zip entry %q declares %d bytes, exceeds limit %d", ErrInvalidArchive, rel, zf.UncompressedSize64, lim.MaxFileBytes)
 		}
 		if total+int64(zf.UncompressedSize64) > lim.MaxTotalBytes {
-			return nil, fmt.Errorf("zip total would exceed limit %d at entry %q", lim.MaxTotalBytes, rel)
+			return nil, fmt.Errorf("%w: zip total would exceed limit %d at entry %q", ErrInvalidArchive, lim.MaxTotalBytes, rel)
 		}
 
 		entry, err := extractOne(zf, stagingDir, rel, lim, &total)
@@ -139,7 +157,7 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		files = append(files, entry)
 	}
 	if len(files) == 0 {
-		return nil, fmt.Errorf("zip contains no file entries")
+		return nil, fmt.Errorf("%w: zip contains no file entries", ErrInvalidArchive)
 	}
 
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
@@ -166,6 +184,9 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 func extractOne(zf *zip.File, stagingDir, rel string, lim Limits, total *int64) (FileEntry, error) {
 	rc, err := zf.Open()
 	if err != nil {
+		if errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrFormat) {
+			return FileEntry{}, fmt.Errorf("%w: open zip entry %q: %w", ErrInvalidArchive, rel, err)
+		}
 		return FileEntry{}, fmt.Errorf("open zip entry %q: %w", rel, err)
 	}
 	defer rc.Close()
@@ -184,14 +205,18 @@ func extractOne(zf *zip.File, stagingDir, rel string, lim Limits, total *int64) 
 	hasher := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, hasher), io.LimitReader(rc, lim.MaxFileBytes+1))
 	if err != nil {
+		_, corruptDeflate := errors.AsType[flate.CorruptInputError](err)
+		if errors.Is(err, zip.ErrChecksum) || errors.Is(err, io.ErrUnexpectedEOF) || corruptDeflate {
+			return FileEntry{}, fmt.Errorf("%w: extract %q: %w", ErrInvalidArchive, rel, err)
+		}
 		return FileEntry{}, fmt.Errorf("extract %q: %w", rel, err)
 	}
 	if n > lim.MaxFileBytes {
-		return FileEntry{}, fmt.Errorf("zip entry %q expanded to %d bytes, exceeds limit %d (header lied)", rel, n, lim.MaxFileBytes)
+		return FileEntry{}, fmt.Errorf("%w: zip entry %q expanded to %d bytes, exceeds limit %d", ErrInvalidArchive, rel, n, lim.MaxFileBytes)
 	}
 	*total += n
 	if *total > lim.MaxTotalBytes {
-		return FileEntry{}, fmt.Errorf("zip total %d bytes exceeds limit %d", *total, lim.MaxTotalBytes)
+		return FileEntry{}, fmt.Errorf("%w: zip total %d bytes exceeds limit %d", ErrInvalidArchive, *total, lim.MaxTotalBytes)
 	}
 	return FileEntry{
 		Path:   rel,

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, ConfigProvider, Layout, Spin, Typography } from 'antd';
+import { App as AntApp, Layout, Spin, Typography } from 'antd';
+import { XProvider } from '@ant-design/x';
+import zhCN from 'antd/locale/zh_CN';
 import { listScans, getScan, ApiError, type ScanDetail, type ScanItem } from './api';
-import { applyAppVars, darkTheme, lightTheme, type ThemeMode } from './theme';
+import { applyAppVars, darkTheme, lightTheme, layoutTokens, type ThemeMode } from './theme';
 import { HistorySidebar } from './components/HistorySidebar';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { ScanHeader } from './components/ScanHeader';
@@ -17,10 +19,14 @@ function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
 export default function App() {
   const [scans, setScans] = useState<ScanItem[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [listLoading, setListLoading] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(
+    () => new URLSearchParams(location.search).get('scan'),
+  );
   const [detail, setDetail] = useState<ScanDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
@@ -28,6 +34,27 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,
   );
+
+  useEffect(() => {
+    const narrow = window.matchMedia('(max-width: 1279px)');
+    const onResize = (event: MediaQueryListEvent) => setCollapsed(event.matches);
+    const onNavigate = () => setSelectedId(new URLSearchParams(location.search).get('scan'));
+    narrow.addEventListener('change', onResize);
+    window.addEventListener('popstate', onNavigate);
+    return () => {
+      narrow.removeEventListener('change', onResize);
+      window.removeEventListener('popstate', onNavigate);
+    };
+  }, []);
+
+  const selectScan = useCallback((id: string | null) => {
+    const url = new URL(location.href);
+    if (url.searchParams.get('scan') === id) return;
+    if (id) url.searchParams.set('scan', id);
+    else url.searchParams.delete('scan');
+    history.pushState(null, '', url);
+    setSelectedId(id);
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -42,13 +69,17 @@ export default function App() {
     localStorage.setItem('ms-theme', themePref);
   }, [mode, themePref]);
 
-  const refreshScans = useCallback(async () => {
+  const refreshScans = useCallback(async (offset = 0) => {
+    setListLoading(true);
     try {
-      const result = await listScans();
-      setScans(result.scans);
+      const result = await listScans(offset);
+      setScans((current) => offset === 0 ? result.scans : [...(current ?? []), ...result.scans]);
+      setTotal(result.total);
       setListError(null);
     } catch (err) {
       setListError(err instanceof ApiError ? err.message : '会话列表加载失败');
+    } finally {
+      setListLoading(false);
     }
   }, []);
 
@@ -85,59 +116,54 @@ export default function App() {
         key: scan.id,
         label: scan.goal || '未命名审查',
         timestamp: new Date(scan.created_at).getTime(),
+        status: scan.import_status,
       })),
     [scans],
   );
 
   return (
-    <ConfigProvider theme={mode === 'dark' ? darkTheme : lightTheme}>
+    <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>
       <AntApp>
-        <Layout style={{ height: '100dvh' }}>
+        <Layout className="ms-shell">
           <Layout.Sider
             collapsed={collapsed}
             collapsible
             trigger={null}
-            width={256}
-            collapsedWidth={64}
-            style={{ background: 'var(--ms-sidebar-bg)', overflow: 'auto' }}
+            width={layoutTokens.sidebarWidth}
+            collapsedWidth={layoutTokens.collapsedWidth}
+            className="ms-sider"
           >
             <HistorySidebar
               collapsed={collapsed}
               onToggle={() => setCollapsed((value) => !value)}
               items={conversationItems}
               selectedKey={selectedId ?? undefined}
-              onSelect={setSelectedId}
-              onNewScan={() => setSelectedId(null)}
+              onSelect={selectScan}
+              onNewScan={() => selectScan(null)}
               themePref={themePref}
               onThemePref={setThemePref}
               listError={listError}
-              onRetryList={refreshScans}
+              onRetryList={() => void refreshScans(scans?.length ?? 0)}
+              loading={listLoading}
+              hasMore={(scans?.length ?? 0) < total}
+              onLoadMore={() => void refreshScans(scans?.length ?? 0)}
             />
           </Layout.Sider>
-          <Layout style={{ minWidth: 0 }}>
-            <Layout.Header
-              style={{
-                height: 56,
-                lineHeight: '56px',
-                padding: '0 24px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                background: 'var(--ant-color-bg-container, #FFFFFF)',
-                borderBottom: '1px solid rgba(128, 128, 128, 0.2)',
-                flex: 'none',
-              }}
-            >
+          <Layout className="ms-workspace">
+            <Layout.Header className="ms-header">
               {selectedId && detail ? (
                 <ScanHeader scan={detail} />
               ) : (
-                <Typography.Text strong style={{ fontSize: 16 }}>
-                  {selectedId ? '正在打开会话…' : '新建审查'}
-                </Typography.Text>
+                <div className="ms-brand-header">
+                  <Typography.Text strong>MiniSCA</Typography.Text>
+                  <Typography.Text type="secondary">
+                    {selectedId ? '正在打开会话…' : '新建审查'}
+                  </Typography.Text>
+                </div>
               )}
             </Layout.Header>
-            <Layout.Content style={{ overflow: 'auto', padding: 24, display: 'flex', justifyContent: 'center' }}>
-              <div style={{ width: '100%', maxWidth: 840, minWidth: 0 }}>
+            <Layout.Content className="ms-content">
+              <div className="ms-reading-column">
                 {!selectedId && <WelcomeScreen />}
                 {selectedId && detailError && (
                   <Typography.Text type="danger">{detailError}</Typography.Text>
@@ -153,6 +179,6 @@ export default function App() {
           </Layout>
         </Layout>
       </AntApp>
-    </ConfigProvider>
+    </XProvider>
   );
 }

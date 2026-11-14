@@ -43,6 +43,10 @@ func (a api) createScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "missing_archive", "必须以 multipart 提供一个 archive ZIP 文件")
 		return
 	}
+	if len(c.Request.MultipartForm.File) != 1 || len(c.Request.MultipartForm.File["archive"]) != 1 {
+		respondError(c, http.StatusBadRequest, "invalid_archive_count", "一次只能提交一个 archive ZIP 文件")
+		return
+	}
 	if file.Size > workspace.DefaultLimits().MaxZipBytes {
 		respondError(c, http.StatusRequestEntityTooLarge, "archive_too_large", "上传内容超过大小限制")
 		return
@@ -89,7 +93,7 @@ func (a api) createScan(c *gin.Context) {
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
-	case errors.Is(err, app.ErrInvalidArchive):
+	case errors.Is(err, workspace.ErrInvalidArchive):
 		// 具体校验原因不回传，避免携带服务端路径；failed 会话行可按列表查询。
 		respondError(c, http.StatusBadRequest, "invalid_archive", "压缩包无效：须为合法 ZIP 且符合路径与解压限制")
 	default:

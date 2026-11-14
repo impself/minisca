@@ -1,4 +1,4 @@
-import { Space, Tag, Typography } from 'antd';
+import { Tag, Tooltip, Typography } from 'antd';
 import type { ScanDetail } from '../api';
 
 const importStatus = {
@@ -11,16 +11,16 @@ const importStatus = {
 export function ScanHeader({ scan }: { scan: ScanDetail }) {
   const status = importStatus[scan.import_status];
   return (
-    <Space size={12} style={{ minWidth: 0 }}>
-      <Typography.Text
-        strong
-        style={{ fontSize: 20, fontWeight: 600 }}
-        ellipsis={{ tooltip: scan.goal || '未命名审查' }}
-      >
-        {scan.goal || '未命名审查'}
-      </Typography.Text>
-      <Tag color={status.color}>{status.text}</Tag>
-      {scan.runs.length > 0 && <Tag>最近运行：{scan.runs[0].status}</Tag>}
-    </Space>
+    <div className="ms-scan-header">
+      <Tooltip title={scan.goal || '未命名审查'} trigger={['hover', 'focus']}>
+        <Typography.Text strong className="ms-scan-title" ellipsis tabIndex={0}>
+          {scan.goal || '未命名审查'}
+        </Typography.Text>
+      </Tooltip>
+      <div className="ms-scan-status">
+        <Tag color={status.color}>{status.text}</Tag>
+        {scan.runs.length > 0 && <Tag>最近运行：{scan.runs[0].status}</Tag>}
+      </div>
+    </div>
   );
 }

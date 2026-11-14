@@ -4,9 +4,9 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
 
 ## 当前进度
 
-- **已有代码：** 配置加载、模型连接检查、PostgreSQL 迁移、ZIP 导入、任务查询，以及 `review run`、`review show`。`task show` 检查文件清单摘要；逐个文件的内容在读取时检查。
+- **已有代码：** 配置加载、模型连接检查、PostgreSQL 迁移、ZIP 导入、任务查询、Gin HTTP 服务和桌面 Web，以及 `review run`、`review show`。Web 可以查看历史、源码导入状态与快照信息，支持深浅主题。`task show` 检查文件清单摘要；逐个文件的内容在读取时检查。
 - **应用处理：** `internal/app` 提供 ZIP 导入和快照查询，CLI 负责参数与输出；命令成功返回退出状态 0，用法错误返回 2，执行失败返回 1。
-- **V1 待开发：** 聊天式 Web、Go HTTP 服务、WorkerHost、Python 单 Agent 和进程通信。WorkerHost 是启动并管理 Python 进程的 Go 模块；两者通过 JSONL 通信，即每行传递一个 JSON 消息。
+- **V1 待开发：** 页面 ZIP 发送、执行事件与报告、WorkerHost、Python 单 Agent 和进程通信。WorkerHost 是启动并管理 Python 进程的 Go 模块；两者通过 JSONL 通信，即每行传递一个 JSON 消息。
 - **V1 待验收：** 两种源码语言、Go 与 Python 的完整执行过程、五字段报告和候选收录。验收需要从页面提交源码，一直完成到报告、引用和下载的真实记录。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
@@ -64,12 +64,48 @@ go run ./cmd/minisca task show <任务编号>
 go run ./cmd/minisca serve            # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
-前端位于 `web/`，使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，锁文件随仓库维护。生产页面由 serve 同源提供（需先构建）：
+### 启动桌面 Web
 
-~~~sh
-cd web && npm install && npm run build   # 类型检查 + 生产构建到 web/dist
-cd web && npm run dev                     # 开发模式，/api 代理到本地 Go 服务（127.0.0.1:8018）
+在仓库根目录打开 PowerShell。缺少 `config.json` 和 `.env` 时，分别从 `config.example.json` 和 `.env.example` 创建并填写；保留已有配置。
+
+**开发模式，终端 A：**
+
+~~~powershell
+docker compose up -d postgres
+go run ./cmd/minisca db migrate
+go run ./cmd/minisca serve
 ~~~
+
+**开发模式，终端 B：**
+
+~~~powershell
+cd web
+npm ci
+npm run dev
+~~~
+
+浏览器打开 `http://localhost:5173`，以终端实际输出的地址为准。Go 默认监听 `127.0.0.1:8080`，Vite 的 `/api` 默认转发到该地址。
+
+8080 已被其他程序占用时，终端 A 改用 `go run ./cmd/minisca serve --addr 127.0.0.1:8018`。终端 B 在 `npm run dev` 前执行：
+
+~~~powershell
+$env:MINISCA_DEV_API = 'http://127.0.0.1:8018'
+npm run dev
+~~~
+
+`MINISCA_DEV_API` 只控制 Vite 开发代理，不进入浏览器代码。改用其他 Go 端口时，两处地址使用相同端口。
+
+**生产页面：** 在仓库根目录执行：
+
+~~~powershell
+cd web
+npm ci
+npm run build
+cd ..
+go run ./cmd/minisca serve
+~~~
+
+浏览器打开 `http://127.0.0.1:8080`。Go 同时提供 `web/dist` 页面和 API，部署时保留这份构建目录。端口被占用时给 `serve` 指定可用地址，并打开对应地址。
 
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
@@ -82,5 +118,5 @@ cd web && npm run dev                     # 开发模式，/api 代理到本地 
 - internal/app 提供导入与快照查询的共用处理；internal/config、internal/llm、internal/store、internal/workspace 分别管理配置、模型通信、持久化和快照导入。cmd/minisca 提供命令行入口。
 - 在仓库根目录运行 `make check`，检查代码格式、执行 Go 静态检查和测试，并检查计划文件是否存在。Go 检查仅覆盖 `cmd` 与 `internal`，不执行导入项目或参考仓库中的测试。数据库测试使用 MINISCA_TEST_PG_DSN 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
 - 默认测试使用真实文件、ZIP、校验器和专用数据库，不发送供应商请求。模型测试覆盖无效地址、请求取消与已过期上下文；供应商回复、用量和审查质量按授权模型验收另行检查。
-- Python、协议及前端检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
+- 前端检查在 `web/` 执行 `npm ci`、`npm run typecheck` 和 `npm run build`。Python 与协议检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
 - docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。

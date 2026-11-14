@@ -86,6 +86,87 @@ func TestCreateScanEmptyPrompt(t *testing.T) {
 	}
 }
 
+func TestCreateScanOrigin(t *testing.T) {
+	r, _ := newTestRouter(t)
+	for _, tc := range []struct {
+		name, origin, site string
+		want               int
+	}{
+		{"cross origin", "https://other.example", "", http.StatusForbidden},
+		{"cross site", "", "cross-site", http.StatusForbidden},
+		{"same origin", "http://example.com", "", http.StatusBadRequest},
+		{"same site", "", "same-origin", http.StatusBadRequest},
+		{"CLI", "", "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://example.com/api/scans", nil)
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", w.Code, tc.want, w.Body.String())
+			}
+		})
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/scans", nil)
+	req.Header.Set("Origin", "https://other.example")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || totalOf(t, r) != 0 {
+		t.Fatalf("读取请求应可执行且不创建任务: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestCreateScanRejectsMultipleFiles(t *testing.T) {
+	r, _ := newTestRouter(t)
+	archive := readFile(t, writeSourceZip(t, "main.go", "package main\n"))
+	for _, secondField := range []string{"archive", "extra"} {
+		t.Run(secondField, func(t *testing.T) {
+			body := &bytes.Buffer{}
+			writer := multipart.NewWriter(body)
+			for _, field := range []string{"archive", secondField} {
+				part, err := writer.CreateFormFile(field, "sample.zip")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := part.Write(archive); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"code":"invalid_archive_count"`) {
+				t.Fatalf("多文件应拒绝: %d %s", w.Code, w.Body.String())
+			}
+			if totalOf(t, r) != 0 {
+				t.Fatal("多文件请求不应创建任务")
+			}
+		})
+	}
+}
+
+func TestCreateScanStorageFailure(t *testing.T) {
+	r, svc := newTestRouter(t)
+	svc.DataDir = filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(svc.DataDir, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := readFile(t, writeSourceZip(t, "main.go", "package main\n"))
+	code, body := postUpload(t, r, "sample.zip", archive, "", false)
+	if code != http.StatusInternalServerError || !strings.Contains(body, `"code":"internal_error"`) {
+		t.Fatalf("存储错误应返回 500: %d %s", code, body)
+	}
+	if totalOf(t, r) != 1 {
+		t.Fatal("存储失败应保留失败会话")
+	}
+}
+
 func TestCreateScanInvalidInputs(t *testing.T) {
 	r, _ := newTestRouter(t)
 	valid := readFile(t, writeSourceZip(t, "main.go", "package main\n"))
@@ -264,15 +345,13 @@ func readFile(t *testing.T, path string) []byte {
 // jsonField 提取响应中的顶层字符串字段。
 func jsonField(t *testing.T, body, field string) string {
 	t.Helper()
-	prefix := `"` + field + `":"`
-	start := strings.Index(body, prefix)
-	if start < 0 {
-		t.Fatalf("响应缺少字段 %s: %s", field, body)
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatal(err)
 	}
-	rest := body[start+len(prefix):]
-	end := strings.Index(rest, `"`)
-	if end < 0 {
-		t.Fatalf("字段 %s 未结束: %s", field, body)
+	value, ok := fields[field].(string)
+	if !ok {
+		t.Fatalf("响应缺少字符串字段 %s: %s", field, body)
 	}
-	return rest[:end]
+	return value
 }

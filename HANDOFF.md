@@ -19,7 +19,7 @@
 | S01 | 基线验收（无平台编码） | — | `data/doc-updates/S01-20261114/` |
 | S02 | 四语言自研样例 + 打包导入 | `samples/`（dropnote:Go、notify-lite:TS、logdigest:Python、tokenvault:Java；均 MIT、含测试与跨文件链）；ZIP 在 `data/v1-public-check/` | `data/doc-updates/S02-20261114/` |
 | S03 | `serve` 入口 + 会话查询 | `cmd/minisca/serve.go`、`internal/httpapi/scans.go`、`internal/store/tasks.go`（ListTasksPage）、`internal/store/reviews.go`（Run/TaskRuns）；gin v1.12.0 | `data/doc-updates/S03-20261114/` |
-| S04 | `POST /api/scans` 上传导入 | `internal/httpapi/upload.go`、`internal/app/tasks.go`（ErrInvalidArchive） | `data/doc-updates/S04-20261114/` |
+| S04 | `POST /api/scans` 上传导入 | `internal/httpapi/upload.go`、`internal/app/tasks.go`、`internal/workspace/workspace.go`（ErrInvalidArchive） | `data/doc-updates/S04-20261114/` |
 | S05 | 幂等提交 | 迁移 `003_idempotency.sql`、store 的 CreateTask 扩展 / GetTaskByIdempotencyKey / ErrDuplicateTaskKey、app 的 Idempotency / ErrIdempotencyConflict | `data/doc-updates/S05-20261114/` |
 | S06 | React 桌面入口 | `web/`（Vite+React 19+TS+antd 5.29+X 1.6，锁文件入库）、`internal/httpapi/scans.go` 的 serveStatic | `data/doc-updates/S06-20261114/` |
 
@@ -43,8 +43,8 @@ HTTP 错误结构统一为 `{"error":{"code","message"}}`；JSON 序列化统一
 
 - **数据库**：`docker compose up -d postgres`（postgres:18，localhost:5432，库 minisca/minisca，密码在 `.env`）；测试库 `minisca_test`（已建，一次性 `CREATE DATABASE`），schema 随机隔离自动清理。
 - **测试**：`MINISCA_TEST_PG_DSN="host=localhost port=5432 user=minisca password=*** dbname=minisca_test sslmode=disable" make check`；未设 DSN 时集成测试自动 skip。
-- **serve 端口**：本机 8080 被其他程序占用，验收一律用 `--addr 127.0.0.1:8018`。
-- **前端**：`cd web && npm run build`（含 tsc）；开发 `npm run dev`（/api 代理到 8018）；生产 dist 由 serve 同源提供。
+- **serve 端口**：默认 `127.0.0.1:8080`。端口被占用时通过 `--addr` 指定可用地址，不停止其他程序。
+- **前端**：在 `web/` 执行 `npm ci` 和 `npm run build`（含 tsc）；开发 `npm run dev`，`/api` 默认代理到 8080，使用其他端口时设置 `MINISCA_DEV_API`；生产 dist 由 serve 同源提供。完整命令见 README。
 - **样例打包**：临时脚本 `C:\Users\77480\AppData\Local\Temp\minisca-pack.go`（固定 mtime，重打包逐字节一致；排除 node_modules/dist/.venv/__pycache__/*.pyc）。源码改动后需重新打包并更新 S02 记录里的 SHA-256。
 
 ## 4. 踩坑记录（接手前必读）

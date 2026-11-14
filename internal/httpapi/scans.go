@@ -1,5 +1,4 @@
-// Package httpapi 提供 Gin 路由与 HTTP 入口校验。当前交付会话查询，
-// 上传、事件与报告接口随后续步骤加入。只读查询不领取执行资格。
+// Package httpapi 提供 Gin 路由、上传导入与会话查询。只读查询不领取执行资格。
 package httpapi
 
 import (
@@ -29,6 +28,15 @@ func NewRouter(svc *app.Service) *gin.Engine {
 	a := api{svc: svc}
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
+	protection := http.NewCrossOriginProtection()
+	r.Use(func(c *gin.Context) {
+		if err := protection.Check(c.Request); err != nil {
+			respondError(c, http.StatusForbidden, "invalid_origin", "请求来源不受允许")
+			c.Abort()
+			return
+		}
+		c.Next()
+	})
 	r.POST("/api/scans", limitBody(), a.createScan)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)

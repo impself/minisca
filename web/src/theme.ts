@@ -10,8 +10,27 @@ const baseTokens = {
   fontFamily:
     '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
   fontSize: 14,
+  lineHeight: 1.5,
   borderRadius: 8,
   controlHeight: 36,
+};
+
+export const layoutTokens = {
+  sidebarWidth: 256,
+  collapsedWidth: 64,
+  headerHeight: 56,
+  contentWidth: 840,
+  contentPadding: 24,
+  iconSize: 36,
+  welcomeTitleSize: 32,
+};
+
+const layoutVars = {
+  '--ms-header-height': `${layoutTokens.headerHeight}px`,
+  '--ms-content-width': `${layoutTokens.contentWidth}px`,
+  '--ms-content-padding': `${layoutTokens.contentPadding}px`,
+  '--ms-icon-size': `${layoutTokens.iconSize}px`,
+  '--ms-welcome-title-size': `${layoutTokens.welcomeTitleSize}px`,
 };
 
 export const lightTheme: ThemeConfig = {
@@ -74,7 +93,7 @@ const appVars = {
 export type ThemeMode = 'light' | 'dark';
 
 export function applyAppVars(mode: ThemeMode) {
-  for (const [key, value] of Object.entries(appVars[mode])) {
+  for (const [key, value] of Object.entries({ ...layoutVars, ...appVars[mode] })) {
     document.documentElement.style.setProperty(key, value);
   }
 }

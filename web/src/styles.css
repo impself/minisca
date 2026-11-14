@@ -1,0 +1,270 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+}
+
+.ms-shell {
+  height: 100dvh;
+  min-width: 0;
+}
+
+.ms-shell .ms-sider {
+  background: var(--ms-sidebar-bg);
+  overflow: hidden;
+}
+
+.ms-shell .ms-workspace {
+  min-width: 0;
+}
+
+.ms-shell .ms-header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--ms-header-height);
+  padding: 0 var(--ms-content-padding);
+  line-height: 1.5;
+  background: var(--ant-color-bg-container);
+  border-bottom: 1px solid var(--ant-color-border-secondary);
+}
+
+.ms-brand-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.ms-shell .ms-content {
+  display: flex;
+  justify-content: center;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--ms-content-padding);
+  overflow: auto;
+}
+
+.ms-reading-column {
+  width: 100%;
+  max-width: var(--ms-content-width);
+  min-width: 0;
+}
+
+.ms-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 12px;
+  gap: 8px;
+}
+
+.ms-sidebar-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ms-sidebar-actions > button {
+  flex: none;
+  min-width: var(--ms-icon-size);
+  height: var(--ms-icon-size);
+}
+
+.ms-sidebar-actions > button:first-child {
+  flex: 1;
+}
+
+.ms-sidebar--collapsed {
+  align-items: center;
+  padding: 8px;
+}
+
+.ms-sidebar--collapsed .ms-sidebar-actions {
+  flex-direction: column;
+}
+
+.ms-sidebar--collapsed .ms-sidebar-actions > button,
+.ms-sidebar--collapsed > button {
+  flex: none;
+  width: var(--ms-icon-size);
+  min-width: var(--ms-icon-size);
+  height: var(--ms-icon-size);
+}
+
+.ms-history-nav {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-color: var(--ant-color-border-secondary) transparent;
+  scrollbar-width: thin;
+}
+
+.ms-list-error {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-list-error > button {
+  flex: none;
+  min-width: var(--ms-icon-size);
+  height: var(--ms-icon-size);
+}
+
+.ms-sidebar .ms-history {
+  width: 100%;
+  padding: 4px;
+}
+
+.ms-sidebar .ms-history-item {
+  min-height: 64px;
+  padding: 8px;
+  margin-bottom: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+
+.ms-sidebar .ms-history-item[aria-current='page'] {
+  background: var(--ms-selection-bg);
+  border-color: var(--ant-color-border-secondary);
+}
+
+.ms-history-trigger {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ms-history-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-history-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-history-meta > span {
+  flex: none;
+}
+
+.ms-history-meta > time {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ms-sidebar--collapsed .ms-history-item {
+  width: var(--ms-icon-size);
+  min-height: var(--ms-icon-size);
+  padding: 0;
+}
+
+.ms-sidebar--collapsed .ms-history-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+}
+
+.ms-load-more {
+  width: 100%;
+  min-height: var(--ms-icon-size);
+}
+
+.ms-shell :is(button, [role='button'], [tabindex]):focus-visible,
+.ms-history-item:has(.ms-history-trigger:focus-visible),
+.ms-theme-picker:has(input:focus-visible) {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-scan-header {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+}
+
+.ms-scan-header .ms-scan-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.ms-scan-status {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.ms-overview {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-welcome-area {
+  padding-top: 48px;
+}
+
+.ms-shell .ms-welcome {
+  padding: 0;
+}
+
+.ms-shell .ms-welcome-title {
+  font-size: var(--ms-welcome-title-size);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.ms-welcome-description {
+  margin-top: 16px;
+  font-size: 16px;
+  line-height: 1.75;
+}
+
+.ms-welcome-steps {
+  margin-top: 24px;
+}
+
+.ms-scope-note {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+
+::selection {
+  background: var(--ms-selection-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-shell *,
+  .ms-shell *::before,
+  .ms-shell *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}

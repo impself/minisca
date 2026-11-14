@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -143,6 +144,27 @@ func TestImportZipDeterministic(t *testing.T) {
 	}
 }
 
+func TestImportZipErrorClassification(t *testing.T) {
+	badZip := filepath.Join(t.TempDir(), "bad.zip")
+	if err := os.WriteFile(badZip, []byte("invalid zip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportZip(badZip, filepath.Join(t.TempDir(), "source"), smallLimits()); !errors.Is(err, ErrInvalidArchive) {
+		t.Fatalf("无效 ZIP 应标记为材料错误: %v", err)
+	}
+	archive := writeZip(t, []zEntry{{name: "main.go", content: "package main"}})
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("blocked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportZip(archive, blocked, smallLimits()); err == nil || errors.Is(err, ErrInvalidArchive) {
+		t.Fatalf("文件系统错误不应标记为材料错误: %v", err)
+	}
+	if _, err := ImportZip(filepath.Join(t.TempDir(), "missing.zip"), blocked, smallLimits()); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrInvalidArchive) {
+		t.Fatalf("源文件读取错误应保留原始类型: %v", err)
+	}
+}
+
 // TestImportZipRejectsBadEntries 覆盖 MVP-03 的全部拒绝类：越界、绝对路径、
 // 反斜杠、精确重复、大小写重复、符号链接、非普通文件。
 func TestImportZipRejectsBadEntries(t *testing.T) {
@@ -160,6 +182,12 @@ func TestImportZipRejectsBadEntries(t *testing.T) {
 		{"case duplicate", []zEntry{
 			{name: "A/x.py", content: "1"}, {name: "a/x.py", content: "2"},
 		}, "case folding"},
+		{"file before directory", []zEntry{
+			{name: "a", content: "1"}, {name: "a/b.txt", content: "2"},
+		}, "file and directory conflict"},
+		{"directory before file", []zEntry{
+			{name: "a/b.txt", content: "1"}, {name: "a", content: "2"},
+		}, "file and directory conflict"},
 		{"symlink entry", []zEntry{
 			{name: "app.py", content: "x"},
 			{name: "lnk", content: "/etc/passwd", mode: fs.ModeSymlink | 0o777},
@@ -179,10 +207,36 @@ func TestImportZipRejectsBadEntries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			zipPath := writeZip(t, tt.entries)
 			_, err := ImportZip(zipPath, filepath.Join(t.TempDir(), "staging"), smallLimits())
-			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+			if !errors.Is(err, ErrInvalidArchive) || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestImportZipCorruptDeflate(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "corrupt.zip")
+	file, err := os.Create(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	entry, err := writer.CreateRaw(&zip.FileHeader{Name: "main.go", Method: zip.Deflate, CompressedSize64: 1, UncompressedSize64: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deflate 的块类型 3 为无效编码，由标准解码器报告损坏。
+	if _, err := entry.Write([]byte{0x07}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ImportZip(archive, filepath.Join(t.TempDir(), "source"), smallLimits()); !errors.Is(err, ErrInvalidArchive) {
+		t.Fatalf("损坏 Deflate 应标记为材料错误: %v", err)
 	}
 }
 

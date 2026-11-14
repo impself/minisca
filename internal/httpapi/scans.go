@@ -1,0 +1,184 @@
+// Package httpapi 提供 Gin 路由与 HTTP 入口校验。当前交付会话查询，
+// 上传、事件与报告接口随后续步骤加入。只读查询不领取执行资格。
+package httpapi
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+	"uuid"
+
+	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/store"
+)
+
+const (
+	defaultPageLimit = 20
+	maxPageLimit     = 100
+)
+
+// NewRouter 组装当前已交付的路由。
+func NewRouter(svc *app.Service) *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	a := api{svc: svc}
+	r := gin.New()
+	r.Use(gin.Logger(), gin.Recovery())
+	r.GET("/api/scans", a.listScans)
+	r.GET("/api/scans/:id", a.scanDetails)
+	return r
+}
+
+type api struct {
+	svc *app.Service
+}
+
+type scanItem struct {
+	ID           string    `json:"id"`
+	Goal         string    `json:"goal"`
+	ImportStatus string    `json:"import_status"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type listBody struct {
+	Scans []scanItem `json:"scans"`
+	Total int        `json:"total"`
+}
+
+func (a api) listScans(c *gin.Context) {
+	limit, offset, ok := pageParams(c)
+	if !ok {
+		return
+	}
+	tasks, total, err := a.svc.Store.ListTasksPage(c.Request.Context(), limit, offset)
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	items := make([]scanItem, 0, len(tasks))
+	for _, t := range tasks {
+		items = append(items, scanItem{ID: t.ID, Goal: t.Goal, ImportStatus: t.ImportStatus, CreatedAt: t.CreatedAt})
+	}
+	respondJSON(c, http.StatusOK, listBody{Scans: items, Total: total})
+}
+
+type runItem struct {
+	ID         string     `json:"id"`
+	Status     string     `json:"status"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitzero"`
+}
+
+type scanDetail struct {
+	ID             string    `json:"id"`
+	Goal           string    `json:"goal"`
+	ImportStatus   string    `json:"import_status"`
+	ImportError    *string   `json:"import_error,omitzero"`
+	SnapshotDigest *string   `json:"snapshot_digest,omitzero"`
+	FileCount      int       `json:"file_count,omitzero"`
+	Runs           []runItem `json:"runs"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (a api) scanDetails(c *gin.Context) {
+	id := c.Param("id")
+	// 与 CLI 一致：只接受带连字符的 36 字符 UUID，uuid.Parse 单独使用会
+	// 接受 URN 等变体。
+	if len(id) != 36 {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	ctx := c.Request.Context()
+	details, err := a.svc.TaskDetails(ctx, id)
+	if errors.Is(err, store.ErrTaskNotFound) {
+		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
+		return
+	}
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	runs, err := a.svc.Store.TaskRuns(ctx, id)
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	// source_path 属于服务端内部信息，接口只返回摘要与文件数。
+	body := scanDetail{
+		ID:           details.Task.ID,
+		Goal:         details.Task.Goal,
+		ImportStatus: details.Task.ImportStatus,
+		ImportError:  details.Task.ImportError,
+		Runs:         make([]runItem, 0, len(runs)),
+		CreatedAt:    details.Task.CreatedAt,
+	}
+	if details.Task.ImportStatus == "ready" {
+		body.SnapshotDigest = details.Task.SourceDigest
+		body.FileCount = len(details.Files)
+	}
+	for _, r := range runs {
+		body.Runs = append(body.Runs, runItem{ID: r.ID, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt})
+	}
+	respondJSON(c, http.StatusOK, body)
+}
+
+// pageParams 解析分页参数；非法值写回 400 并返回 false。
+func pageParams(c *gin.Context) (limit, offset int, ok bool) {
+	limit, offset = defaultPageLimit, 0
+	if s := c.Query("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > maxPageLimit {
+			respondError(c, http.StatusBadRequest, "invalid_limit", "limit 须为 1–100 的整数")
+			return 0, 0, false
+		}
+		limit = n
+	}
+	if s := c.Query("offset"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 {
+			respondError(c, http.StatusBadRequest, "invalid_offset", "offset 须为非负整数")
+			return 0, 0, false
+		}
+		offset = n
+	}
+	return limit, offset, true
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+func respondError(c *gin.Context, status int, code, message string) {
+	respondJSON(c, status, errorBody{Error: errorDetail{Code: code, Message: message}})
+}
+
+// respondInternal 记录错误详情并返回稳定错误；错误文本不回传客户端，
+// 避免数据库错误把内部信息带给调用方。
+func respondInternal(c *gin.Context, err error) {
+	log.Printf("httpapi: %v", err)
+	respondError(c, http.StatusInternalServerError, "internal_error", "服务内部错误")
+}
+
+// respondJSON 统一用 encoding/json/v2 序列化，与平台导出保持同一 JSON 行为，
+// 不依赖 Gin 内置序列化。
+func respondJSON(c *gin.Context, status int, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("httpapi: 序列化响应失败: %v", err)
+		c.String(http.StatusInternalServerError, "服务内部错误")
+		return
+	}
+	c.Data(status, "application/json; charset=utf-8", data)
+}

@@ -1,0 +1,186 @@
+package httpapi
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/rand"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/store"
+	"github.com/jackc/pgx/v5"
+)
+
+// newTestRouter 在测试库的随机 schema 中建立迁移后的真实服务，返回路由与应用层。
+func newTestRouter(t *testing.T) (*gin.Engine, *app.Service) {
+	t.Helper()
+	dsn := os.Getenv("MINISCA_TEST_PG_DSN")
+	if dsn == "" {
+		t.Skip("设置 MINISCA_TEST_PG_DSN 后执行真实 PostgreSQL 集成测试")
+	}
+	admin, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := admin.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	// rand.Text() 在当前工具链返回大写 base32；未加引号的 search_path
+	// 值会被 PostgreSQL 折叠为小写，因此 schema 名统一转小写保持两侧一致。
+	schema := "minisca_httpapi_" + strings.ToLower(rand.Text())
+	quoted := pgx.Identifier{schema}.Sanitize()
+	if _, err := admin.Exec(t.Context(), "CREATE SCHEMA "+quoted); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+quoted+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	testDSN := dsn + " search_path=" + schema
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		connection, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		query := connection.Query()
+		query.Set("search_path", schema)
+		connection.RawQuery = query.Encode()
+		testDSN = connection.String()
+	}
+	st, err := store.Connect(t.Context(), testDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	svc := &app.Service{Store: st, DataDir: t.TempDir()}
+	return NewRouter(svc), svc
+}
+
+// writeSourceZip 生成包含一个文件的最小源码包。
+func writeSourceZip(t *testing.T, name, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "source.zip")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := zip.NewWriter(file)
+	entry, err := writer.Create(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := entry.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// getJSON 执行请求并断言状态码，返回响应体。
+func getJSON(t *testing.T, r *gin.Engine, path string, wantStatus int) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	if w.Code != wantStatus {
+		t.Fatalf("GET %s status = %d, want %d, body = %s", path, w.Code, wantStatus, w.Body.String())
+	}
+	return w.Body.String()
+}
+
+func TestListScansEmpty(t *testing.T) {
+	r, _ := newTestRouter(t)
+	body := getJSON(t, r, "/api/scans", http.StatusOK)
+	if !strings.Contains(body, `"scans":[]`) || !strings.Contains(body, `"total":0`) {
+		t.Fatalf("空库应返回空列表与 0 总数: %s", body)
+	}
+}
+
+func TestListScansPagination(t *testing.T) {
+	r, svc := newTestRouter(t)
+	for i := range 3 {
+		if _, err := svc.Store.CreateTask(t.Context(), fmt.Sprintf("会话 %d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := getJSON(t, r, "/api/scans?limit=2", http.StatusOK)
+	if !strings.Contains(first, `"total":3`) || strings.Count(first, `"id":`) != 2 {
+		t.Fatalf("第一页应有 2 条且总数为 3: %s", first)
+	}
+	second := getJSON(t, r, "/api/scans?limit=2&offset=2", http.StatusOK)
+	if !strings.Contains(second, `"total":3`) || strings.Count(second, `"id":`) != 1 {
+		t.Fatalf("第二页应有 1 条且总数为 3: %s", second)
+	}
+	if beyond := getJSON(t, r, "/api/scans?offset=9", http.StatusOK); !strings.Contains(beyond, `"scans":[]`) {
+		t.Fatalf("越界页应返回空列表: %s", beyond)
+	}
+	if getJSON(t, r, "/api/scans?limit=0", http.StatusBadRequest) == "" ||
+		getJSON(t, r, "/api/scans?limit=101", http.StatusBadRequest) == "" ||
+		getJSON(t, r, "/api/scans?limit=abc", http.StatusBadRequest) == "" ||
+		getJSON(t, r, "/api/scans?offset=-1", http.StatusBadRequest) == "" {
+		t.Fatal("非法分页参数应返回 400")
+	}
+}
+
+func TestScanDetails(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "核对导入")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 就绪但尚未运行的会话：无运行记录。
+	body := getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusOK)
+	if !strings.Contains(body, `"import_status":"ready"`) ||
+		!strings.Contains(body, `"file_count":1`) ||
+		!strings.Contains(body, `"snapshot_digest":"`+*imported.Task.SourceDigest+`"`) ||
+		!strings.Contains(body, `"runs":[]`) {
+		t.Fatalf("就绪会话详情不符: %s", body)
+	}
+	if strings.Contains(body, "source_path") || strings.Contains(body, `"import_error"`) {
+		t.Fatalf("详情不应暴露服务端路径或空的失败字段: %s", body)
+	}
+
+	// 登记一次运行后，详情应带运行编号与终态时间。
+	run, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Store.FinishReview(t.Context(), run, "completed", []byte(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	body = getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusOK)
+	if !strings.Contains(body, `"status":"completed"`) || !strings.Contains(body, `"finished_at":"`) {
+		t.Fatalf("运行记录应出现在详情中: %s", body)
+	}
+}
+
+func TestScanDetailsErrors(t *testing.T) {
+	r, _ := newTestRouter(t)
+	for _, bad := range []string{"not-a-uuid", "00000000-0000-0000-0000-0000000000000"} {
+		if body := getJSON(t, r, "/api/scans/"+bad, http.StatusBadRequest); !strings.Contains(body, `"code":"invalid_scan_id"`) {
+			t.Fatalf("非法编号应返回 invalid_scan_id: %s", body)
+		}
+	}
+	if body := getJSON(t, r, "/api/scans/00000000-0000-0000-0000-000000000000", http.StatusNotFound); !strings.Contains(body, `"code":"scan_not_found"`) {
+		t.Fatalf("不存在的编号应返回 scan_not_found: %s", body)
+	}
+}

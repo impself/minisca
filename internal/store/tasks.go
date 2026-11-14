@@ -122,6 +122,39 @@ func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	return tasks, nil
 }
 
+// ListTasksPage 按创建顺序返回一页 Task 及总数，供 HTTP 分页查询使用；
+// 排序语义与 ListTasks 一致。总数与取页分两次查询，个人使用数据量小，
+// 不需要窗口函数。
+func (s *Store) ListTasksPage(ctx context.Context, limit, offset int) ([]Task, int, error) {
+	var total int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks`).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count tasks: %w", err)
+	}
+	if offset >= total {
+		return []Task{}, total, nil
+	}
+	rows, err := s.pool.Query(ctx,
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, created_at
+		 FROM tasks ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2`, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list tasks page: %w", err)
+	}
+	defer rows.Close()
+
+	tasks := []Task{}
+	for rows.Next() {
+		t, err := scanTask(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		tasks = append(tasks, t)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("list tasks page: %w", err)
+	}
+	return tasks, total, nil
+}
+
 // scanTask 把 tasks 的 SELECT 列序映射到 Task 字段。SELECT 与此处任一侧
 // 改动必须同步另一侧；ListTasks/CreateTask/GetTask 共用本函数。
 func scanTask(row interface {

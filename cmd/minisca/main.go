@@ -45,6 +45,8 @@ func run(args []string) error {
 		if len(args) == 2 && args[1] == "migrate" {
 			return runDBMigrate()
 		}
+	case "serve":
+		return runServe(args[1:])
 	case "task":
 		if len(args) >= 2 {
 			switch args[1] {
@@ -79,6 +81,8 @@ func usage() {
   review run --task <taskID> --allow-file <path> [--allow-file <path>] [--max-calls 4]
               使用单 Agent 审查指定源码并保存技术报告
   review show <runID>  导出报告、读取记录和调用用量
+  serve [--addr 127.0.0.1:8080]
+              启动本地 Web 服务，查询已保存的会话
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
   db migrate  执行未应用的数据库迁移
   task create --zip <file> --goal <text>

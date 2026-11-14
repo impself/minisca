@@ -1,0 +1,45 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/httpapi"
+	"github.com/impself/minisca/internal/store"
+)
+
+// runServe 启动本地 Web 服务，提供已持久会话的查询。V1 默认只监听本机地址。
+func runServe(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+	if fs.NArg() != 0 {
+		return errUsage
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	// serve 进程生命周期即查询生命周期，用 Background 上下文建立连接。
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	svc := &app.Service{Store: st, DataDir: "data"}
+	server := &http.Server{
+		Addr:              *addr,
+		Handler:           httpapi.NewRouter(svc),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	fmt.Printf("MiniSCA 服务已启动: http://%s\n", *addr)
+	return server.ListenAndServe()
+}

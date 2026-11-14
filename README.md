@@ -60,6 +60,7 @@ go run ./cmd/minisca db migrate
 go run ./cmd/minisca task create --zip <授权源码包路径> --goal "核对错误处理"
 go run ./cmd/minisca task list
 go run ./cmd/minisca task show <任务编号>
+go run ./cmd/minisca serve            # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。

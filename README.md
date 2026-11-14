@@ -13,6 +13,7 @@ Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通�
 
 | 文档 | 内容 |
 | --- | --- |
+| [HANDOFF.md](HANDOFF.md) | 开发交接：已完成任务、代码地图、环境事实与踩坑记录 |
 | [prd.md](prd.md) | 产品目标、用户流程、功能要求、报告与验收条件 |
 | [arch.md](arch.md) | 技术选择、uv 环境、目录、进程通信与架构约束 |
 | [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | V1–V9 排期，12 周可演示版与 24 周扩展版 |

@@ -2,7 +2,7 @@
 
 **目标：** 用户从桌面页面提交 ZIP，Python 单 Agent 阅读源码，Go 保存执行记录、逐条报告和源码引用。
 
-**周期与进度（2026-11-14）：** 第 1–2 周，共 10 个开发日。按 S01–S36 共 36 个必交步骤实施，E01、E02 为增强步骤，均未开始。T、W、P 共 73 个能力编号用于检查范围，执行顺序与完成条件统一见第 5 节。独立架构复核和软件运行验收待执行。版本安排见[完整开发计划第 10、11 节](../outputs/CodeScan-Distributed-完整开发计划.md)。
+**周期与进度（2026-11-14）：** 第 1–2 周，共 10 个开发日。按 S01–S36 共 36 个必交步骤实施，E01、E02 为增强步骤；S01 已通过，其余未开始。T、W、P 共 73 个能力编号用于检查范围，执行顺序与完成条件统一见第 5 节。独立架构复核和软件运行验收待执行。版本安排见[完整开发计划第 10、11 节](../outputs/CodeScan-Distributed-完整开发计划.md)。
 
 **技术安排：** Go 使用 Gin 提供 HTTP、SSE 和生产静态页面，由 WorkerHost 管理 Python 进程；两端通过 JSONL 双向通信，一行传递一个 JSON 消息。Python 自行实现 BaseAgent、ScanPipeline、ToolDispatcher 和 LLMClient，分别负责调查循环、阶段输入输出、工具转交和模型转交。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，界面要求见 [DESIGN.md](../../DESIGN.md)。具体依赖版本和锁文件随 P01、W01、W02 固定。V2 接入 Semgrep 与 Tree-sitter 官方 Go 绑定，V6 接入 CodeQL。
 

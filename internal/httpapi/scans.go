@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 	"uuid"
@@ -30,7 +32,20 @@ func NewRouter(svc *app.Service) *gin.Engine {
 	r.POST("/api/scans", limitBody(), a.createScan)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
+	serveStatic(r)
 	return r
+}
+
+// serveStatic 在存在 web/dist 构建产物时提供生产页面，页面与 API 同源；
+// 产物不存在时不注册，开发模式由 Vite dev server 提供页面并代理 API。
+func serveStatic(r *gin.Engine) {
+	const dist = "web/dist"
+	if _, err := os.Stat(filepath.Join(dist, "index.html")); err != nil {
+		return
+	}
+	r.Static("/assets", filepath.Join(dist, "assets"))
+	r.StaticFile("/", filepath.Join(dist, "index.html"))
+	r.StaticFile("/index.html", filepath.Join(dist, "index.html"))
 }
 
 type api struct {

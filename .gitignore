@@ -16,3 +16,5 @@ cloudbuy-audit-v3.zip
 
 audit/
 .zcode/
+web/node_modules/
+web/dist/

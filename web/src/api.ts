@@ -1,0 +1,109 @@
+// API 入口：fetch 封装、外部数据校验与错误结构。内部组件只消费
+// 这里确定的类型；服务端错误按 {error:{code,message}} 结构解析。
+
+export interface ScanItem {
+  id: string;
+  goal: string;
+  import_status: 'importing' | 'ready' | 'failed';
+  created_at: string;
+}
+
+export interface ScanRun {
+  id: string;
+  status: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface ScanDetail extends ScanItem {
+  import_error?: string;
+  snapshot_digest?: string;
+  file_count?: number;
+  runs: ScanRun[];
+}
+
+export class ApiError extends Error {
+  constructor(
+    public code: string,
+    message: string,
+    public status: number,
+  ) {
+    super(message);
+  }
+}
+
+async function getJSON<T>(path: string, validate: (data: unknown) => T): Promise<T> {
+  const resp = await fetch(path);
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `请求失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  return validate(body);
+}
+
+const isObject = (data: unknown): data is Record<string, unknown> =>
+  typeof data === 'object' && data !== null;
+
+function requireString(data: Record<string, unknown>, field: string): string {
+  const value = data[field];
+  if (typeof value !== 'string') throw new ApiError('invalid_response', `响应字段 ${field} 缺失`, 0);
+  return value;
+}
+
+function optionalString(data: Record<string, unknown>, field: string): string | undefined {
+  const value = data[field];
+  return typeof value === 'string' ? value : undefined;
+}
+
+const importStatuses = ['importing', 'ready', 'failed'];
+
+function parseScanItem(data: unknown): ScanItem {
+  if (!isObject(data)) throw new ApiError('invalid_response', '会话字段无效', 0);
+  const status = requireString(data, 'import_status');
+  if (!importStatuses.includes(status)) {
+    throw new ApiError('invalid_response', `未知导入状态 ${status}`, 0);
+  }
+  return {
+    id: requireString(data, 'id'),
+    goal: requireString(data, 'goal'),
+    import_status: status as ScanItem['import_status'],
+    created_at: requireString(data, 'created_at'),
+  };
+}
+
+export function listScans(): Promise<{ scans: ScanItem[]; total: number }> {
+  return getJSON('/api/scans', (data) => {
+    if (!isObject(data) || !Array.isArray(data.scans) || typeof data.total !== 'number') {
+      throw new ApiError('invalid_response', '会话列表响应无效', 0);
+    }
+    return { scans: data.scans.map(parseScanItem), total: data.total };
+  });
+}
+
+export function getScan(id: string): Promise<ScanDetail> {
+  return getJSON(`/api/scans/${id}`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.runs)) {
+      throw new ApiError('invalid_response', '会话详情响应无效', 0);
+    }
+    return {
+      ...parseScanItem(data),
+      import_error: optionalString(data, 'import_error'),
+      snapshot_digest: optionalString(data, 'snapshot_digest'),
+      file_count: typeof data.file_count === 'number' ? data.file_count : undefined,
+      runs: data.runs.map((run) => {
+        if (!isObject(run)) throw new ApiError('invalid_response', '运行字段无效', 0);
+        return {
+          id: requireString(run, 'id'),
+          status: requireString(run, 'status'),
+          started_at: requireString(run, 'started_at'),
+          finished_at: optionalString(run, 'finished_at'),
+        };
+      }),
+    };
+  });
+}

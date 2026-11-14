@@ -63,6 +63,13 @@ go run ./cmd/minisca task show <任务编号>
 go run ./cmd/minisca serve            # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
+前端位于 `web/`，使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，锁文件随仓库维护。生产页面由 serve 同源提供（需先构建）：
+
+~~~sh
+cd web && npm install && npm run build   # 类型检查 + 生产构建到 web/dist
+cd web && npm run dev                     # 开发模式，/api 代理到本地 Go 服务（127.0.0.1:8018）
+~~~
+
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
 ### 单 Agent 审查入口（已有实现，待端到端验收）

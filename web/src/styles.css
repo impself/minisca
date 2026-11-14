@@ -226,34 +226,114 @@ body {
   overflow-wrap: anywhere;
 }
 
-.ms-welcome-area {
-  padding-top: 48px;
+/* ---- 聊天工作台（TypingMind 形态） ---- */
+
+.ms-chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: var(--ms-composer-width);
+  min-width: 0;
+  margin: auto;
+  gap: 32px;
 }
 
-.ms-shell .ms-welcome {
-  padding: 0;
+.ms-chat-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
 }
 
-.ms-shell .ms-welcome-title {
-  font-size: var(--ms-welcome-title-size);
-  font-weight: 600;
-  line-height: 1.3;
+.ms-chat-logo {
+  font-size: 40px;
+  color: var(--ms-focus-ring);
 }
 
-.ms-welcome-description {
-  margin-top: 16px;
-  font-size: 16px;
-  line-height: 1.75;
+.ms-chat-title {
+  margin: 0 !important;
 }
 
-.ms-welcome-steps {
-  margin-top: 24px;
+.ms-chat {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--ms-composer-width);
+  min-width: 0;
+  margin: 0 auto;
+  min-height: 100%;
 }
 
-.ms-scope-note {
-  margin-top: 32px;
-  padding-top: 24px;
-  border-top: 1px solid var(--ant-color-border-secondary);
+.ms-chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding: 8px 0 24px;
+}
+
+.ms-chat-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-composer {
+  flex: none;
+  width: 100%;
+}
+
+.ms-composer-input {
+  border-radius: 12px;
+  background: var(--ms-composer-bg);
+}
+
+.ms-composer-disabled {
+  opacity: 0.7;
+}
+
+.ms-composer-attachment {
+  padding: 0 8px;
+}
+
+.ms-composer-attach {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+
+.ms-composer-attach:hover,
+.ms-composer-attach:focus-visible {
+  background: var(--ant-color-fill-tertiary, rgba(128, 128, 128, 0.15));
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 1px;
+}
+
+.ms-composer-error {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.ms-chat-newlink {
+  align-self: center;
+  margin-top: 8px;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  color: var(--ant-color-link);
+  cursor: pointer;
+  font-size: 13px;
 }
 
 ::selection {

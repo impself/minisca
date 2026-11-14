@@ -17,8 +17,10 @@ const baseTokens = {
 
 export const layoutTokens = {
   sidebarWidth: 256,
-  collapsedWidth: 64,
+  collapsedWidth: 50,
   headerHeight: 56,
+  // 主聊天输入容器宽度基准取自 TypingMind 工作台（750px）。
+  composerWidth: 750,
   contentWidth: 840,
   contentPadding: 24,
   iconSize: 36,
@@ -31,6 +33,7 @@ const layoutVars = {
   '--ms-content-padding': `${layoutTokens.contentPadding}px`,
   '--ms-icon-size': `${layoutTokens.iconSize}px`,
   '--ms-welcome-title-size': `${layoutTokens.welcomeTitleSize}px`,
+  '--ms-composer-width': `${layoutTokens.composerWidth}px`,
 };
 
 export const lightTheme: ThemeConfig = {
@@ -55,15 +58,17 @@ export const darkTheme: ThemeConfig = {
   token: {
     ...baseTokens,
     colorLink: '#93C5FD',
-    colorBgLayout: '#0B1220',
-    colorBgContainer: '#111C2E',
-    colorBgElevated: '#172338',
-    colorFillAlter: '#1E293B',
-    colorText: '#E2E8F0',
-    colorTextSecondary: '#A8B6C8',
-    colorTextTertiary: '#A0AEC0',
-    colorBorderSecondary: '#475569',
-    colorBorder: '#94A3B8',
+    // 深色基准取自 TypingMind 工作台实测：页面 rgb(27,29,33)、
+    // 侧栏 rgb(3,9,22)、输入容器 rgb(2,6,23)。
+    colorBgLayout: '#1B1D21',
+    colorBgContainer: '#1B1D21',
+    colorBgElevated: '#24262B',
+    colorFillAlter: '#24262B',
+    colorText: '#ECECEC',
+    colorTextSecondary: '#A3A8B3',
+    colorTextTertiary: '#8B909B',
+    colorBorderSecondary: '#3A3D44',
+    colorBorder: '#5A5E66',
   },
   cssVar: true,
 };
@@ -72,6 +77,7 @@ export const darkTheme: ThemeConfig = {
 const appVars = {
   light: {
     '--ms-sidebar-bg': '#F1F5F9',
+    '--ms-composer-bg': '#FFFFFF',
     '--ms-focus-ring': '#2563EB',
     '--ms-selection-bg': '#DBEAFE',
     '--ms-success-text': '#166534',
@@ -80,7 +86,8 @@ const appVars = {
     '--ms-code-font': '"SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace',
   },
   dark: {
-    '--ms-sidebar-bg': '#0F172A',
+    '--ms-sidebar-bg': '#030916',
+    '--ms-composer-bg': '#020617',
     '--ms-focus-ring': '#60A5FA',
     '--ms-selection-bg': '#1E3A5F',
     '--ms-success-text': '#86EFAC',

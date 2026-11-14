@@ -108,3 +108,43 @@ export function getScan(id: string): Promise<ScanDetail> {
     };
   });
 }
+
+export interface CreateScanResult {
+  scanId: string;
+  importStatus: string;
+}
+
+// createScan 提交一个 ZIP 与可选需求。同一次明确提交复用同一 idempotencyKey，
+// 服务端按相同键返回原任务或 409。
+export async function createScan(
+  archive: File,
+  prompt: string,
+  idempotencyKey: string,
+): Promise<CreateScanResult> {
+  const form = new FormData();
+  form.append('archive', archive);
+  if (prompt) {
+    form.append('prompt', prompt);
+  }
+  const resp = await fetch('/api/scans', {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    body: form,
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `提交失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  if (!isObject(body) || typeof body.scan_id !== 'string') {
+    throw new ApiError('invalid_response', '提交响应无效', 0);
+  }
+  return {
+    scanId: body.scan_id,
+    importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
+  };
+}

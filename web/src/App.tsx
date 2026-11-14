@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Layout, Spin, Typography } from 'antd';
+import { App as AntApp, Layout, Typography } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
 import { listScans, getScan, ApiError, type ScanDetail, type ScanItem } from './api';
 import { applyAppVars, darkTheme, lightTheme, layoutTokens, type ThemeMode } from './theme';
 import { HistorySidebar } from './components/HistorySidebar';
-import { WelcomeScreen } from './components/WelcomeScreen';
 import { ScanHeader } from './components/ScanHeader';
-import { ScanOverview } from './components/ScanOverview';
+import { ChatWorkspace } from './components/ChatWorkspace';
 
 export type ThemePref = 'system' | ThemeMode;
 
@@ -157,24 +156,21 @@ export default function App() {
                 <div className="ms-brand-header">
                   <Typography.Text strong>MiniSCA</Typography.Text>
                   <Typography.Text type="secondary">
-                    {selectedId ? '正在打开会话…' : '新建审查'}
+                    {selectedId ? '正在打开会话…' : '源码审查工作台'}
                   </Typography.Text>
                 </div>
               )}
             </Layout.Header>
             <Layout.Content className="ms-content">
-              <div className="ms-reading-column">
-                {!selectedId && <WelcomeScreen />}
-                {selectedId && detailError && (
-                  <Typography.Text type="danger">{detailError}</Typography.Text>
-                )}
-                {selectedId && !detail && !detailError && (
-                  <div style={{ textAlign: 'center', padding: 48 }} aria-busy="true">
-                    <Spin />
-                  </div>
-                )}
-                {selectedId && detail && <ScanOverview scan={detail} />}
-              </div>
+              <ChatWorkspace
+                detail={selectedId ? detail : null}
+                detailError={selectedId ? detailError : null}
+                onSubmitted={(scanId) => {
+                  void refreshScans();
+                  selectScan(scanId);
+                }}
+                onNewScan={() => selectScan(null)}
+              />
             </Layout.Content>
           </Layout>
         </Layout>

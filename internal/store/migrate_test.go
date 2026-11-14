@@ -2,19 +2,21 @@ package store
 
 import (
 	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 // TestLoadMigrations 验证迁移文件的解析规则：按版本排序、拒绝重复版本与非法命名。
 // 不依赖数据库。
 func TestLoadMigrations(t *testing.T) {
 	t.Run("orders by version and computes checksum", func(t *testing.T) {
-		fsys := fstest.MapFS{
-			"migrations/002_b.sql": {Data: []byte("CREATE TABLE b(i INT);")},
-			"migrations/001_a.sql": {Data: []byte("CREATE TABLE a(i INT);")},
-		}
+		fsys := writeMigrations(t, map[string]string{
+			"migrations/002_b.sql": "CREATE TABLE b(i INT);",
+			"migrations/001_a.sql": "CREATE TABLE a(i INT);",
+		})
 		ms, err := loadMigrations(fsys)
 		if err != nil {
 			t.Fatalf("loadMigrations() error: %v", err)
@@ -28,28 +30,43 @@ func TestLoadMigrations(t *testing.T) {
 	})
 
 	t.Run("rejects duplicate version", func(t *testing.T) {
-		fsys := fstest.MapFS{
-			"migrations/001_a.sql": {Data: []byte("SELECT 1;")},
-			"migrations/001_b.sql": {Data: []byte("SELECT 2;")},
-		}
+		fsys := writeMigrations(t, map[string]string{
+			"migrations/001_a.sql": "SELECT 1;",
+			"migrations/001_b.sql": "SELECT 2;",
+		})
 		if _, err := loadMigrations(fsys); err == nil || !strings.Contains(err.Error(), "duplicate") {
 			t.Errorf("want duplicate version error, got %v", err)
 		}
 	})
 
 	t.Run("rejects file without version prefix", func(t *testing.T) {
-		fsys := fstest.MapFS{"migrations/create_tasks.sql": {Data: []byte("SELECT 1;")}}
+		fsys := writeMigrations(t, map[string]string{"migrations/create_tasks.sql": "SELECT 1;"})
 		if _, err := loadMigrations(fsys); err == nil {
 			t.Error("want naming error for create_tasks.sql, got nil")
 		}
 	})
 
 	t.Run("rejects non-numeric version", func(t *testing.T) {
-		fsys := fstest.MapFS{"migrations/zero_x.sql": {Data: []byte("SELECT 1;")}}
+		fsys := writeMigrations(t, map[string]string{"migrations/zero_x.sql": "SELECT 1;"})
 		if _, err := loadMigrations(fsys); err == nil {
 			t.Error("want naming error for zero_x.sql, got nil")
 		}
 	})
+}
+
+func writeMigrations(t *testing.T, files map[string]string) fs.FS {
+	t.Helper()
+	dir := t.TempDir()
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return os.DirFS(dir)
 }
 
 // TestMigrateIntegration 在真实 PostgreSQL 上验证迁移器的核心承诺（验证项 T02）：

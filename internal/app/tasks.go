@@ -1,0 +1,96 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/workspace"
+)
+
+type Service struct {
+	Store   *store.Store
+	DataDir string
+}
+
+type ImportResult struct {
+	Task      store.Task
+	FileCount int
+}
+
+type TaskDetails struct {
+	Task  store.Task
+	Files []workspace.FileEntry
+}
+
+func (s *Service) ImportTask(ctx context.Context, zipPath, goal string) (ImportResult, error) {
+	task, err := s.Store.CreateTask(ctx, goal)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	taskDir := filepath.Join(s.DataDir, "tasks", task.ID)
+	snap, err := publishSnapshot(zipPath, taskDir)
+	if err != nil {
+		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	}
+	sourcePath := filepath.ToSlash(filepath.Join(taskDir, "source"))
+	if err := s.Store.MarkTaskReady(ctx, task.ID, sourcePath, snap.Digest); err != nil {
+		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	}
+	task.ImportStatus = "ready"
+	task.SourcePath = new(sourcePath)
+	task.SourceDigest = new(snap.Digest)
+	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
+}
+
+func (s *Service) TaskDetails(ctx context.Context, id string) (TaskDetails, error) {
+	task, err := s.Store.GetTask(ctx, id)
+	if err != nil {
+		return TaskDetails{}, err
+	}
+	details := TaskDetails{Task: task}
+	if task.ImportStatus != "ready" {
+		return details, nil
+	}
+	if task.SourcePath == nil || task.SourceDigest == nil {
+		return TaskDetails{}, fmt.Errorf("就绪任务 %s 缺少源码目录或摘要", id)
+	}
+	taskDir := filepath.Join(s.DataDir, "tasks", task.ID)
+	if *task.SourcePath != filepath.ToSlash(filepath.Join(taskDir, "source")) {
+		return TaskDetails{}, fmt.Errorf("任务 %s 的源码目录与记录不一致", id)
+	}
+	details.Files, err = workspace.ReadManifest(filepath.Join(taskDir, "manifest.json"), *task.SourceDigest)
+	if err != nil {
+		return TaskDetails{}, err
+	}
+	return details, nil
+}
+
+func publishSnapshot(zipPath, taskDir string) (*workspace.Snapshot, error) {
+	staging := filepath.Join(taskDir, "source.staging")
+	snap, err := workspace.ImportZip(zipPath, staging, workspace.DefaultLimits())
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Rename(staging, filepath.Join(taskDir, "source")); err != nil {
+		return nil, fmt.Errorf("发布源码目录失败：%w", err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "manifest.json"), snap.JSON, 0o644); err != nil {
+		return nil, fmt.Errorf("保存文件清单失败：%w", err)
+	}
+	return snap, nil
+}
+
+func (s *Service) failImport(ctx context.Context, id, taskDir string, cause error) error {
+	if err := s.Store.MarkTaskFailed(ctx, id, cause.Error()); err != nil {
+		// 状态提交结果不明时保留源码，供后续查询核对。
+		return errors.Join(cause, err)
+	}
+	if err := os.RemoveAll(taskDir); err != nil {
+		return errors.Join(cause, fmt.Errorf("清理任务 %s 的导入目录失败：%w", id, err))
+	}
+	return fmt.Errorf("导入任务 %s 失败：%w", id, cause)
+}

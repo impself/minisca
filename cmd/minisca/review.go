@@ -9,16 +9,16 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/review"
 	"github.com/impself/minisca/internal/store"
-	"github.com/impself/minisca/internal/workspace"
 )
 
 func reviewCommand(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("review requires run or show")
+		return fmt.Errorf("%w: 需要 review run 或 review show", errUsage)
 	}
 	flags := flag.NewFlagSet("review run", flag.ContinueOnError)
 	id := flags.String("task", "", "就绪任务编号")
@@ -28,17 +28,17 @@ func reviewCommand(args []string) error {
 	case "run":
 		flags.Func("allow-file", "允许发送的快照内文件路径，可重复指定", func(p string) error { scope = append(scope, p); return nil })
 		if err := flags.Parse(args[1:]); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errUsage, err)
 		}
 		if flags.NArg() != 0 || !isUUIDText(*id) || len(scope) == 0 {
-			return fmt.Errorf("expected --task <taskID> and at least one --allow-file")
+			return fmt.Errorf("%w: 需要 --task <taskID> 和至少一个 --allow-file", errUsage)
 		}
 	case "show":
 		if len(args) != 2 || !isUUIDText(args[1]) {
-			return fmt.Errorf("expected review show <runID>")
+			return fmt.Errorf("%w: 需要 review show <runID>", errUsage)
 		}
 	default:
-		return fmt.Errorf("expected review run or review show <runID>")
+		return fmt.Errorf("%w: 需要 review run 或 review show <runID>", errUsage)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -58,22 +58,16 @@ func reviewCommand(args []string) error {
 		}
 		return err
 	}
-	t, err := st.GetTask(ctx, *id)
+	service := app.Service{Store: st, DataDir: "data"}
+	details, err := service.TaskDetails(ctx, *id)
 	if err != nil {
 		return err
 	}
-	if t.ImportStatus != "ready" || t.SourceDigest == nil || t.SourcePath == nil {
+	t := details.Task
+	if t.ImportStatus != "ready" {
 		return fmt.Errorf("task has no ready snapshot")
 	}
-	source := filepath.Join("data", "tasks", t.ID, "source")
-	if filepath.ToSlash(source) != *t.SourcePath {
-		return fmt.Errorf("task source path mismatch")
-	}
-	manifest, err := workspace.ReadManifest(filepath.Join(filepath.Dir(source), "manifest.json"), *t.SourceDigest)
-	if err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(source)
+	root, err := os.OpenRoot(filepath.FromSlash(*t.SourcePath))
 	if err != nil {
 		return err
 	}
@@ -87,7 +81,7 @@ func reviewCommand(args []string) error {
 		return err
 	}
 	fmt.Println("run_id:", run)
-	rep, runErr := review.Run(ctx, llm.New(m), root, manifest, scope, t.Goal, *maxCalls)
+	rep, runErr := review.Run(ctx, llm.New(m), root, details.Files, scope, t.Goal, *maxCalls)
 	data, err := json.Marshal(rep)
 	if err != nil {
 		return err

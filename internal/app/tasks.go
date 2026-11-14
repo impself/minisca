@@ -26,6 +26,10 @@ type TaskDetails struct {
 	Files []workspace.FileEntry
 }
 
+// ErrInvalidArchive 表示提交的压缩包内容无效（格式、路径或解压限制不符），
+// 区别于发布或登记失败等服务端故障；HTTP 层据此返回 4xx。
+var ErrInvalidArchive = errors.New("invalid archive")
+
 func (s *Service) ImportTask(ctx context.Context, zipPath, goal string) (ImportResult, error) {
 	task, err := s.Store.CreateTask(ctx, goal)
 	if err != nil {
@@ -73,7 +77,8 @@ func publishSnapshot(zipPath, taskDir string) (*workspace.Snapshot, error) {
 	staging := filepath.Join(taskDir, "source.staging")
 	snap, err := workspace.ImportZip(zipPath, staging, workspace.DefaultLimits())
 	if err != nil {
-		return nil, err
+		// ImportZip 的错误域即用户提交的压缩包材料问题。
+		return nil, fmt.Errorf("%w: %w", ErrInvalidArchive, err)
 	}
 	if err := os.Rename(staging, filepath.Join(taskDir, "source")); err != nil {
 		return nil, fmt.Errorf("发布源码目录失败：%w", err)

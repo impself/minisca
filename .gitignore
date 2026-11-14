@@ -13,4 +13,6 @@ data/*
 openCode/
 docs/work
 cloudbuy-audit-v3.zip
-audit.zcode/
+
+audit/
+.zcode/

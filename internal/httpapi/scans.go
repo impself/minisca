@@ -27,6 +27,7 @@ func NewRouter(svc *app.Service) *gin.Engine {
 	a := api{svc: svc}
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
+	r.POST("/api/scans", limitBody(), a.createScan)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
 	return r

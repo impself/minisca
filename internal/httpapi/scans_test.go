@@ -114,6 +114,30 @@ func TestListScansEmpty(t *testing.T) {
 	}
 }
 
+func TestListScansSearch(t *testing.T) {
+	r, svc := newTestRouter(t)
+	for _, goal := range []string{"审查令牌保险箱", "审查日志工具", "核对时间处理"} {
+		if _, err := svc.Store.CreateTask(t.Context(), goal, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 中文关键词过滤。
+	body := getJSON(t, r, "/api/scans?q="+url.QueryEscape("令牌"), http.StatusOK)
+	if !strings.Contains(body, `"total":1`) || !strings.Contains(body, "审查令牌保险箱") {
+		t.Fatalf("搜索应只命中令牌会话: %s", body)
+	}
+	// % 与 _ 按字面匹配，不作为通配符。
+	if body := getJSON(t, r, "/api/scans?q="+url.QueryEscape("%"), http.StatusOK); !strings.Contains(body, `"total":0`) {
+		t.Fatalf("百分号应按字面匹配: %s", body)
+	}
+	if body := getJSON(t, r, "/api/scans?q="+url.QueryEscape("_"), http.StatusOK); !strings.Contains(body, `"total":0`) {
+		t.Fatalf("下划线应按字面匹配: %s", body)
+	}
+	if getJSON(t, r, "/api/scans?q="+strings.Repeat("长", 101), http.StatusBadRequest) == "" {
+		t.Fatal("超长搜索词应返回 400")
+	}
+}
+
 func TestListScansPagination(t *testing.T) {
 	r, svc := newTestRouter(t)
 	for i := range 3 {

@@ -76,8 +76,11 @@ function parseScanItem(data: unknown): ScanItem {
   };
 }
 
-export function listScans(offset = 0): Promise<{ scans: ScanItem[]; total: number }> {
+export function listScans(offset = 0, query = ''): Promise<{ scans: ScanItem[]; total: number }> {
   const params = new URLSearchParams({ limit: '20', offset: String(offset) });
+  if (query) {
+    params.set('q', query);
+  }
   return getJSON(`/api/scans?${params}`, (data) => {
     if (!isObject(data) || !Array.isArray(data.scans) || typeof data.total !== 'number') {
       throw new ApiError('invalid_response', '会话列表响应无效', 0);

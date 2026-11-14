@@ -68,10 +68,10 @@ export default function App() {
     localStorage.setItem('ms-theme', themePref);
   }, [mode, themePref]);
 
-  const refreshScans = useCallback(async (offset = 0) => {
+  const refreshScans = useCallback(async (offset = 0, query = '') => {
     setListLoading(true);
     try {
-      const result = await listScans(offset);
+      const result = await listScans(offset, query);
       setScans((current) => offset === 0 ? result.scans : [...(current ?? []), ...result.scans]);
       setTotal(result.total);
       setListError(null);
@@ -109,6 +109,12 @@ export default function App() {
     };
   }, [selectedId]);
 
+  // 固定引用：侧栏防抖 effect 依赖该回调。
+  const handleSearch = useCallback(
+    (query: string) => void refreshScans(0, query),
+    [refreshScans],
+  );
+
   const conversationItems = useMemo(
     () =>
       (scans ?? []).map((scan) => ({
@@ -139,10 +145,11 @@ export default function App() {
               selectedKey={selectedId ?? undefined}
               onSelect={selectScan}
               onNewScan={() => selectScan(null)}
+              onSearch={handleSearch}
               themePref={themePref}
               onThemePref={setThemePref}
               listError={listError}
-              onRetryList={() => void refreshScans(scans?.length ?? 0)}
+              onRetryList={() => void refreshScans(0)}
               loading={listLoading}
               hasMore={(scans?.length ?? 0) < total}
               onLoadMore={() => void refreshScans(scans?.length ?? 0)}

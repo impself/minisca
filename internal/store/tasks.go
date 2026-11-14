@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -150,11 +151,30 @@ func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 }
 
 // ListTasksPage 按创建顺序返回一页 Task 及总数，供 HTTP 分页查询使用；
-// 排序语义与 ListTasks 一致。总数与取页分两次查询，个人使用数据量小，
-// 不需要窗口函数。
-func (s *Store) ListTasksPage(ctx context.Context, limit, offset int) ([]Task, int, error) {
+// 排序语义与 ListTasks 一致。query 非空时按 goal 模糊匹配（% 与 _ 按字面
+// 匹配）。总数与取页分两次查询，个人使用数据量小，不需要窗口函数。
+func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query string) ([]Task, int, error) {
+	args := []any{limit, offset}
+	like := "TRUE"
+	if query != "" {
+		// 转义 LIKE 通配符，搜索词按字面匹配。
+		escaped := strings.ReplaceAll(query, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `%`, `\%`)
+		escaped = strings.ReplaceAll(escaped, `_`, `\_`)
+		args = append(args, "%"+escaped+"%")
+		// ILIKE 参数需要显式类型（42P18）；count 与取页的参数编号不同，
+		// 由 filter 分别生成。
+		like = "goal ILIKE $%d::text ESCAPE '\\'"
+	}
+	filter := func(first int) string {
+		if like == "TRUE" {
+			return "TRUE"
+		}
+		return fmt.Sprintf(like, first)
+	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks`).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx,
+		`SELECT count(*) FROM tasks WHERE `+filter(1), args[2:]...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count tasks: %w", err)
 	}
 	if offset >= total {
@@ -162,7 +182,8 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int) ([]Task, i
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
-		 FROM tasks ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2`, limit, offset)
+		 FROM tasks WHERE `+filter(3)+`
+		 ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks page: %w", err)
 	}

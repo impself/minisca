@@ -84,14 +84,9 @@ body {
 
 .ms-sidebar--collapsed {
   align-items: center;
-  padding: 8px;
+  gap: 12px;
 }
 
-.ms-sidebar--collapsed .ms-sidebar-actions {
-  flex-direction: column;
-}
-
-.ms-sidebar--collapsed .ms-sidebar-actions > button,
 .ms-sidebar--collapsed > button {
   flex: none;
   width: var(--ms-icon-size);
@@ -99,13 +94,119 @@ body {
   height: var(--ms-icon-size);
 }
 
+.ms-search {
+  flex: none;
+}
+
+.ms-search .ant-input-prefix {
+  color: var(--ant-color-text-tertiary);
+}
+
 .ms-history-nav {
   flex: 1;
   width: 100%;
   min-height: 0;
   overflow: auto;
+  margin: 4px -4px 0;
+  padding: 0 4px;
   scrollbar-color: var(--ant-color-border-secondary) transparent;
   scrollbar-width: thin;
+}
+
+.ms-history-group {
+  margin-bottom: 12px;
+}
+
+.ms-history-group-title {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.05em;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-history-item {
+  position: relative;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  transition: background-color 150ms ease;
+}
+
+.ms-history-trigger {
+  display: block;
+  min-width: 0;
+  padding: 8px 8px 8px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ms-history-item:hover {
+  background: var(--ant-color-fill-tertiary, rgba(128, 128, 128, 0.12));
+}
+
+.ms-history-item[aria-current='page'] {
+  background: var(--ms-selection-bg);
+}
+
+.ms-history-item[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--ms-focus-ring);
+}
+
+.ms-history-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.ms-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-history-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-status-dot {
+  flex: none;
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.ms-history-meta > time {
+  flex: none;
+}
+
+.ms-history-empty {
+  margin: 24px 8px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ant-color-text-tertiary);
 }
 
 .ms-list-error {
@@ -115,81 +216,18 @@ body {
   gap: 8px;
 }
 
-.ms-list-error > button {
-  flex: none;
-  min-width: var(--ms-icon-size);
-  height: var(--ms-icon-size);
-}
-
-.ms-sidebar .ms-history {
-  width: 100%;
-  padding: 4px;
-}
-
-.ms-sidebar .ms-history-item {
-  min-height: 64px;
-  padding: 8px;
-  margin-bottom: 4px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-}
-
-.ms-sidebar .ms-history-item[aria-current='page'] {
-  background: var(--ms-selection-bg);
-  border-color: var(--ant-color-border-secondary);
-}
-
-.ms-history-trigger {
-  display: block;
-  width: 100%;
+.ms-list-error-text {
+  flex: 1;
   min-width: 0;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.ms-history-title {
-  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ms-history-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 4px;
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--ant-color-text-secondary);
-}
-
-.ms-history-meta > span {
-  flex: none;
-}
-
-.ms-history-meta > time {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ms-sidebar--collapsed .ms-history-item {
-  width: var(--ms-icon-size);
-  min-height: var(--ms-icon-size);
-  padding: 0;
-}
-
-.ms-sidebar--collapsed .ms-history-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 34px;
+  color: var(--ms-error-text);
 }
 
 .ms-load-more {
-  width: 100%;
-  min-height: var(--ms-icon-size);
+  margin-top: 4px;
 }
 
 .ms-shell :is(button, [role='button'], [tabindex]):focus-visible,

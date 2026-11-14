@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"github.com/gin-gonic/gin"
@@ -77,7 +79,13 @@ func (a api) listScans(c *gin.Context) {
 	if !ok {
 		return
 	}
-	tasks, total, err := a.svc.Store.ListTasksPage(c.Request.Context(), limit, offset)
+	// 可选搜索词：只按需求原文字面匹配，长度限制防止异常超大输入。
+	query := strings.TrimSpace(c.Query("q"))
+	if utf8.RuneCountInString(query) > 100 {
+		respondError(c, http.StatusBadRequest, "invalid_query", "搜索词超过长度限制")
+		return
+	}
+	tasks, total, err := a.svc.Store.ListTasksPage(c.Request.Context(), limit, offset, query)
 	if err != nil {
 		respondInternal(c, err)
 		return

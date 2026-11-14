@@ -18,3 +18,4 @@ audit/
 .zcode/
 web/node_modules/
 web/dist/
+samples/*/node_modules/

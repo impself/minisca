@@ -57,7 +57,11 @@ func newTestServiceAt(t *testing.T, files map[string]string, scope Scope, covera
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	return NewService(root, entries, scope, coveragePath)
+	svc, err := NewService(root, entries, scope, coveragePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
 }
 
 func TestTreePaginationAndPrefix(t *testing.T) {
@@ -272,7 +276,10 @@ func TestReadContentChanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	svc := NewService(root, []workspaceEntry{{Path: "a.go", Bytes: 9, SHA256: hex.EncodeToString(sum[:])}}, Scope{}, "")
+	svc, err := NewService(root, []workspaceEntry{{Path: "a.go", Bytes: 9, SHA256: hex.EncodeToString(sum[:])}}, Scope{}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := svc.Read("a.go", 1, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -439,4 +446,134 @@ func TestCoveragePersistsAcrossProcesses(t *testing.T) {
 
 func svcContainsRef(s *Service, path string, start, end int) bool {
 	return s.VerifyRef(path, start, end)
+}
+
+// ── 审查回归（2026-11-15 REVIEW）：7 项发现的直接对应测试 ──
+
+func TestScopeValidateRejectsUnusableEntries(t *testing.T) {
+	paths := []string{"store/a.go", "server.go"}
+	base := Scope{}
+
+	for _, tc := range []struct{ name, entry string }{
+		{"不存在目录", "missing-dir"},
+		{"点斜杠前缀", "./store"},
+		{"绝对路径", "/store"},
+		{"反斜杠", "store\a.go"},
+		{"父目录段", "../store"},
+		{"纯斜杠", "/"},
+		{"空条目", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scope := base
+			scope.DenyRead = []string{tc.entry}
+			err := scope.Validate(paths)
+			if !errors.Is(err, ErrInvalidScope) {
+				t.Fatalf("%s 应拒绝: %v", tc.name, err)
+			}
+		})
+	}
+	// 合法形式（含尾随斜杠的目录前缀）通过。
+	ok := Scope{Analyze: []string{"store/"}, DenyRead: []string{"server.go"}}
+	if err := ok.Validate(paths); err != nil {
+		t.Fatalf("合法条目不应拒绝: %v", err)
+	}
+	// Service 构造同样校验。
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	bad := Scope{DenyRead: []string{"missing-dir"}}
+	if _, err := NewService(root, []workspaceEntry{{Path: "a.go", Bytes: 2, SHA256: "x"}}, bad, ""); !errors.Is(err, ErrInvalidScope) {
+		t.Fatalf("构造应拒绝无效范围: %v", err)
+	}
+}
+
+func TestVerifyRefRejectsInvalidAndDenied(t *testing.T) {
+	files := map[string]string{"a.go": "one\ntwo\n", "secret.txt": "s\n"}
+	first := newTestService(t, files, Scope{})
+	if _, err := first.Read("a.go", 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	if first.VerifyRef("a.go", 2, 1) {
+		t.Fatal("start>end 应无效")
+	}
+	if first.VerifyRef("a.go", 1, 0) {
+		t.Fatal("end<1 应无效")
+	}
+	if first.VerifyRef("a.go", 0, 1) {
+		t.Fatal("start<1 应无效")
+	}
+	// 历史上读过、但当前范围禁止的文件：引用失效。
+	second := newTestServiceAt(t, files, Scope{DenyRead: []string{"a.go"}}, "")
+	if second.VerifyRef("a.go", 1, 2) {
+		t.Fatal("当前禁止文件的引用应无效")
+	}
+	if _, err := second.Read("a.go", 1, 1); !errors.Is(err, ErrReadDenied) {
+		t.Fatalf("当前禁止读取应拒绝: %v", err)
+	}
+}
+
+func TestFirstLineOverByteLimitFails(t *testing.T) {
+	long := strings.Repeat("l", 15000)
+	svc := newTestService(t, map[string]string{"long.txt": long + "\n"}, Scope{})
+	_, err := svc.Read("long.txt", 1, 1)
+	if !errors.Is(err, ErrLineTooLong) {
+		t.Fatalf("首行超限应报错: %v", err)
+	}
+	// 错误路径不得登记覆盖。
+	if svc.VerifyRef("long.txt", 1, 1) {
+		t.Fatal("失败读取不应进入覆盖")
+	}
+}
+
+func TestSearchFromLineDefaultAndNegative(t *testing.T) {
+	svc := newTestService(t, map[string]string{"a.go": "hit\nmiddle\nhit\n"}, Scope{})
+	// 缺省 0 与负数都从首行开始，不得 panic。
+	for _, from := range []int{0, -1} {
+		res, err := svc.Search("hit", "a.go", from, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res.Hits) != 2 || res.Hits[0].Line != 1 || res.Hits[1].Line != 3 {
+			t.Fatalf("from-line=%d 应从头命中两处: %+v", from, res.Hits)
+		}
+	}
+}
+
+func TestLineCountForClamping(t *testing.T) {
+	svc := newTestService(t, map[string]string{"three.txt": "1\n2\n3\n"}, Scope{})
+	n, err := svc.LineCount("three.txt")
+	if err != nil || n != 3 {
+		t.Fatalf("行数不符: %d err=%v", n, err)
+	}
+	if _, err := svc.LineCount("no.go"); !errors.Is(err, ErrOutsideSnapshot) {
+		t.Fatalf("快照外应拒绝: %v", err)
+	}
+}
+
+func TestCorruptedCoverageStopsService(t *testing.T) {
+	covPath := filepath.Join(t.TempDir(), "coverage.json")
+	if err := os.WriteFile(covPath, []byte("{ not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	entries := []workspaceEntry{{Path: "a.go", Bytes: 4, SHA256: "x"}}
+	_, err = NewService(root, entries, Scope{}, covPath)
+	if !errors.Is(err, ErrCoverageState) {
+		t.Fatalf("损坏覆盖应阻止构造: %v", err)
+	}
+	// 损坏文件保持原样，等待人工处理。
+	raw, err := os.ReadFile(covPath)
+	if err != nil || string(raw) != "{ not json" {
+		t.Fatalf("损坏文件不应被改写: %q %v", raw, err)
+	}
 }

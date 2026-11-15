@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"sort"
 )
@@ -53,19 +54,25 @@ type coverageData struct {
 	Files map[string]coverageFile `json:"files"`
 }
 
-// LoadCoverage 从磁盘读取既有覆盖（无文件或损坏时返回空数据并保留
-// 原文件内容——读取记录是累加的审计材料，不因解析失败被清空）。
-func LoadCoverage(path string) coverageData {
+// LoadCoverage 从磁盘读取既有覆盖。文件不存在是正常初始状态（空数据）；
+// 已有记录但不可读或损坏时返回错误——读取记录是累加的审计材料，
+// 调用方必须停止并保留现场，不允许静默当作空记录后写回覆盖。
+func LoadCoverage(path string) (coverageData, error) {
 	data := coverageData{Files: map[string]coverageFile{}}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return data
+		if errors.Is(err, os.ErrNotExist) {
+			return data, nil
+		}
+		return data, err
 	}
-	_ = json.Unmarshal(raw, &data)
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return coverageData{Files: map[string]coverageFile{}}, err
+	}
 	if data.Files == nil {
 		data.Files = map[string]coverageFile{}
 	}
-	return data
+	return data, nil
 }
 
 // FileReport 是覆盖查询中一个文件的展示行。

@@ -29,6 +29,8 @@ var (
 	ErrLineRange       = errors.New("line range outside file")
 	ErrContentChanged  = errors.New("content differs from snapshot")
 	ErrNotText         = errors.New("not UTF-8 source")
+	ErrLineTooLong     = errors.New("line exceeds per-read byte limit")
+	ErrCoverageState   = errors.New("coverage record unusable")
 )
 
 // Service 面向一份固定快照提供查询；files 必须是清单的字典序副本。
@@ -42,18 +44,27 @@ type Service struct {
 	covPath string
 }
 
-func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coveragePath string) *Service {
+// NewService 装配查询服务。范围条目必须能在快照清单中定位（精确文件
+// 或目录前缀），覆盖记录损坏时返回错误——不静默清空既有读取依据。
+func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coveragePath string) (*Service, error) {
 	byPath := make(map[string]workspace.FileEntry, len(files))
 	paths := make([]string, len(files))
 	for i, f := range files {
 		byPath[f.Path] = f
 		paths[i] = f.Path
 	}
+	if err := scope.Validate(paths); err != nil {
+		return nil, err
+	}
 	cov := NewCoverage(paths, scope)
 	if coveragePath != "" {
-		cov.mergeLoaded(LoadCoverage(coveragePath))
+		loaded, err := LoadCoverage(coveragePath)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", ErrCoverageState, coveragePath, err)
+		}
+		cov.mergeLoaded(loaded)
 	}
-	return &Service{root: root, files: files, byPath: byPath, scope: scope, cov: cov, covPath: coveragePath}
+	return &Service{root: root, files: files, byPath: byPath, scope: scope, cov: cov, covPath: coveragePath}, nil
 }
 
 // saveCoverage 把当前覆盖写回磁盘；查询工具不因覆盖保存失败而失败，
@@ -154,7 +165,8 @@ func (s *Service) Search(needle, fromPath string, fromLine, limit int) (SearchRe
 		}
 		firstLine := 1
 		if f.Path == fromPath {
-			firstLine = fromLine
+			// 游标行从 1 计数；缺省 0 或误填负数都从首行开始。
+			firstLine = max(fromLine, 1)
 		}
 		for i := firstLine; i <= len(lines); i++ {
 			if !strings.Contains(lines[i-1], needle) {
@@ -235,7 +247,11 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 	}
 	for i := start; i <= end && len(out.Lines) < MaxReadLines; i++ {
 		numbered := fmt.Sprintf("%d: %s", i, lines[i-1])
-		if out.Bytes+len(numbered) > readMaxBytes && len(out.Lines) > 0 {
+		if out.Bytes+len(numbered) > readMaxBytes {
+			if len(out.Lines) == 0 {
+				return ReadResult{}, fmt.Errorf("%w: %s:%d exceeds %d bytes per read",
+					ErrLineTooLong, path, i, readMaxBytes)
+			}
 			break
 		}
 		out.Lines = append(out.Lines, numbered)
@@ -250,8 +266,33 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 	return out, s.saveCoverage()
 }
 
-// VerifyRef 校验引用区间整体位于该文件的已读区间内。
+// LineCount 返回文件总行数（供默认 end-line 钳制到实际末行）。
+// 显式指定的越行区间仍由 Read 拒绝。
+func (s *Service) LineCount(path string) (int, error) {
+	entry, ok := s.byPath[path]
+	if !ok {
+		return 0, fmt.Errorf("%w: %s", ErrOutsideSnapshot, path)
+	}
+	if allowed, _ := s.scope.ReadAccess(path); !allowed {
+		return 0, fmt.Errorf("%w: %s", ErrReadDenied, path)
+	}
+	lines, err := s.readLines(entry)
+	if err != nil {
+		return 0, err
+	}
+	return len(lines), nil
+}
+
+// VerifyRef 校验引用可用：区间合法（行号从 1 起、start≤end）、文件当前
+// 在读取范围内、且区间整体位于已读依据之内。禁止读取或未读的文件，
+// 其历史读取不构成有效引用。
 func (s *Service) VerifyRef(path string, start, end int) bool {
+	if start < 1 || end < start {
+		return false
+	}
+	if allowed, _ := s.scope.ReadAccess(path); !allowed {
+		return false
+	}
 	return s.cov.Contains(path, start, end)
 }
 

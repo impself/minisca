@@ -77,7 +77,13 @@ func runTaskShow(args []string) error {
 	case *file != "":
 		end := *endLine
 		if end == 0 {
-			end = *startLine + tools.MaxReadLines - 1
+			// 默认读到单次上限与实际末行的较小者；提示的续读命令
+			// 因此始终可用。显式 end 越行仍由 Read 拒绝。
+			total, err := svc.LineCount(*file)
+			if err != nil {
+				return err
+			}
+			end = min(*startLine+tools.MaxReadLines-1, total)
 		}
 		return printRead(svc, *file, *startLine, end)
 	default:

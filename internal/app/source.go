@@ -25,5 +25,5 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 	}
 	// 读取记录随任务目录持久化：查询工具的覆盖跨进程累积。
 	coveragePath := filepath.Join(s.DataDir, "tasks", taskID, "coverage.json")
-	return tools.NewService(root, details.Files, scope, coveragePath), nil
+	return tools.NewService(root, details.Files, scope, coveragePath)
 }

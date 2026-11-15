@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -75,8 +76,11 @@ func (a api) scanEvents(c *gin.Context) {
 		case <-poll.C:
 			events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
 			if err != nil {
-				// 读取失败不终止连接：下个周期重试，数据库瞬断可自愈。
-				continue
+				// 事件查询失败说明读取端出了问题，静默重试会让连接
+				// 假装"实时"却推不出任何事件。记录原因并终止流，
+				// 由浏览器重连机制恢复。
+				log.Printf("sse: query events of %s after %d: %v", id, after, err)
+				return
 			}
 			for _, e := range events {
 				if err := writeSSE(c, e); err != nil {

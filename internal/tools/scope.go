@@ -2,7 +2,14 @@
 // 读取范围判定与覆盖汇总。CLI 与后续 WorkerHost 使用同一实现。
 package tools
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// ErrInvalidScope 由本包定义，供工具层返回。
+var ErrInvalidScope = errors.New("invalid scope entry")
 
 // Role 是文件相对当前审查范围的角色。
 type Role int
@@ -57,6 +64,60 @@ func matches(path string, entries []string) bool {
 			continue
 		}
 		if path == entry || strings.HasPrefix(path, entry+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate 校验范围条目都能在快照清单中定位：精确文件路径，或至少命中
+// 一个文件的目录前缀。不存在的路径、带 ./ 或绝对路径等非规范形式一律
+// 无效——静默忽略会让用户以为限制了实际没有生效（prd.md 4.2）。
+func (s Scope) Validate(paths []string) error {
+	var invalid []string
+	check := func(entries []string, kind string) {
+		for _, entry := range entries {
+			if entry == "" {
+				invalid = append(invalid, kind+": 空条目")
+				continue
+			}
+			if pathIsDirty(entry) {
+				invalid = append(invalid, kind+": "+entry+"（非规范相对路径）")
+				continue
+			}
+			if !matchesAnyPath(entry, paths) {
+				invalid = append(invalid, kind+": "+entry+"（快照内不存在）")
+			}
+		}
+	}
+	check(s.Analyze, "analyze")
+	check(s.DenyRead, "deny-read")
+	if len(invalid) > 0 {
+		return fmt.Errorf("%w: %s", ErrInvalidScope, strings.Join(invalid, "; "))
+	}
+	return nil
+}
+
+// pathIsDirty 拒绝非规范形式：绝对路径、反斜杠、./ 前缀、内部 . / .. 段。
+// 尾随 "/" 是 Scope 允许的目录前缀写法，先去掉再检查。
+func pathIsDirty(entry string) bool {
+	entry = strings.TrimSuffix(entry, "/")
+	if entry == "" || strings.HasPrefix(entry, "/") || strings.Contains(entry, "\\") {
+		return true
+	}
+	for _, seg := range strings.Split(entry, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesAnyPath 判断条目是否为精确文件或至少一个文件的目录前缀。
+func matchesAnyPath(entry string, paths []string) bool {
+	entry = strings.TrimSuffix(entry, "/")
+	for _, p := range paths {
+		if p == entry || strings.HasPrefix(p, entry+"/") {
 			return true
 		}
 	}

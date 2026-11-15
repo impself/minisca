@@ -22,10 +22,6 @@ const (
 // 连接断开不影响后台状态。
 func (a api) scanEvents(c *gin.Context) {
 	id := c.Param("id")
-	if len(id) != 36 {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
-		return
-	}
 	if !validUUID(id) {
 		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
 		return

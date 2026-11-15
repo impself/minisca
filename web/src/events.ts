@@ -1,11 +1,15 @@
 // SSE 订阅：事件在入口完成字段校验，组件只消费确定类型的消息。
 // 浏览器 EventSource 断线后自动重连并携带 Last-Event-ID 续传。
 
-export type ScanEventType =
-  | 'import.started'
-  | 'import.completed'
-  | 'import.failed'
-  | 'scan.failed';
+// 事件类型清单是唯一来源：SSE 的 event: 名称与 TS 类型都从这里推导。
+const KNOWN_EVENT_TYPES = [
+  'import.started',
+  'import.completed',
+  'import.failed',
+  'scan.failed',
+] as const;
+
+export type ScanEventType = (typeof KNOWN_EVENT_TYPES)[number];
 
 export interface ScanEventMsg {
   seq: number;
@@ -13,13 +17,6 @@ export interface ScanEventMsg {
   payload: Record<string, unknown>;
   createdAt: string;
 }
-
-const KNOWN_TYPES: readonly string[] = [
-  'import.started',
-  'import.completed',
-  'import.failed',
-  'scan.failed',
-];
 
 export type EventConnStatus = 'connected' | 'disconnected';
 
@@ -33,7 +30,7 @@ export function subscribeScanEvents(
   );
   source.onopen = () => onStatus('connected');
   source.onerror = () => onStatus('disconnected');
-  for (const type of KNOWN_TYPES) {
+  for (const type of KNOWN_EVENT_TYPES) {
     source.addEventListener(type, (ev: MessageEvent<string>) => {
       let parsed: unknown;
       try {

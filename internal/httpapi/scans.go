@@ -136,13 +136,7 @@ type scanDetail struct {
 
 func (a api) scanDetails(c *gin.Context) {
 	id := c.Param("id")
-	// 与 CLI 一致：只接受带连字符的 36 字符 UUID，uuid.Parse 单独使用会
-	// 接受 URN 等变体。
-	if len(id) != 36 {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
-		return
-	}
-	if _, err := uuid.Parse(id); err != nil {
+	if !validUUID(id) {
 		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
 		return
 	}

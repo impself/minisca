@@ -19,3 +19,4 @@ audit/
 web/node_modules/
 web/dist/
 samples/*/node_modules/
+agent/src/minisca_agent.egg-info/

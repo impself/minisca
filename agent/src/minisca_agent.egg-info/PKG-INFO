@@ -1,5 +1,0 @@
-Metadata-Version: 2.4
-Name: minisca-agent
-Version: 0.1.0
-Summary: MiniSCA 在线 Agent：经 Go WorkerHost 的 JSONL 协议执行源码审查调查
-Requires-Python: >=3.12

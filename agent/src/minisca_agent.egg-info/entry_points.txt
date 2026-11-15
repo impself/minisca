@@ -1,0 +1,2 @@
+[console_scripts]
+minisca-agent = minisca_agent.__main__:main

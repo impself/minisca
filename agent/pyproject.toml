@@ -1,0 +1,15 @@
+[project]
+name = "minisca-agent"
+version = "0.1.0"
+description = "MiniSCA 在线 Agent：经 Go WorkerHost 的 JSONL 协议执行源码审查调查"
+requires-python = ">=3.12"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project.scripts]
+minisca-agent = "minisca_agent.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

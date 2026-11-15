@@ -1,21 +1,26 @@
-"""工具转交：把 tool.request 原样转给 Go，把 tool.result 提供给循环。"""
+"""工具转交：调查循环通过这里向 Go 请求目录、检索与原文。"""
 
 from . import protocol
 
 
 class ToolDispatcher:
-    def __init__(self, start_message: dict) -> None:
-        self._identity = start_message
+    """把工具调用转成 tool.request 并等待 Go 的 tool.result。"""
 
-    def handle(self, request: dict) -> dict:
-        # 工具执行由 Go 完成；这里只校验请求形态并转交结果。Go 校验
-        # 权限、路径与范围后返回真实片段。
-        tool = request.get("tool")
-        if tool not in ("tree", "search", "read"):
-            return protocol.reply(request, "tool.result",
-                                  ok=False, error=f"unknown tool {tool!r}")
-        params = request.get("params")
-        if not isinstance(params, dict):
-            return protocol.reply(request, "tool.result",
-                                  ok=False, error="params must be an object")
-        return protocol.reply(request, "tool.result", ok=True, tool=tool, params=params)
+    def __init__(self, channel: protocol.Channel) -> None:
+        self._channel = channel
+
+    def tree(self, prefix: str = "", offset: int = 0, limit: int = 20) -> dict:
+        return self._channel.call("tool.request", tool="tree",
+                                  params={"prefix": prefix, "offset": offset, "limit": limit})
+
+    def search(self, needle: str, from_path: str = "", from_line: int = 1, limit: int = 20) -> dict:
+        return self._channel.call("tool.request", tool="search",
+                                  params={"needle": needle, "from_path": from_path,
+                                          "from_line": from_line, "limit": limit})
+
+    def read(self, path: str, start: int, end: int) -> dict:
+        return self._channel.call("tool.request", tool="read",
+                                  params={"path": path, "start": start, "end": end})
+
+    def ok(self, response: dict) -> bool:
+        return bool(response.get("ok"))

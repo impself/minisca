@@ -47,6 +47,9 @@ type Host struct {
 	stderrMu sync.Mutex
 	stderr   []string
 
+	upHandler func(map[string]json.RawMessage) map[string]any
+	Events    chan map[string]json.RawMessage
+
 	exited    chan error // cmd.Wait 的结果，缓冲 1
 	closeOnce sync.Once
 	cfg       Config
@@ -54,7 +57,8 @@ type Host struct {
 
 // Start 启动 Python 并完成 hello/start 握手。身份四元组由调用方给定
 // （agent check 阶段 run_id 为空是合法的）。
-func Start(cfg Config, executorID, scanID, snapshotID string) (*Host, error) {
+// mode 是业务执行模式（"check" / "run"），随 start 下发。
+func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler func(map[string]json.RawMessage) map[string]any) (*Host, error) {
 	if cfg.StartTimeout <= 0 || cfg.RequestTimeout <= 0 {
 		return nil, fmt.Errorf("workerhost: start/request timeout must be positive")
 	}
@@ -77,11 +81,13 @@ func Start(cfg Config, executorID, scanID, snapshotID string) (*Host, error) {
 	}
 
 	h := &Host{
-		cmd:     cmd,
-		stdin:   stdin,
-		pending: make(map[string]chan json.RawMessage),
-		exited:  make(chan error, 1),
-		cfg:     cfg,
+		cmd:       cmd,
+		stdin:     stdin,
+		pending:   make(map[string]chan json.RawMessage),
+		exited:    make(chan error, 1),
+		cfg:       cfg,
+		upHandler: upHandler,
+		Events:    make(chan map[string]json.RawMessage, 16),
 	}
 	go func() { h.exited <- cmd.Wait() }()
 	go h.consumeLogs(stderr)
@@ -91,7 +97,7 @@ func Start(cfg Config, executorID, scanID, snapshotID string) (*Host, error) {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: hello: %w", ErrHandshake, err)
 	}
-	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID), cfg.StartTimeout)
+	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode), cfg.StartTimeout)
 	if err != nil {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: start: %w", ErrHandshake, err)
@@ -201,15 +207,65 @@ func (h *Host) dispatch(stdout io.Reader) {
 	for scanner.Scan() {
 		var head struct {
 			RequestID string `json:"request_id"`
+			Type      string `json:"type"`
 		}
 		line := scanner.Bytes()
 		if json.Unmarshal(line, &head) != nil || head.RequestID == "" {
 			continue
 		}
+		// 应答：交付给等待方；请求：交给上行处理器独立执行后写回；
+		// 事件：投递到 Events。三者按 request_id 是否处于等待表区分。
 		if ch := h.drop(head.RequestID); ch != nil {
 			ch <- append([]byte(nil), line...)
+			continue
+		}
+		switch head.Type {
+		case "tool.request", "model.request", "checkpoint.save", "report.submit", "run.finish":
+			if h.upHandler == nil {
+				h.writeError(head.RequestID, "no_handler")
+				continue
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(line, &body); err != nil {
+				h.writeError(head.RequestID, "bad_request")
+				continue
+			}
+			go func(id string, msg map[string]json.RawMessage) {
+				response := h.upHandler(msg)
+				if response == nil {
+					response = map[string]any{"type": "error", "code": "handler_panic"}
+				}
+				response["protocol_version"] = ProtocolVersion
+				response["request_id"] = id
+				raw, err := json.Marshal(response)
+				if err != nil {
+					return
+				}
+				_ = h.writeLine(raw)
+			}(head.RequestID, body)
+		default:
+			select {
+			case h.Events <- body(line):
+			default: // 事件满则丢弃最旧之外的新事件，避免阻塞 dispatch
+			}
 		}
 	}
+}
+
+func body(line []byte) map[string]json.RawMessage {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal(line, &m)
+	return m
+}
+
+func (h *Host) writeError(requestID, code string) {
+	raw, _ := json.Marshal(map[string]any{
+		"protocol_version": ProtocolVersion,
+		"type":             "error",
+		"request_id":       requestID,
+		"code":             code,
+	})
+	_ = h.writeLine(raw)
 }
 
 func (h *Host) consumeLogs(stderr io.Reader) {
@@ -259,7 +315,7 @@ func hello() map[string]any {
 	}
 }
 
-func startOf(executorID, scanID, snapshotID string) map[string]any {
+func startOf(executorID, scanID, snapshotID, mode string) map[string]any {
 	return map[string]any{
 		"protocol_version": ProtocolVersion,
 		"type":             "start",
@@ -267,6 +323,7 @@ func startOf(executorID, scanID, snapshotID string) map[string]any {
 		"executor_id":      executorID,
 		"scan_id":          scanID,
 		"snapshot_id":      snapshotID,
+		"mode":             mode,
 	}
 }
 

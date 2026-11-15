@@ -1,16 +1,19 @@
-"""模型转交：model.request 发给 Go，由统一准入决定授权或拒绝。"""
+"""模型转交：model.request 发给 Go，由统一准入决定授权、执行或拒绝。"""
 
 from . import protocol
 
 
 class LLMClient:
-    def __init__(self, start_message: dict) -> None:
-        self._identity = start_message
+    """调查、摘要与格式修订共用同一入口；供应商密钥不进入本进程。"""
 
-    def handle(self, request: dict) -> dict:
-        purpose = request.get("purpose")
+    def __init__(self, channel: protocol.Channel) -> None:
+        self._channel = channel
+
+    def call(self, purpose: str, instruction: str, materials: str) -> dict:
         if purpose not in ("investigate", "summarize", "format"):
-            return protocol.reply(request, "model.result",
-                                  ok=False, error=f"unknown purpose {purpose!r}")
-        # 供应商发送由 Go 登记、计费与执行；本进程不接触密钥。
-        return protocol.reply(request, "model.result", ok=True, purpose=purpose)
+            raise protocol.ProtocolError(f"unknown purpose {purpose!r}")
+        return self._channel.call("model.request", purpose=purpose,
+                                  instruction=instruction, materials=materials)
+
+    def ok(self, response: dict) -> bool:
+        return bool(response.get("ok"))

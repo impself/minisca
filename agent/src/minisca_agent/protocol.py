@@ -1,21 +1,96 @@
-"""JSONL 协议读写。
+"""JSONL 协议读写（双向）。
 
-标准输出只承载协议消息（每行一个 JSON 对象），日志走标准错误。
-消息公共头：protocol_version、type、request_id，以及运行身份四元组。
+Agent 是协议的发起方之一：调查循环主动发出 tool.request / model.request
+并等待 Go 的应答；Go 也会下发 start / cancel 等控制消息。标准输出只承载
+协议消息，日志走标准错误。消息公共头：protocol_version、type、request_id。
 """
 
 import json
 import sys
+import threading
+import uuid
 
 from . import PROTOCOL_VERSION
 
 
 class ProtocolError(Exception):
-    """无效消息：字段缺失、版本不符、类型未知等，触发失败流程。"""
+    """无效消息：字段缺失、版本不符、类型未知等。"""
 
 
-def read_message(line: str) -> dict:
-    """解析一行 JSONL；空行跳过（返回 None）。"""
+class Channel:
+    """管理 stdin/stdout 的双向消息流。
+
+    后台线程持续读取标准输入：应答（与已发请求同 request_id）交付给
+    等待方；下发消息交给 on_message 回调。
+    """
+
+    def __init__(self, on_message) -> None:
+        self._on_message = on_message
+        self._pending: dict[str, queue_slot] = {}
+        self._lock = threading.Lock()
+        self._closed = False
+
+    def call(self, type_: str, timeout: float = 60.0, **fields) -> dict:
+        """发出一条请求并等待同 request_id 的应答。"""
+        request_id = uuid.uuid4().hex
+        slot = queue_slot()
+        with self._lock:
+            if self._closed:
+                raise ProtocolError("channel closed")
+            self._pending[request_id] = slot
+        message = {"protocol_version": PROTOCOL_VERSION, "type": type_,
+                   "request_id": request_id, **fields}
+        self._write(message)
+        response = slot.wait(timeout)
+        with self._lock:
+            self._pending.pop(request_id, None)
+        if response is None:
+            raise ProtocolError(f"{type_} timeout after {timeout}s")
+        if response.get("type", "").endswith(".error") or response.get("type") == "error":
+            raise ProtocolError(str(response.get("message") or response.get("error") or "request failed"))
+        return response
+
+    def _write(self, message: dict) -> None:
+        envelope = {"protocol_version": PROTOCOL_VERSION, **message}
+        sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    def reply(self, request: dict, type_: str, **fields) -> None:
+        """对 Go 下发的消息回一条应答（沿用其 request_id 与身份）。"""
+        response = {"type": type_, "request_id": request.get("request_id")}
+        for key in ("executor_id", "scan_id", "run_id", "snapshot_id"):
+            if key in request:
+                response[key] = request[key]
+        response.update(fields)
+        self._write(response)
+
+    def serve(self) -> None:
+        """阻塞读取标准输入直到关闭；每行分派给应答表或回调。"""
+        for line in sys.stdin:
+            try:
+                message = read_message(line)
+            except ProtocolError as exc:
+                self._write({"type": "error", "code": "protocol_error", "message": str(exc)})
+                continue
+            if message is None:
+                continue
+            request_id = message.get("request_id")
+            with self._lock:
+                slot = self._pending.pop(request_id, None) if request_id else None
+            if slot is not None:
+                slot.deliver(message)
+            else:
+                self._on_message(message)
+        with self._lock:
+            self._closed = True
+
+    def close_pending(self) -> None:
+        with self._lock:
+            self._closed = True
+
+
+def read_message(line: str) -> dict | None:
+    """解析一行 JSONL；空行返回 None。"""
     line = line.strip()
     if not line:
         return None
@@ -35,21 +110,25 @@ def read_message(line: str) -> dict:
     return message
 
 
-def write_message(message: dict) -> None:
-    """把一条消息写到标准输出并立即刷新。"""
-    envelope = {"protocol_version": PROTOCOL_VERSION, **message}
-    sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+class queue_slot:
+    """一次请求的等待槽；wait/deliver 跨线程交接。"""
+
+    def __init__(self) -> None:
+        from threading import Event
+
+        self._event = Event()
+        self._response: dict | None = None
+
+    def deliver(self, response: dict) -> None:
+        self._response = response
+        self._event.set()
+
+    def wait(self, timeout: float) -> dict | None:
+        self._event.wait(timeout)
+        return self._response
 
 
-def reply(request: dict, type_: str, **fields) -> dict:
-    """构造对某请求的应答：继承身份四元组与 request_id。"""
-    response = {
-        "type": type_,
-        "request_id": request.get("request_id"),
-    }
-    for key in ("executor_id", "scan_id", "run_id", "snapshot_id"):
-        if key in request:
-            response[key] = request[key]
-    response.update(fields)
-    return response
+def log(text: str) -> None:
+    """诊断日志走标准错误，不进入协议流。"""
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()

@@ -1,0 +1,302 @@
+package tools
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/impself/minisca/internal/workspace"
+)
+
+// 单次读取与单行检索的上限：与 Agent 工具协议共用同一组边界。
+const (
+	MaxReadLines    = 80
+	readMaxBytes    = 12000
+	searchLineWidth = 200 // 命中片段单行最长字符数，超出截断标示
+)
+
+// 工具层哨兵错误：CLI 与 HTTP 层据此给出稳定提示，不回传文件内容。
+var (
+	ErrOutsideSnapshot = errors.New("path outside snapshot")
+	ErrReadDenied      = errors.New("read denied by scope")
+	ErrNotFile         = errors.New("path is a directory")
+	ErrLineRange       = errors.New("line range outside file")
+	ErrContentChanged  = errors.New("content differs from snapshot")
+	ErrNotText         = errors.New("not UTF-8 source")
+)
+
+// Service 面向一份固定快照提供查询；files 必须是清单的字典序副本。
+// coveragePath 非空时读取记录跨进程持久化到该文件（加载并集，读取后写回）。
+type Service struct {
+	root    *os.Root
+	files   []workspace.FileEntry
+	byPath  map[string]workspace.FileEntry
+	scope   Scope
+	cov     *Coverage
+	covPath string
+}
+
+func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coveragePath string) *Service {
+	byPath := make(map[string]workspace.FileEntry, len(files))
+	paths := make([]string, len(files))
+	for i, f := range files {
+		byPath[f.Path] = f
+		paths[i] = f.Path
+	}
+	cov := NewCoverage(paths, scope)
+	if coveragePath != "" {
+		cov.mergeLoaded(LoadCoverage(coveragePath))
+	}
+	return &Service{root: root, files: files, byPath: byPath, scope: scope, cov: cov, covPath: coveragePath}
+}
+
+// saveCoverage 把当前覆盖写回磁盘；查询工具不因覆盖保存失败而失败，
+// 但错误必须暴露给调用方（返回值），不得静默丢弃。
+func (s *Service) saveCoverage() error {
+	if s.covPath == "" {
+		return nil
+	}
+	data, err := s.cov.MarshalCoverage()
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(s.covPath, data, 0o644)
+}
+
+// Coverage 返回本次服务的覆盖记录；读取动作实时写入。
+func (s *Service) Coverage() *Coverage { return s.cov }
+
+// TreeResult 是分页目录；Next 为继续查询的 offset，0 表示没有更多。
+type TreeResult struct {
+	Files []workspace.FileEntry
+	Next  int
+	Total int
+}
+
+// Tree 按 prefix 过滤返回一页文件清单。prefix 为空表示整个快照；
+// 目录前缀匹配其下所有文件。
+func (s *Service) Tree(prefix string, offset, limit int) (TreeResult, error) {
+	if limit < 1 || offset < 0 {
+		return TreeResult{}, fmt.Errorf("tree: limit=%d offset=%d", limit, offset)
+	}
+	prefix = strings.TrimSuffix(prefix, "/")
+	var matched []workspace.FileEntry
+	for _, f := range s.files {
+		if prefix == "" || f.Path == prefix || strings.HasPrefix(f.Path, prefix+"/") {
+			matched = append(matched, f)
+		}
+	}
+	if offset >= len(matched) {
+		return TreeResult{Files: []workspace.FileEntry{}, Total: len(matched)}, nil
+	}
+	end := min(offset+limit, len(matched))
+	page := append([]workspace.FileEntry{}, matched[offset:end]...)
+	next := 0
+	if end < len(matched) {
+		next = end
+	}
+	return TreeResult{Files: page, Next: next, Total: len(matched)}, nil
+}
+
+// SearchHit 是一处文本命中；Snippet 超过单行宽度时截断并标示。
+type SearchHit struct {
+	Path      string
+	Line      int
+	Snippet   string
+	Truncated bool
+}
+
+// SearchResult 是一页命中；NextPath/NextLine 是继续查询的游标（从该行
+// 起**包含**继续，保证溢出行在下一页重新被发现），HasMore 为 false 表示
+// 检索完毕。
+type SearchResult struct {
+	Hits          []SearchHit
+	NextPath      string
+	NextLine      int
+	HasMore       bool
+	SkippedNonUTF int // 非 UTF-8 文件跳过数（不进入结果）
+	SkippedDenied int // 读取范围拒绝的文件数（内容不进入结果）
+}
+
+// Search 在快照内逐文件逐行检索子串（大小写敏感），从 fromPath:fromLine
+// 行起（含）继续。命中不改变覆盖记录——检索只用于定位，原文须经 Read 取得。
+func (s *Service) Search(needle, fromPath string, fromLine, limit int) (SearchResult, error) {
+	if needle == "" || limit < 1 {
+		return SearchResult{}, fmt.Errorf("search: empty needle or limit=%d", limit)
+	}
+	res := SearchResult{Hits: []SearchHit{}}
+	started := fromPath == ""
+	for _, f := range s.files {
+		if !started {
+			if f.Path < fromPath {
+				continue
+			}
+			started = true
+		}
+		allowed, _ := s.scope.ReadAccess(f.Path)
+		if !allowed {
+			res.SkippedDenied++
+			continue
+		}
+		lines, err := s.readLines(f)
+		if err != nil {
+			if errors.Is(err, ErrNotText) {
+				res.SkippedNonUTF++
+				continue
+			}
+			return SearchResult{}, err
+		}
+		firstLine := 1
+		if f.Path == fromPath {
+			firstLine = fromLine
+		}
+		for i := firstLine; i <= len(lines); i++ {
+			if !strings.Contains(lines[i-1], needle) {
+				continue
+			}
+			if len(res.Hits) >= limit {
+				// 游标指向溢出行自身：续读包含该行，避免丢失。
+				res.NextPath, res.NextLine, res.HasMore = f.Path, i, true
+				return res, nil
+			}
+			snippet, trunc := clipLine(lines[i-1], needle)
+			res.Hits = append(res.Hits, SearchHit{Path: f.Path, Line: i, Snippet: snippet, Truncated: trunc})
+		}
+	}
+	return res, nil
+}
+
+// clipLine 截取命中附近片段：定位首个命中，保留前后文不超过单行宽度。
+func clipLine(line, needle string) (string, bool) {
+	runes := []rune(line)
+	if len(runes) <= searchLineWidth {
+		return strings.TrimSpace(line), false
+	}
+	at := strings.Index(line, needle)
+	if at < 0 {
+		at = 0
+	}
+	center := utf8.RuneCountInString(line[:at]) + len([]rune(needle))/2
+	lo := max(0, center-searchLineWidth/2)
+	hi := min(len(runes), lo+searchLineWidth)
+	lo = max(0, hi-searchLineWidth)
+	return strings.TrimSpace(string(runes[lo:hi])), true
+}
+
+// ReadResult 是一次原文读取。Lines 带行号前缀（"12: code"）；达到行数
+// 或字节上限时截断并给出继续位置。
+type ReadResult struct {
+	Path         string
+	Start, End   int
+	TotalLines   int
+	SHA256       string
+	Lines        []string
+	Bytes        int
+	Truncated    bool
+	ContinueLine int
+	Role         Role
+}
+
+// Read 返回 [start, end] 闭区间的原文。校验顺序：快照内（目录路径与
+// 快照外均拒绝）→ 范围允许 → 行区间有效 → 内容与快照一致且为 UTF-8
+// 文本。成功读取写入覆盖记录。
+func (s *Service) Read(path string, start, end int) (ReadResult, error) {
+	entry, ok := s.byPath[path]
+	if !ok {
+		if s.isDirPrefix(path) {
+			return ReadResult{}, fmt.Errorf("%w: %s", ErrNotFile, path)
+		}
+		return ReadResult{}, fmt.Errorf("%w: %s", ErrOutsideSnapshot, path)
+	}
+	allowed, role := s.scope.ReadAccess(path)
+	if !allowed {
+		// 拒绝原因不含文件内容。
+		return ReadResult{}, fmt.Errorf("%w: %s", ErrReadDenied, path)
+	}
+	lines, err := s.readLines(entry)
+	if err != nil {
+		return ReadResult{}, err
+	}
+	total := len(lines)
+	if start < 1 || end < start || end > total {
+		return ReadResult{}, fmt.Errorf("%w: %s lines 1-%d, want %d-%d",
+			ErrLineRange, path, total, start, end)
+	}
+
+	out := ReadResult{
+		Path: path, Start: start, End: start - 1,
+		TotalLines: total, SHA256: entry.SHA256, Role: role,
+	}
+	for i := start; i <= end && len(out.Lines) < MaxReadLines; i++ {
+		numbered := fmt.Sprintf("%d: %s", i, lines[i-1])
+		if out.Bytes+len(numbered) > readMaxBytes && len(out.Lines) > 0 {
+			break
+		}
+		out.Lines = append(out.Lines, numbered)
+		out.Bytes += len(numbered)
+		out.End = i
+	}
+	if out.End < end {
+		out.Truncated = true
+		out.ContinueLine = out.End + 1
+	}
+	s.cov.Record(path, out.Start, out.End, total)
+	return out, s.saveCoverage()
+}
+
+// VerifyRef 校验引用区间整体位于该文件的已读区间内。
+func (s *Service) VerifyRef(path string, start, end int) bool {
+	return s.cov.Contains(path, start, end)
+}
+
+// isDirPrefix 判断路径是否应按"目录式引用"报错：自身是已知文件（如
+// small.go/），或是快照内某文件的目录前缀。
+func (s *Service) isDirPrefix(path string) bool {
+	trimmed := strings.TrimSuffix(path, "/")
+	if _, isFile := s.byPath[trimmed]; isFile {
+		return true
+	}
+	prefix := trimmed + "/"
+	for _, f := range s.files {
+		if strings.HasPrefix(f.Path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// readLines 校验内容摘要与文本有效性后按行拆分；\r\n 归一为无 \r 文本。
+// 单文件解压上限 50 MiB，经 os.Root 打开后整读即可。
+func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
+	f, err := s.root.Open(entry.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != entry.SHA256 {
+		return nil, fmt.Errorf("%w: %s", ErrContentChanged, entry.Path)
+	}
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return nil, fmt.Errorf("%w: %s", ErrNotText, entry.Path)
+	}
+	text := strings.TrimSuffix(string(raw), "\n")
+	if text == "" {
+		return []string{}, nil
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimSuffix(line, "\r")
+	}
+	return lines, nil
+}

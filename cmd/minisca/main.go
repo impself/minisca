@@ -57,8 +57,8 @@ func run(args []string) error {
 					return runTaskList()
 				}
 			case "show":
-				if len(args) == 3 {
-					return runTaskShow(args[2])
+				if len(args) >= 3 {
+					return runTaskShow(args[2:])
 				}
 			}
 		}
@@ -88,8 +88,10 @@ func usage() {
   task create --zip <file> --goal <text>
               安全导入源码 ZIP 并创建 Task
   task list   列出全部 Task 与导入状态
-  task show <taskID>
-              查询 Task 目标、源码摘要与文件清单
+  task show <taskID> [--tree|--search|--file|--coverage]
+              查询 Task 详情；--tree 分页目录、--search 文本检索、
+              --file 分段原文、--coverage 覆盖报告；
+              --analyze/--deny-read/--focus 构造读取范围
   help        显示本帮助`)
 }
 
@@ -215,54 +217,6 @@ func runTaskList() error {
 	fmt.Printf("%-38s %-10s %-16s %s\n", "ID", "状态", "创建时间", "目标")
 	for _, t := range tasks {
 		fmt.Printf("%-38s %-10s %-16s %s\n", t.ID, t.ImportStatus, t.CreatedAt.Local().Format("2006-01-02 15:04"), truncateRunes(t.Goal, 30))
-	}
-	return nil
-}
-
-func runTaskShow(id string) error {
-	if !isUUIDText(id) {
-		return errUsage
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	ctx := context.Background()
-	st, err := store.Connect(ctx, cfg.ResolveDSN())
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	service := app.Service{Store: st, DataDir: "data"}
-	details, err := service.TaskDetails(ctx, id)
-	if err != nil {
-		return err
-	}
-	task := details.Task
-	fmt.Printf("Task %s\n", task.ID)
-	fmt.Printf("状态:     %s\n", task.ImportStatus)
-	fmt.Printf("目标:     %s\n", task.Goal)
-	fmt.Printf("创建时间: %s\n", task.CreatedAt.Local().Format("2006-01-02 15:04:05"))
-	if task.SourcePath != nil {
-		fmt.Printf("源码目录: %s\n", *task.SourcePath)
-	}
-	if task.SourceDigest != nil {
-		fmt.Printf("快照摘要: %s\n", *task.SourceDigest)
-	}
-	if task.ImportError != nil {
-		fmt.Printf("失败原因: %s\n", *task.ImportError)
-	}
-	if task.ImportStatus != "ready" {
-		return nil
-	}
-	fmt.Printf("文件清单: %d 个文件\n", len(details.Files))
-	const maxShow = 50
-	for i, entry := range details.Files {
-		if i >= maxShow {
-			fmt.Printf("  ... 其余 %d 个文件省略\n", len(details.Files)-maxShow)
-			return nil
-		}
-		fmt.Printf("  %-48s %8d B\n", entry.Path, entry.Bytes)
 	}
 	return nil
 }

@@ -1,0 +1,163 @@
+package tools
+
+import (
+	"encoding/json"
+	"os"
+	"sort"
+)
+
+// fileCoverage 是单文件的读取状态。
+type fileCoverage struct {
+	role       Role
+	ranges     [][2]int // 有序且互不重叠的 [start, end] 行区间
+	totalLines int      // 0 表示尚未读取、总行数未知
+}
+
+// Coverage 汇总本次审查中每个文件的实际读取区间。进程内实现；
+// 随运行记录持久化在 S20/S21 交付。
+type Coverage struct {
+	files map[string]*fileCoverage
+	order []string // 报告输出的稳定顺序
+}
+
+func NewCoverage(paths []string, scope Scope) *Coverage {
+	c := &Coverage{files: make(map[string]*fileCoverage, len(paths))}
+	for _, path := range paths {
+		_, role := scope.ReadAccess(path)
+		c.files[path] = &fileCoverage{role: role}
+		c.order = append(c.order, path)
+	}
+	return c
+}
+
+// Record 记录一次成功读取；totalLines 为该文件总行数（首次读取时提供）。
+func (c *Coverage) Record(path string, start, end, totalLines int) {
+	f, ok := c.files[path]
+	if !ok {
+		return
+	}
+	if totalLines > 0 {
+		f.totalLines = totalLines
+	}
+	f.ranges = insertRange(f.ranges, start, end)
+}
+
+// coverageFile 是覆盖持久化的单文件结构；角色由加载时的 Scope 重算，
+// 不落盘。区间为有序且互不重叠的 [start, end]。
+type coverageFile struct {
+	Ranges     [][2]int `json:"ranges"`
+	TotalLines int      `json:"total_lines"`
+}
+
+type coverageData struct {
+	Files map[string]coverageFile `json:"files"`
+}
+
+// LoadCoverage 从磁盘读取既有覆盖（无文件或损坏时返回空数据并保留
+// 原文件内容——读取记录是累加的审计材料，不因解析失败被清空）。
+func LoadCoverage(path string) coverageData {
+	data := coverageData{Files: map[string]coverageFile{}}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return data
+	}
+	_ = json.Unmarshal(raw, &data)
+	if data.Files == nil {
+		data.Files = map[string]coverageFile{}
+	}
+	return data
+}
+
+// FileReport 是覆盖查询中一个文件的展示行。
+type FileReport struct {
+	Path       string
+	Role       Role
+	Ranges     [][2]int
+	ReadLines  int
+	TotalLines int // 0 表示未读取、未知
+	Partial    bool
+}
+
+// MarshalCoverage 输出当前覆盖的持久化形式。
+func (c *Coverage) MarshalCoverage() ([]byte, error) {
+	data := coverageData{Files: make(map[string]coverageFile, len(c.files))}
+	for path, f := range c.files {
+		data.Files[path] = coverageFile{Ranges: f.ranges, TotalLines: f.totalLines}
+	}
+	return json.Marshal(data)
+}
+
+// mergeLoaded 把磁盘上的既有区间并入当前覆盖（取并集，行数以更大值为准）。
+func (c *Coverage) mergeLoaded(loaded coverageData) {
+	for path, stored := range loaded.Files {
+		f, ok := c.files[path]
+		if !ok {
+			continue // 快照外的历史记录不进入本次覆盖
+		}
+		if stored.TotalLines > f.totalLines {
+			f.totalLines = stored.TotalLines
+		}
+		for _, r := range stored.Ranges {
+			f.ranges = insertRange(f.ranges, r[0], r[1])
+		}
+	}
+}
+
+// Report 按清单顺序返回全部文件的覆盖状态。
+func (c *Coverage) Report() []FileReport {
+	reports := make([]FileReport, 0, len(c.order))
+	for _, path := range c.order {
+		f := c.files[path]
+		read := 0
+		for _, r := range f.ranges {
+			read += r[1] - r[0] + 1
+		}
+		partial := read > 0 && (f.totalLines == 0 || read < f.totalLines)
+		reports = append(reports, FileReport{
+			Path:       path,
+			Role:       f.role,
+			Ranges:     f.ranges,
+			ReadLines:  read,
+			TotalLines: f.totalLines,
+			Partial:    partial,
+		})
+	}
+	return reports
+}
+
+// Contains 判断行区间 [start, end] 是否整体落在已读区间内（引用核验：
+// 未读区间的引用无效）。
+func (c *Coverage) Contains(path string, start, end int) bool {
+	f, ok := c.files[path]
+	if !ok {
+		return false
+	}
+	remaining := end - start + 1
+	for _, r := range f.ranges {
+		if r[0] > end {
+			break
+		}
+		if r[1] < start {
+			continue
+		}
+		overlap := min(r[1], end) - max(r[0], start) + 1
+		remaining -= overlap
+		if remaining <= 0 {
+			return true
+		}
+	}
+	return remaining <= 0
+}
+
+// insertRange 把新区间合并进有序互不重叠的区间列表。
+func insertRange(ranges [][2]int, start, end int) [][2]int {
+	i := sort.Search(len(ranges), func(i int) bool { return ranges[i][1] >= start-1 })
+	j := sort.Search(len(ranges), func(i int) bool { return ranges[i][0] > end+1 })
+	lo, hi := start, end
+	if i < j {
+		lo = min(lo, ranges[i][0])
+		hi = max(hi, ranges[j-1][1])
+	}
+	merged := append(ranges[:i:i], [2]int{lo, hi})
+	return append(merged, ranges[j:]...)
+}

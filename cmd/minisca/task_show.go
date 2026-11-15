@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+
+	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
+)
+
+// runTaskShow 实现会话详情与源码查询。主动作四选一：默认详情、--tree
+// 分页目录、--search 文本检索、--file 分段原文；--coverage 输出覆盖报告。
+// --focus/--analyze/--deny-read 构造本次查询的读取范围。
+func runTaskShow(args []string) error {
+	if len(args) < 1 || !isUUIDText(args[0]) {
+		return fmt.Errorf("%w: 需要 task show <任务编号> [查询参数]", errUsage)
+	}
+	id := args[0]
+	fs := flag.NewFlagSet("task show", flag.ContinueOnError)
+	var (
+		tree      = fs.Bool("tree", false, "列出分页目录")
+		prefix    = fs.String("prefix", "", "tree 的目录前缀过滤")
+		limit     = fs.Int("limit", 20, "单页条数")
+		offset    = fs.Int("offset", 0, "tree 起始位置")
+		search    = fs.String("search", "", "文本检索")
+		fromPath  = fs.String("from-path", "", "检索继续的文件")
+		fromLine  = fs.Int("from-line", 0, "检索继续的行")
+		file      = fs.String("file", "", "读取的快照内文件路径")
+		startLine = fs.Int("start-line", 1, "起始行")
+		endLine   = fs.Int("end-line", 0, "结束行；0 表示读到单次上限")
+		coverage  = fs.Bool("coverage", false, "输出覆盖报告")
+		focus     = fs.String("focus", "", "审查重点（不改变读取范围）")
+		analyze   []string
+		denyRead  []string
+	)
+	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { analyze = append(analyze, p); return nil })
+	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { denyRead = append(denyRead, p); return nil })
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	service := app.Service{Store: st, DataDir: "data"}
+
+	actions := countTrue(*tree, *search != "", *file != "", *coverage)
+	if actions > 1 {
+		return fmt.Errorf("%w: --tree/--search/--file/--coverage 一次只能一个", errUsage)
+	}
+
+	// 详情视图不依赖快照读取，保持原有输出。
+	if actions == 0 {
+		return printTaskDetails(ctx, &service, id)
+	}
+
+	svc, err := service.SourceTools(ctx, id, tools.Scope{Focus: *focus, Analyze: analyze, DenyRead: denyRead})
+	if err != nil {
+		return err
+	}
+	switch {
+	case *tree:
+		return printTree(svc, *prefix, *offset, *limit)
+	case *search != "":
+		return printSearch(svc, *search, *fromPath, *fromLine, *limit)
+	case *file != "":
+		end := *endLine
+		if end == 0 {
+			end = *startLine + tools.MaxReadLines - 1
+		}
+		return printRead(svc, *file, *startLine, end)
+	default:
+		return printCoverage(svc)
+	}
+}
+
+func countTrue(values ...bool) int {
+	n := 0
+	for _, v := range values {
+		if v {
+			n++
+		}
+	}
+	return n
+}
+
+func printTaskDetails(ctx context.Context, service *app.Service, id string) error {
+	details, err := service.TaskDetails(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrTaskNotFound) {
+			return fmt.Errorf("任务 %s 不存在", id)
+		}
+		return err
+	}
+	task := details.Task
+	fmt.Printf("Task %s\n", task.ID)
+	fmt.Printf("状态:     %s\n", task.ImportStatus)
+	fmt.Printf("目标:     %s\n", task.Goal)
+	fmt.Printf("创建时间: %s\n", task.CreatedAt.Local().Format("2006-01-02 15:04:05"))
+	if task.SourcePath != nil {
+		fmt.Printf("源码目录: %s\n", *task.SourcePath)
+	}
+	if task.SourceDigest != nil {
+		fmt.Printf("快照摘要: %s\n", *task.SourceDigest)
+	}
+	if task.ImportError != nil {
+		fmt.Printf("失败原因: %s\n", *task.ImportError)
+	}
+	if task.ImportStatus != "ready" {
+		return nil
+	}
+	fmt.Printf("文件清单: %d 个文件\n", len(details.Files))
+	const maxShow = 50
+	for i, entry := range details.Files {
+		if i >= maxShow {
+			fmt.Printf("  ... 其余 %d 个文件省略\n", len(details.Files)-maxShow)
+			return nil
+		}
+		fmt.Printf("  %-48s %8d B\n", entry.Path, entry.Bytes)
+	}
+	return nil
+}
+
+func printTree(svc *tools.Service, prefix string, offset, limit int) error {
+	if limit < 1 || limit > 500 || offset < 0 {
+		return fmt.Errorf("%w: limit 1–500，offset ≥ 0", errUsage)
+	}
+	result, err := svc.Tree(prefix, offset, limit)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("目录（前缀 %q，共 %d 个，本页 %d 个）\n", prefix, result.Total, len(result.Files))
+	for _, f := range result.Files {
+		fmt.Printf("  %-52s %8d B  %s…\n", f.Path, f.Bytes, f.SHA256[:12])
+	}
+	if result.Next > 0 {
+		fmt.Printf("继续查询: --offset %d\n", result.Next)
+	}
+	return nil
+}
+
+func printSearch(svc *tools.Service, needle, fromPath string, fromLine, limit int) error {
+	if limit < 1 || limit > 100 {
+		return fmt.Errorf("%w: limit 1–100", errUsage)
+	}
+	result, err := svc.Search(needle, fromPath, fromLine, limit)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("检索 %q（本页 %d 处命中）\n", needle, len(result.Hits))
+	for _, hit := range result.Hits {
+		mark := ""
+		if hit.Truncated {
+			mark = " …(长行已截断)"
+		}
+		fmt.Printf("  %s:%d: %s%s\n", hit.Path, hit.Line, hit.Snippet, mark)
+	}
+	if result.HasMore {
+		fmt.Printf("继续查询: --from-path %s --from-line %d\n", result.NextPath, result.NextLine)
+	}
+	var skipped []string
+	if result.SkippedNonUTF > 0 {
+		skipped = append(skipped, fmt.Sprintf("非文本文件 %d 个", result.SkippedNonUTF))
+	}
+	if result.SkippedDenied > 0 {
+		skipped = append(skipped, fmt.Sprintf("范围拒绝文件 %d 个（内容不进入结果）", result.SkippedDenied))
+	}
+	if len(skipped) > 0 {
+		fmt.Printf("跳过: %s\n", strings.Join(skipped, "；"))
+	}
+	return nil
+}
+
+func printRead(svc *tools.Service, path string, start, end int) error {
+	result, err := svc.Read(path, start, end)
+	if err != nil {
+		return err
+	}
+	trunc := ""
+	if result.Truncated {
+		trunc = fmt.Sprintf("（达单次上限，继续读取: --start-line %d）", result.ContinueLine)
+	}
+	fmt.Printf("%s 行 %d-%d / 共 %d 行，角色 %s%s\n", result.Path, result.Start, result.End, result.TotalLines, result.Role, trunc)
+	fmt.Printf("文件摘要: %s\n", result.SHA256)
+	for _, line := range result.Lines {
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func printCoverage(svc *tools.Service) error {
+	reports := svc.Coverage().Report()
+	fmt.Printf("覆盖报告（%d 个文件）\n", len(reports))
+	for _, r := range reports {
+		status := "未读取"
+		if r.ReadLines > 0 {
+			parts := make([]string, len(r.Ranges))
+			for i, rg := range r.Ranges {
+				parts[i] = fmt.Sprintf("%d-%d", rg[0], rg[1])
+			}
+			total := "总行数未知"
+			if r.TotalLines > 0 {
+				total = fmt.Sprintf("/%d 行", r.TotalLines)
+			}
+			status = fmt.Sprintf("已读 %s（%d 行%s）", strings.Join(parts, ","), r.ReadLines, total)
+			if r.Partial {
+				status += "，部分读取"
+			}
+		}
+		fmt.Printf("  %-52s %-9s %s\n", r.Path, r.Role, status)
+	}
+	return nil
+}

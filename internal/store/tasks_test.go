@@ -33,7 +33,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
-		if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/1/source", "digest-1"); err != nil {
+		if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/1/source", "digest-1", 2); err != nil {
 			t.Fatalf("MarkTaskReady: %v", err)
 		}
 		got, err := st.GetTask(ctx, task.ID)
@@ -44,7 +44,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 			t.Fatalf("ready 字段不符: %+v", got)
 		}
 		// 重复 ready 必须被拒绝，防止覆盖后续状态。
-		if err := st.MarkTaskReady(ctx, task.ID, "other", "other"); err == nil ||
+		if err := st.MarkTaskReady(ctx, task.ID, "other", "other", 1); err == nil ||
 			!strings.Contains(err.Error(), "not in importing state") {
 			t.Errorf("want state-guard error on double ready, got %v", err)
 		}
@@ -66,7 +66,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 			t.Fatalf("failed 字段不符: %+v", got)
 		}
 		// failed 后不能再改回 ready：失败原因不可被覆盖。
-		if err := st.MarkTaskReady(ctx, task.ID, "p", "d"); err == nil {
+		if err := st.MarkTaskReady(ctx, task.ID, "p", "d", 1); err == nil {
 			t.Error("ready after failed must be rejected, got nil")
 		}
 	})

@@ -26,8 +26,13 @@ const (
 
 // NewRouter 组装当前已交付的路由。
 func NewRouter(svc *app.Service) *gin.Engine {
+	return newRouter(svc, defaultSSEPoll, defaultSSEHeartbeat)
+}
+
+// newRouter 供测试注入较短的 SSE 轮询与心跳间隔。
+func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
-	a := api{svc: svc}
+	a := api{svc: svc, ssePoll: ssePoll, sseHeartbeat: sseHeartbeat}
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
 	protection := http.NewCrossOriginProtection()
@@ -42,6 +47,7 @@ func NewRouter(svc *app.Service) *gin.Engine {
 	r.POST("/api/scans", limitBody(), a.createScan)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
+	r.GET("/api/scans/:id/events", a.scanEvents)
 	serveStatic(r)
 	return r
 }
@@ -60,6 +66,19 @@ func serveStatic(r *gin.Engine) {
 
 type api struct {
 	svc *app.Service
+	// SSE 轮询与心跳间隔，测试用短间隔；生产默认在 NewRouter 设置。
+	ssePoll      time.Duration
+	sseHeartbeat time.Duration
+}
+
+// validUUID 只接受带连字符的 36 字符 UUID；uuid.Parse 单独使用会接受
+// URN 等变体。
+func validUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	_, err := uuid.Parse(s)
+	return err == nil
 }
 
 type scanItem struct {

@@ -16,6 +16,7 @@ import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime } from '../format';
 import type { ScanDetail } from '../api';
+import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import type { SendKey } from './SettingsPanel';
 
 interface ChatWorkspaceProps {
@@ -25,6 +26,7 @@ interface ChatWorkspaceProps {
   sendKey: SendKey;
   onSubmitted: (scanId: string) => void;
   onNewScan: () => void;
+  onRefreshDetail: () => void;
 }
 
 interface DraftMessage {
@@ -37,6 +39,13 @@ const importStatusText = {
   ready: '源码已就绪',
   failed: '源码导入失败',
 } as const;
+
+const eventLabels: Record<string, string> = {
+  'import.started': '导入开始',
+  'import.completed': '导入完成',
+  'import.failed': '导入失败',
+  'scan.failed': '启动审查失败',
+};
 
 const suggestions = [
   {
@@ -99,11 +108,16 @@ export function ChatWorkspace({
   sendKey,
   onSubmitted,
   onNewScan,
+  onRefreshDetail,
 }: ChatWorkspaceProps) {
   const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [prompt, setPrompt] = useState('');
+  const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
+  const [conn, setConn] = useState<EventConnStatus | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
+  const refreshRef = useRef(onRefreshDetail);
+  refreshRef.current = onRefreshDetail;
   const hasThread = Boolean(detail || messages.length);
 
   // 仅当阅读位置原本接近底部时跟随新消息，避免打断对历史内容的查看。
@@ -118,6 +132,38 @@ export function ChatWorkspace({
     const element = scrollRef.current;
     if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
   }, [detail, messages.length]);
+
+  // 订阅当前会话的持久事件：按 seq 去重（重连重放安全），终态事件
+  // 每个会话只触发一次详情刷新——重放再次到达时不再刷新，否则会形成
+  // "刷新→重订阅→重放→再刷新"的自激循环。回调经 ref 引用，订阅生命周期
+  // 只跟随会话编号。
+  const scanId = detail?.id;
+  const terminalSeen = useRef<string | null>(null);
+  useEffect(() => {
+    if (!scanId) return;
+    terminalSeen.current = null;
+    setImportEvents([]);
+    setConn(null);
+    const close = subscribeScanEvents(
+      scanId,
+      (event) => {
+        setImportEvents((current) =>
+          current.some((item) => item.seq === event.seq)
+            ? current
+            : [...current, event].sort((a, b) => a.seq - b.seq),
+        );
+        if (
+          (event.type === 'import.completed' || event.type === 'import.failed') &&
+          terminalSeen.current !== scanId
+        ) {
+          terminalSeen.current = scanId;
+          refreshRef.current();
+        }
+      },
+      setConn,
+    );
+    return close;
+  }, [scanId]);
 
   const addDraft = (content: string) => {
     setMessages((current) => [...current, { id: crypto.randomUUID(), content }]);
@@ -232,6 +278,30 @@ export function ChatWorkspace({
                         ))}
                       </div>
                     )}
+                    <div className="ms-events">
+                      <div className="ms-events-head">
+                        <span>导入事件</span>
+                        {conn && (
+                          <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
+                            <i />{conn === 'connected' ? '实时' : '连接已断开，状态待更新'}
+                          </span>
+                        )}
+                      </div>
+                      {importEvents.length === 0 ? (
+                        <p className="ms-events-empty">
+                          {detail.import_status === 'importing' ? '正在等待导入事件…' : '暂无已保存事件'}
+                        </p>
+                      ) : (
+                        <ol className="ms-events-list">
+                          {importEvents.map((event) => (
+                            <li key={event.seq}>
+                              <span>#{event.seq} {eventLabels[event.type] ?? event.type}</span>
+                              <time>{formatTime(event.createdAt)}</time>
+                            </li>
+                          ))}
+                        </ol>
+                      )}
+                    </div>
                   </div>
                 }
                 classNames={{ content: 'ms-agent-bubble' }}

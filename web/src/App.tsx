@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Layout } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
@@ -34,6 +34,7 @@ export default function App() {
   );
   const [detail, setDetail] = useState<ScanDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailTick, setDetailTick] = useState(0);
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newChatId, setNewChatId] = useState(0);
@@ -125,15 +126,22 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 会话切换时清空旧详情；SSE 触发的重取（detailTick）保留当前内容，
+  // 避免刷新闪烁与订阅重建。
+  const prevSelected = useRef(selectedId);
   useEffect(() => {
+    const idChanged = prevSelected.current !== selectedId;
+    prevSelected.current = selectedId;
     if (!selectedId) {
       setDetail(null);
       setDetailError(null);
       return;
     }
+    if (idChanged) {
+      setDetail(null);
+      setDetailError(null);
+    }
     let cancelled = false;
-    setDetail(null);
-    setDetailError(null);
     getScan(selectedId)
       .then((data) => {
         if (!cancelled) setDetail(data);
@@ -146,7 +154,10 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, detailTick]);
+
+  // SSE 终态事件到达后由工作台触发一次详情重取。
+  const refreshDetail = useCallback(() => setDetailTick((tick) => tick + 1), []);
 
   const handleSearch = useCallback(
     (query: string) => {
@@ -225,6 +236,7 @@ export default function App() {
                   selectScan(scanId);
                 }}
                 onNewScan={startNewScan}
+                onRefreshDetail={refreshDetail}
               />
             </Layout.Content>
           </Layout>

@@ -34,13 +34,19 @@ type Task struct {
 	CreatedAt      time.Time
 }
 
-// CreateTask 插入一条 importing 状态的 Task 并返回完整行。
-// 初始状态由插入方显式给出，不依赖数据库默认值；ID 由 uuidv7() 默认生成，
-// 经 RETURNING id::text 取回。目录布局由调用方决定：先用本方法取得 ID，
-// 再创建 data/tasks/<id>/ 目录。idemKey 与 contentDigest 为 nil 表示未携带
-// 提交键；携带时由唯一索引保证一键一任务。
+// CreateTask 插入一条 importing 状态的 Task 并在同一事务写入 import.started
+// 事件。初始状态由插入方显式给出；ID 由 uuidv7() 默认生成，经 RETURNING
+// id::text 取回。目录布局由调用方决定：先用本方法取得 ID，再创建
+// data/tasks/<id>/ 目录。idemKey 与 contentDigest 为 nil 表示未携带提交键；
+// 携带时由唯一索引保证一键一任务。
 func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDigest *string) (Task, error) {
-	row := s.pool.QueryRow(ctx,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Task{}, fmt.Errorf("begin create task: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	row := tx.QueryRow(ctx,
 		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest)
 		 VALUES ($1, 'importing', $2, $3)
 		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at`,
@@ -51,7 +57,16 @@ func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDig
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		return Task{}, fmt.Errorf("%w: %s", ErrDuplicateTaskKey, *idemKey)
 	}
-	return task, err
+	if err != nil {
+		return Task{}, err
+	}
+	if err := emitEvent(ctx, tx, task.ID, EventImportStarted, map[string]any{"goal": goal}); err != nil {
+		return Task{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Task{}, fmt.Errorf("commit create task: %w", err)
+	}
+	return task, nil
 }
 
 // GetTaskByIdempotencyKey 按提交键查询 Task，冲突处理时用于取回已有任务。
@@ -68,10 +83,17 @@ func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, key string) (Task, 
 }
 
 // MarkTaskReady 在导入全部完成（源码已发布 + 清单已生成）后调用。
-// 仅允许 importing → ready；影响行数为 0 说明任务不处于 importing（重复提交
-// 或已失败），立即报错，防止覆盖 failed 的失败原因。
-func (s *Store) MarkTaskReady(ctx context.Context, id string, sourcePath, digest string) error {
-	tag, err := s.pool.Exec(ctx,
+// 仅允许 importing → ready；UPDATE 与 import.completed 事件在同一事务：
+// UPDATE 取得 tasks 行排他锁后分配事件序号。影响行数为 0 说明任务不处于
+// importing（重复提交或已失败），立即报错，防止覆盖 failed 的失败原因。
+func (s *Store) MarkTaskReady(ctx context.Context, id string, sourcePath, digest string, fileCount int) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin mark ready: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
 		`UPDATE tasks
 		 SET import_status = 'ready', source_path = $2, source_digest = $3
 		 WHERE id = $1::uuid AND import_status = 'importing'`,
@@ -83,17 +105,29 @@ func (s *Store) MarkTaskReady(ctx context.Context, id string, sourcePath, digest
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("mark task %s ready: task is not in importing state", id)
 	}
-	return nil
+	if err := emitEvent(ctx, tx, id, EventImportCompleted, map[string]any{
+		"snapshot_digest": digest,
+		"file_count":      fileCount,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
-// MarkTaskFailed 记录导入失败原因并结束任务。import_error 截断到 2000 个
-// rune（不是字节——按字节截会切断 UTF-8 序列，PostgreSQL 会拒绝该 UPDATE，
-// 失败登记反而失败），防止异常路径产生超大行。
+// MarkTaskFailed 记录导入失败原因并结束任务，与 import.failed 事件同事务。
+// import_error 截断到 2000 个 rune（不是字节——按字节截会切断 UTF-8 序列，
+// PostgreSQL 会拒绝该 UPDATE，失败登记反而失败），防止异常路径产生超大行。
 func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string) error {
 	if r := []rune(importErr); len(r) > 2000 {
 		importErr = string(r[:2000])
 	}
-	tag, err := s.pool.Exec(ctx,
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin mark failed: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
 		`UPDATE tasks
 		 SET import_status = 'failed', import_error = $2
 		 WHERE id = $1::uuid AND import_status = 'importing'`,
@@ -105,7 +139,10 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string)
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("mark task %s failed: task is not in importing state", id)
 	}
-	return nil
+	if err := emitEvent(ctx, tx, id, EventImportFailed, map[string]any{"reason": importErr}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // GetTask 按 ID 查询 Task；不存在时返回包装了 ErrTaskNotFound 的错误。

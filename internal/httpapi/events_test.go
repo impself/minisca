@@ -1,0 +1,180 @@
+package httpapi
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+// readSSE 在真实 HTTP 服务器上打开事件流，收集到满足条件或超时，
+// 返回原始文本由调用方断言（心跳类测试依赖超时路径返回已收集内容）。
+func readSSE(t *testing.T, url string, header map[string]string, wantEvents int, timeout time.Duration) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d", resp.StatusCode)
+	}
+
+	var collected []string
+	scanner := bufio.NewScanner(resp.Body)
+	events := 0
+	done := false
+	for scanner.Scan() {
+		line := scanner.Text()
+		collected = append(collected, line)
+		if done && line == "" {
+			// 已集齐目标事件并读到该事件的结束空行，data 行必然在内。
+			return strings.Join(collected, "\n")
+		}
+		if strings.HasPrefix(line, "event: import.") {
+			events++
+			if events >= wantEvents {
+				done = true
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return strings.Join(collected, "\n")
+}
+
+func TestScanEventsStream(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "SSE 顺序验证", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 短轮询实例承接流请求；事件已由 ImportTask 事务写入。
+	short := newRouter(svc, 30*time.Millisecond, time.Hour)
+	server := httptest.NewServer(short)
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
+	_ = imported
+
+	body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events?cursor=0", nil, 2, 3*time.Second)
+	for _, want := range []string{
+		"id: 1",
+		"event: import.started",
+		"id: 2",
+		"event: import.completed",
+		`"file_count":1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("事件流缺少 %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestScanEventsResume(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "续传验证", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	short := newRouter(svc, 30*time.Millisecond, time.Hour)
+	server := httptest.NewServer(short)
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
+
+	// Last-Event-ID=1 续传：只应收到 seq=2，不应重放 started。
+	body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events",
+		map[string]string{"Last-Event-ID": "1"}, 1, 3*time.Second)
+	if !strings.Contains(body, "event: import.completed") {
+		t.Fatalf("续传应收到 completed:\n%s", body)
+	}
+	if strings.Contains(body, "event: import.started") {
+		t.Fatalf("续传不应重放 started:\n%s", body)
+	}
+}
+
+func TestScanEventsHeartbeatAndErrors(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "心跳验证", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	short := newRouter(svc, time.Hour, 100*time.Millisecond)
+	server := httptest.NewServer(short)
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
+
+	// 心跳：无新事件时约每 100ms 一条 ping，900ms 内至少 3 条。
+	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet,
+		server.URL+"/api/scans/"+imported.Task.ID+"/events", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	pings := 0
+	scanner := bufio.NewScanner(resp.Body)
+	for scanner.Scan() {
+		if scanner.Text() == ": ping" {
+			pings++
+		}
+	}
+	if pings < 3 {
+		t.Fatalf("心跳不足：收到 %d 条 ping", pings)
+	}
+
+	// 入口校验在流开始前返回普通错误响应。
+	badW := httptest.NewRecorder()
+	short.ServeHTTP(badW, httptest.NewRequest(http.MethodGet, "/api/scans/not-a-uuid/events", nil))
+	if badW.Code != http.StatusBadRequest {
+		t.Fatalf("非法编号应 400: %d", badW.Code)
+	}
+	badCursorW := httptest.NewRecorder()
+	short.ServeHTTP(badCursorW, httptest.NewRequest(http.MethodGet, "/api/scans/"+imported.Task.ID+"/events?cursor=-1", nil))
+	if badCursorW.Code != http.StatusBadRequest {
+		t.Fatalf("非法 cursor 应 400: %d", badCursorW.Code)
+	}
+
+	// 不存在的会话：流正常打开（200 + event-stream + 首行注释），无事件。
+	// 流式端点不会主动结束，必须经真实服务器 + 客户端超时验证，
+	// 不能用 Recorder（会因心跳死循环）。
+	missingCtx, missingCancel := context.WithTimeout(t.Context(), 400*time.Millisecond)
+	defer missingCancel()
+	missingReq, _ := http.NewRequestWithContext(missingCtx, http.MethodGet,
+		server.URL+"/api/scans/00000000-0000-0000-0000-000000000000/events", nil)
+	missingResp, err := http.DefaultClient.Do(missingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer missingResp.Body.Close()
+	if missingResp.StatusCode != http.StatusOK {
+		t.Fatalf("不存在的会话流状态应 200: %d", missingResp.StatusCode)
+	}
+	if ct := missingResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("Content-Type 应为 event-stream: %s", ct)
+	}
+	first, _ := bufio.NewReader(missingResp.Body).ReadString('\n')
+	if strings.TrimSpace(first) != ": stream open" {
+		t.Fatalf("流首行应为注释行: %q", first)
+	}
+}

@@ -6,15 +6,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workspace"
 )
 
 type Service struct {
 	Store   *store.Store
 	DataDir string
+	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
+	// Python Agent（V1 无额度：模型请求按拒绝登记，报告如实记录证据缺项）。
+	autoRun bool
 }
+
+// SetAutoRun 开启导入后自动执行。
+func (s *Service) SetAutoRun(on bool) { s.autoRun = on }
 
 type ImportResult struct {
 	Task      store.Task
@@ -68,7 +76,25 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 	task.ImportStatus = "ready"
 	task.SourcePath = new(sourcePath)
 	task.SourceDigest = new(snap.Digest)
+	if s.autoRun {
+		go s.autoExecute(ctx, task.ID, snap.Digest)
+	}
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
+}
+
+// autoExecute 在导入完成后自动创建运行并经 WorkerHost 执行 Python
+// Agent（预算 0：无发送额度，报告如实记录证据缺项）。失败不回滚导入，
+// 运行状态由终态事务记录为 failed。
+func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
+	execCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	runID, err := s.Store.StartReview(execCtx, taskID, digest, "auto-run")
+	if err != nil {
+		return
+	}
+	_, _ = s.RunAgentRun(execCtx, "agent/.venv/Scripts/python.exe",
+		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{},
+		30*time.Second, 60*time.Second, runID, 0)
 }
 
 func (s *Service) TaskDetails(ctx context.Context, id string) (TaskDetails, error) {

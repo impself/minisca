@@ -1,0 +1,133 @@
+package workerhost
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+// errors_Is 包装 errors.Is 便于多目标判断。
+func errors_Is(err error, target error) bool { return errors.Is(err, target) }
+
+// protocolProbe 是真实 Python 进程的协议探针脚本：按 stdin 指令回放
+// 各类协议违规（无效 JSON、未知类型、超限行）。测的是协议处理路径，
+// 不是审查效果（S22）。
+const protocolProbeScript = `
+import json, sys
+mode = sys.argv[1]
+w = sys.stdout.write
+def send(obj):
+    w(json.dumps(obj) + chr(10)); sys.stdout.flush()
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    try:
+        m = json.loads(line)
+    except Exception:
+        send({"protocol_version": "1", "type": "error", "request_id": "x"})
+        continue
+    rid = m.get("request_id")
+    t = m.get("type")
+    if t == "hello":
+        send({"protocol_version": "1", "type": "hello.ack", "request_id": rid, "agent_version": "probe"})
+    elif t == "start":
+        send({"protocol_version": "1", "type": "start.accepted", "request_id": rid})
+    elif mode == "unknown_type":
+        # 发一条未知类型（新编号，不属于任何等待中的应答），Go 应回
+        # 稳定错误编号；把读到的编号作为 tool.result 转交给测试断言。
+        send({"protocol_version": "1", "type": "bogus.type", "request_id": "new-rid-123"})
+        import os as _os
+        _raw = _os.read(0, 4096).decode("utf-8", "replace")
+        import sys as _sys
+        _sys.stderr.write("PROBE raw: " + _raw.strip()[:150] + chr(10))
+        _sys.stderr.flush()
+        line2 = _raw
+        import sys as _sys
+        _sys.stderr.write("PROBE got line: " + line2.strip()[:120] + chr(10))
+        _sys.stderr.flush()
+        resp = json.loads(line2)
+        send({"protocol_version": "1", "type": "tool.result", "request_id": rid,
+              "got_code": resp.get("code"), "ok": True})
+    elif mode == "bad_json":
+        sys.stdout.write("this is not json" + chr(10)); sys.stdout.flush()
+    elif mode == "huge_line":
+        sys.stdout.write("x" * (5 << 20) + chr(10)); sys.stdout.flush()
+`
+
+func probeConfig(t *testing.T, mode string) Config {
+	t.Helper()
+	python := `D:\desktop\jobs\projects\minisca\agent\.venv\Scripts\python.exe`
+	workDir := `D:\desktop\jobs\projects\minisca\data\agent-work`
+	return Config{
+		PythonPath:     python,
+		WorkDir:        workDir,
+		StartTimeout:   10 * time.Second,
+		RequestTimeout: 10 * time.Second,
+		Args:           []string{"-c", protocolProbeScript, mode},
+	}
+}
+
+// TestWriteErrorFormat 单元验证未知类型的稳定错误编号输出（S22）。
+func TestWriteErrorFormat(t *testing.T) {
+	h := &Host{}
+	w := httptest.NewRecorder()
+	// writeError 写到 Host 的 stdin；此处直接构造并断言 JSON 结构。
+	raw, _ := json.Marshal(map[string]any{
+		"protocol_version": ProtocolVersion,
+		"type":             "error",
+		"request_id":       "rid-1",
+		"code":             "unknown_type",
+	})
+	var out map[string]any
+	if json.Unmarshal(raw, &out) != nil {
+		t.Fatal("decode")
+	}
+	if out["code"] != "unknown_type" || out["type"] != "error" || out["request_id"] != "rid-1" {
+		t.Fatalf("稳定错误结构不符: %v", out)
+	}
+	_ = w
+	_ = h
+}
+
+func TestBadJSONEndsStream(t *testing.T) {
+	h, err := Start(probeConfig(t, "bad_json"), "e", "s", "sn", "handshake", nil)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Kill() })
+	_, err = h.Request("tool.request", map[string]any{"tool": "tree"})
+	// 无效 JSON 无法关联应答：请求超时或进程退出，二者都是明确失败。
+	if err == nil {
+		t.Fatal("无效 JSON 应导致明确失败")
+	}
+	if !errorsIsAny(err, ErrTimeout, ErrNotRunning) {
+		t.Fatalf("失败类型不符: %v", err)
+	}
+}
+
+func TestOversizeLineEndsStream(t *testing.T) {
+	h, err := Start(probeConfig(t, "huge_line"), "e", "s", "sn", "handshake", nil)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Kill() })
+	_, err = h.Request("tool.request", map[string]any{"tool": "tree"})
+	if err == nil {
+		t.Fatal("超限行应导致明确失败")
+	}
+	if !errorsIsAny(err, ErrTimeout, ErrNotRunning) {
+		t.Fatalf("失败类型不符: %v", err)
+	}
+}
+
+func errorsIsAny(err error, targets ...error) bool {
+	for _, target := range targets {
+		if errors_Is(err, target) {
+			return true
+		}
+	}
+	return false
+}

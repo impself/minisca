@@ -48,6 +48,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
 	r.GET("/api/scans/:id/events", a.scanEvents)
+	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
 	serveStatic(r)
 	return r
 }
@@ -114,6 +115,29 @@ func (a api) listScans(c *gin.Context) {
 		items = append(items, scanItem{ID: t.ID, Goal: t.Goal, ImportStatus: t.ImportStatus, CreatedAt: t.CreatedAt})
 	}
 	respondJSON(c, http.StatusOK, listBody{Scans: items, Total: total})
+}
+
+// runReport 实现 GET /api/scans/{id}/runs/{run_id}/report：返回已保存
+// 的报告与终态。查询只读取数据，不触发工具或模型。
+func (a api) runReport(c *gin.Context) {
+	runID := c.Param("run_id")
+	if !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+		return
+	}
+	ctx := c.Request.Context()
+	out, err := a.svc.Store.ReviewJSON(ctx, runID)
+	if err != nil || out == "" {
+		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或尚未完成")
+		return
+	}
+	var pretty map[string]any
+	if json.Unmarshal([]byte(out), &pretty) != nil {
+		respondInternal(c, err)
+		return
+	}
+	data, _ := json.Marshal(pretty)
+	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
 }
 
 type runItem struct {

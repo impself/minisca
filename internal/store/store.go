@@ -29,7 +29,21 @@ func Connect(ctx context.Context, dsn string) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
+// Pool 暴露连接池给需要独立连接的子系统（modelgate）。
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
 // Close 释放连接池。持有专用连接的所有权逻辑由调用方在 Close 前自行释放。
 func (s *Store) Close() {
 	s.pool.Close()
+}
+
+// AcquireConn 从池中取一条专用连接（实例锁等长持场景使用）。
+func (s *Store) AcquireConn(ctx context.Context) (*pgxpool.Conn, error) {
+	return s.pool.Acquire(ctx)
+}
+
+// ReleaseConn 归还专用连接。
+func (s *Store) ReleaseConn(ctx context.Context, c *pgxpool.Conn) error {
+	c.Release()
+	return nil
 }

@@ -25,9 +25,9 @@ def main() -> int:
         pipeline = ScanPipeline(channel, message)
         pipeline_holder.append(pipeline)
         start_seen.set()
-        if message.get("mode") == "check":
-            # 探针会阻塞等待 tool.result；必须在 serve 线程之外执行，
-            # 否则应答分派与探针互相等待（死锁）。
+        # 探针与调查循环都会阻塞等待应答；必须在 serve 线程之外执行，
+        # 否则应答分派与执行体互相等待（死锁）。
+        if message.get("mode") in ("check", "run"):
             threading.Thread(target=pipeline.handle_message,
                              args=(message,), daemon=True).start()
 

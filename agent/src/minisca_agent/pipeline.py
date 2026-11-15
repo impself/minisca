@@ -1,12 +1,16 @@
 """调查流水线：组织输入、循环与报告输出。V1 单 Agent；S20 充实无额度路径。"""
 
+import os
+import threading
+
 from . import protocol
+from .base_agent import BaseAgent
 from .dispatcher import ToolDispatcher
 from .llm_client import LLMClient
 
 
 class ScanPipeline:
-    """组装阶段：check 模式跑工具探针；run 模式跑调查循环（S20）。"""
+    """组装阶段：check 模式跑工具与环境探针；run 模式跑调查循环（S20）。"""
 
     def __init__(self, channel: protocol.Channel, start_message: dict) -> None:
         self._channel = channel
@@ -15,10 +19,9 @@ class ScanPipeline:
         self._llm = LLMClient(channel)
         self._finished = False
 
-    # -- check 模式（S15）：三个工具各发起一次真实请求并回传摘要 --
+    # -- check 模式（S15/S16）：工具探针与环境自检 --
 
     def run_check_probes(self) -> dict:
-        protocol.log("check probes starting")
         results = {}
         tree = self._tools.tree(limit=5)
         results["tree"] = {"ok": self._tools.ok(tree),
@@ -37,7 +40,7 @@ class ScanPipeline:
                                "lines": len((read.get("lines") or []))}
         else:
             results["read"] = {"ok": False, "error": "no file in tree"}
-        protocol.log("check probes done")
+        results["env"] = env_probe()
         return results
 
     # -- 控制消息处理（Go 下发） --
@@ -45,9 +48,10 @@ class ScanPipeline:
     def handle_message(self, message: dict) -> None:
         mtype = message.get("type")
         if mtype == "start":
-            # start.accepted 已由主流程处理；check 模式在这里发起探针。
             if message.get("mode") == "check":
                 self._run_check(message)
+            elif message.get("mode") == "run":
+                threading.Thread(target=self.run, daemon=True).start()
             return
         if mtype == "cancel":
             self._channel.reply(message, "cancel.ack")
@@ -71,13 +75,38 @@ class ScanPipeline:
     def done(self) -> bool:
         return self._finished
 
-    # -- run 模式占位（S20 实现）：检查点与报告 --
+    # -- run 模式（S20）：无额度运行 → 报告提交 → 结束申请 --
+
+    def run(self) -> None:
+        protocol.log("run loop starting")
+        agent = BaseAgent(self._channel, self._tools, self._llm,
+                          self._start.get("goal", ""))
+        try:
+            report = agent.run()
+            protocol.log("report ready, submitting")
+            self._channel.call("report.submit", report=report)
+            protocol.log("report accepted")
+            self._channel.call("run.finish", status="completed")
+        except protocol.ProtocolError as exc:
+            # 结束申请失败也要如实上报，不能静默退出。
+            protocol.log(f"run aborted: {exc}")
+        finally:
+            self._finished = True
 
     def save_checkpoint(self, request: dict) -> None:
-        self._channel.reply(request, "error", code="not_ready", message="S19 交付")
+        self._channel.reply(request, "error", code="not_ready", message="S19 检查点探针在 check 模式")
 
     def submit_report(self, request: dict) -> None:
-        self._channel.reply(request, "error", code="not_ready", message="S20 交付")
+        self._channel.reply(request, "error", code="not_ready",
+                            message="报告提交由 run 循环发起")
 
     def finish(self, request: dict) -> None:
-        self._channel.reply(request, "error", code="not_ready", message="S20 交付")
+        self._channel.reply(request, "error", code="not_ready",
+                            message="结束申请由 run 循环发起")
+
+
+def env_probe() -> dict:
+    """S16 环境变量自检：密钥、数据库凭据类变量不得进入本进程。"""
+    forbidden_prefixes = ("MINISCA_API", "MINISCA_PG", "PGPASSWORD", "AWS_", "OPENAI_", "ANTHROPIC_")
+    leaked = [key for key in os.environ if key.upper().startswith(forbidden_prefixes)]
+    return {"ok": not leaked, "leaked": leaked}

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,7 @@ type Config struct {
 	WorkDir        string        // Python 工作目录（与受审源码分开）
 	StartTimeout   time.Duration // 握手期限
 	RequestTimeout time.Duration // 单次请求期限
+	Args           []string      // 固定为 -m minisca_agent；测试注入脚本覆盖
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
@@ -50,7 +53,14 @@ type Host struct {
 	upHandler func(map[string]json.RawMessage) map[string]any
 	Events    chan map[string]json.RawMessage
 
-	exited    chan error // cmd.Wait 的结果，缓冲 1
+	// stdout/stderr 的 Closer：Kill 时先关闭触发 Wait 完成的管道复制，
+	// 否则 Windows 上 cmd.Wait 会因 Scanner 占用管道而阻塞。
+	stdoutCloser io.ReadCloser
+	stderrCloser io.ReadCloser
+
+	exited    chan error // cmd.Wait 的结果，缓冲 1；只被消费一次
+	waitOnce  sync.Once
+	waitErr   error
 	closeOnce sync.Once
 	cfg       Config
 }
@@ -62,8 +72,15 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler fu
 	if cfg.StartTimeout <= 0 || cfg.RequestTimeout <= 0 {
 		return nil, fmt.Errorf("workerhost: start/request timeout must be positive")
 	}
-	cmd := exec.Command(cfg.PythonPath, "-m", "minisca_agent")
+	args := cfg.Args
+	if args == nil {
+		args = []string{"-m", "minisca_agent"}
+	}
+	cmd := exec.Command(cfg.PythonPath, args...)
 	cmd.Dir = cfg.WorkDir
+	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
+	// 不进入子进程环境（S16 的真实权限机制之一）。
+	cmd.Env = whitelistedEnv()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("workerhost: stdin pipe: %w", err)
@@ -81,15 +98,23 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler fu
 	}
 
 	h := &Host{
-		cmd:       cmd,
-		stdin:     stdin,
-		pending:   make(map[string]chan json.RawMessage),
-		exited:    make(chan error, 1),
-		cfg:       cfg,
-		upHandler: upHandler,
-		Events:    make(chan map[string]json.RawMessage, 16),
+		cmd:          cmd,
+		stdin:        stdin,
+		pending:      make(map[string]chan json.RawMessage),
+		exited:       make(chan error, 1),
+		cfg:          cfg,
+		upHandler:    upHandler,
+		Events:       make(chan map[string]json.RawMessage, 16),
+		stdoutCloser: stdout,
+		stderrCloser: stderr,
 	}
-	go func() { h.exited <- cmd.Wait() }()
+	// Process.Wait 只等进程本身，不与 StdoutPipe 的内部复制交互；
+	// cmd.Wait 在 Windows 上会因 Scanner 占用管道而永久阻塞。
+	go func() {
+		state, err := cmd.Process.Wait()
+		_ = state
+		h.exited <- err
+	}()
 	go h.consumeLogs(stderr)
 	go h.dispatch(stdout)
 
@@ -145,6 +170,9 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 	}
 }
 
+// Done 返回进程退出信号通道（run 模式等待终态后自然退出）。
+func (h *Host) Done() <-chan error { return h.exited }
+
 // Stderr 返回 Python 的标准错误日志（诊断用，不含协议消息）。
 func (h *Host) Stderr() []string {
 	h.stderrMu.Lock()
@@ -152,23 +180,24 @@ func (h *Host) Stderr() []string {
 	return append([]string(nil), h.stderr...)
 }
 
-// Kill 强杀 Python 进程并等待退出。
+// Kill 强杀 Python 进程并关闭管道。不等待进程退出：Windows 上
+// cmd.Wait / Process.Wait 会因 Scanner 占用 stdout 管道而永久阻塞；
+// 进程终止与句柄回收由操作系统完成，调用方无需等待。
 func (h *Host) Kill() error {
 	if h.cmd.Process != nil {
 		_ = h.cmd.Process.Kill()
 	}
-	return h.waitExited()
+	_ = h.stdoutCloser.Close()
+	_ = h.stderrCloser.Close()
+	_ = h.stdin.Close()
+	return nil
 }
 
-// Close 等待进程自然退出（cancel 流程由调用方发送）；超时后强杀。
+// Close 关闭标准输入通知 Python 退出（cancel 流程由调用方发送），
+// 并强杀兜底；同样不等待退出。
 func (h *Host) Close(timeout time.Duration) error {
 	h.closeOnce.Do(func() { _ = h.stdin.Close() })
-	select {
-	case <-h.exited:
-		return nil
-	case <-time.After(timeout):
-		return h.Kill()
-	}
+	return h.Kill()
 }
 
 // roundTrip 发送握手消息并等待同 request_id 的应答。
@@ -244,10 +273,16 @@ func (h *Host) dispatch(stdout io.Reader) {
 				_ = h.writeLine(raw)
 			}(head.RequestID, body)
 		default:
-			select {
-			case h.Events <- body(line):
-			default: // 事件满则丢弃最旧之外的新事件，避免阻塞 dispatch
+			fmt.Fprintf(os.Stderr, "DIAG dispatch default: type=%q rid=%q\n", head.Type, head.RequestID)
+			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" {
+				select {
+				case h.Events <- body(line):
+				default:
+				}
+				continue
 			}
+			// 未知消息类型：回写稳定错误，Python 端可见。
+			h.writeError(head.RequestID, "unknown_type")
 		}
 	}
 }
@@ -303,8 +338,25 @@ func (h *Host) writeLine(raw []byte) error {
 	return err
 }
 
+// waitExited 等待进程退出并缓存结果；exited 是单次消费的通道，
+// 超时分支已消费时再次等待必须立即返回缓存错误，否则永久阻塞。
 func (h *Host) waitExited() error {
-	return <-h.exited
+	h.waitOnce.Do(func() { h.waitErr = <-h.exited })
+	return h.waitErr
+}
+
+// whitelistedEnv 返回 Python 子进程允许的环境变量；Windows 运行必需
+// 的系统项之外全部剔除。
+func whitelistedEnv() []string {
+	// PYTHONUTF8=1 强制子进程标准流使用 UTF-8：Windows 默认按系统代码页
+	// 编码 stdout，协议消息里的中文会变成 GBK 字节。
+	env := []string{"PYTHONUTF8=1"}
+	for _, key := range []string{"PATH", "SystemRoot", "windir", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
 }
 
 func hello() map[string]any {

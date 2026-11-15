@@ -46,7 +46,7 @@ func runAgentCheck(args []string) error {
 	if err != nil {
 		return err
 	}
-	result, err := service.RunAgentCheck(ctx, absPython, *workDir, *taskID, tools.Scope{}, *startTimeout, *requestTimeout)
+	result, err := service.RunAgentRun(ctx, absPython, *workDir, *taskID, tools.Scope{}, *startTimeout, *requestTimeout, "", 0)
 	if err != nil {
 		return fmt.Errorf("agent check 失败: %w", err)
 	}

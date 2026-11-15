@@ -35,6 +35,15 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 	svc := &app.Service{Store: st, DataDir: "data"}
+	// V1 单执行实例：serve 持有 advisory lock；HTTP 后台执行与 CLI
+	// review run 共用同一锁语义。
+	lock, err := app.AcquireInstanceLock(ctx, svc, fmt.Sprint(time.Now().UnixNano()))
+	if err != nil {
+		return err
+	}
+	defer lock.Release(ctx, svc)
+	// 自动执行背景：上传导入成功后创建运行并启动 Python（无额度）。
+	svc.SetAutoRun(true)
 	server := &http.Server{
 		Addr:              *addr,
 		Handler:           httpapi.NewRouter(svc),

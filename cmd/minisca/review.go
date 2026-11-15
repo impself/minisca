@@ -2,104 +2,128 @@ package main
 
 import (
 	"context"
-	"encoding/json/v2"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
-	"github.com/impself/minisca/internal/llm"
-	"github.com/impself/minisca/internal/review"
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 )
 
+// reviewCommand 实现 review run / review show。run 经 WorkerHost 执行
+// Python Agent（与 HTTP 同一应用层路径）；show 查询已保存的运行记录。
 func reviewCommand(args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("%w: 需要 review run 或 review show", errUsage)
 	}
-	flags := flag.NewFlagSet("review run", flag.ContinueOnError)
-	id := flags.String("task", "", "就绪任务编号")
-	maxCalls := flags.Int("max-calls", 4, "本次调用上限")
-	var scope []string
 	switch args[0] {
-	case "run":
-		flags.Func("allow-file", "允许发送的快照内文件路径，可重复指定", func(p string) error { scope = append(scope, p); return nil })
-		if err := flags.Parse(args[1:]); err != nil {
-			return fmt.Errorf("%w: %w", errUsage, err)
-		}
-		if flags.NArg() != 0 || !isUUIDText(*id) || len(scope) == 0 {
-			return fmt.Errorf("%w: 需要 --task <taskID> 和至少一个 --allow-file", errUsage)
-		}
 	case "show":
 		if len(args) != 2 || !isUUIDText(args[1]) {
-			return fmt.Errorf("%w: 需要 review show <runID>", errUsage)
+			return fmt.Errorf("%w: 需要 review show <运行编号>", errUsage)
 		}
+		return reviewShow(args[1])
+	case "run":
+		return reviewRun(args[1:])
 	default:
-		return fmt.Errorf("%w: 需要 review run 或 review show <runID>", errUsage)
+		return fmt.Errorf("%w: 需要 review run 或 review show", errUsage)
 	}
+}
+
+func reviewRun(args []string) error {
+	fs := flag.NewFlagSet("review run", flag.ContinueOnError)
+	id := fs.String("task", "", "就绪任务编号")
+	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
+	budget := fs.Int("budget", 0, "本轮模型授权总额（V1 当前验收无发送额度）")
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+	if fs.NArg() != 0 || !isUUIDText(*id) {
+		return fmt.Errorf("%w: 需要 --task <任务编号>", errUsage)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if args[0] == "show" {
-		out, err := st.ReviewJSON(ctx, args[1])
-		if err == nil {
-			fmt.Println(out)
-		}
+	service := &app.Service{Store: st, DataDir: "data"}
+	// V1 单执行实例：review run 与 serve 共用同一 advisory lock。
+	lock, err := app.AcquireInstanceLock(ctx, service, fmt.Sprint(time.Now().UnixNano()))
+	if err != nil {
 		return err
 	}
-	service := app.Service{Store: st, DataDir: "data"}
+	defer lock.Release(ctx, service)
+
+	// 新实例取得锁后处理原实例的中断运行（V1 不自动恢复）。
+	recovered, err := st.RecoverInterruptedRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, runID := range recovered {
+		fmt.Printf("中断运行已登记为失败: %s\n", runID)
+	}
+
 	details, err := service.TaskDetails(ctx, *id)
 	if err != nil {
 		return err
 	}
-	t := details.Task
-	if t.ImportStatus != "ready" {
-		return fmt.Errorf("task has no ready snapshot")
+	if details.Task.ImportStatus != "ready" {
+		return fmt.Errorf("任务 %s 尚未就绪", *id)
 	}
-	root, err := os.OpenRoot(filepath.FromSlash(*t.SourcePath))
+	digest := ""
+	if details.Task.SourceDigest != nil {
+		digest = *details.Task.SourceDigest
+	}
+	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	m, err := cfg.ResolveLLM()
+	fmt.Println("run_id:", runID)
+
+	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
+		"data/agent-work", *id, tools.Scope{Focus: *prompt},
+		30*time.Second, 60*time.Second, runID, *budget)
 	if err != nil {
 		return err
 	}
-	run, err := st.StartReview(ctx, t.ID, *t.SourceDigest, m.Model)
+	for _, line := range result.Stderr {
+		fmt.Printf("stderr:   %s\n", line)
+	}
+	fmt.Println("运行终态已保存；用 review show 查询报告")
+	return nil
+}
+
+func reviewShow(runID string) error {
+	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	fmt.Println("run_id:", run)
-	rep, runErr := review.Run(ctx, llm.New(m), root, details.Files, scope, t.Goal, *maxCalls)
-	data, err := json.Marshal(rep)
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
 		return err
 	}
-	status := "completed"
-	var failure *string
-	if runErr != nil {
-		status = "failed"
-		failure = new(runErr.Error())
+	defer st.Close()
+	out, err := st.ReviewJSON(ctx, runID)
+	if errors.Is(err, store.ErrTaskNotFound) || out == "" {
+		return fmt.Errorf("运行 %s 不存在或未完成", runID)
 	}
-	saveCtx, stop := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stop()
-	if err := st.FinishReview(saveCtx, run, status, data, failure); err != nil {
-		return err
+	var pretty any
+	if json.Unmarshal([]byte(out), &pretty) == nil {
+		indented, _ := json.MarshalIndent(pretty, "", "  ")
+		fmt.Println(string(indented))
+		return nil
 	}
-	if runErr != nil {
-		return runErr
-	}
-	fmt.Printf("状态: %s；模型调用 %d 次；源码引用 %d 处\n", rep.Decision.Status, len(rep.Calls), len(rep.Decision.Refs))
+	fmt.Println(out)
 	return nil
 }

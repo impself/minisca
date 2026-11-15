@@ -16,12 +16,12 @@
 
 | 步骤 | 交付物 | 代码/材料位置 | 验收记录（git 忽略，本地） |
 | --- | --- | --- | --- |
-| S01 | 基线验收（无平台编码） | — | `data/doc-updates/S01-20261114/` |
-| S02 | 四语言自研样例 + 打包导入 | `samples/`（dropnote:Go、notify-lite:TS、logdigest:Python、tokenvault:Java；均 MIT、含测试与跨文件链）；ZIP 在 `data/v1-public-check/` | `data/doc-updates/S02-20261114/` |
-| S03 | `serve` 入口 + 会话查询 | `cmd/minisca/serve.go`、`internal/httpapi/scans.go`、`internal/store/tasks.go`（ListTasksPage）、`internal/store/reviews.go`（Run/TaskRuns）；gin v1.12.0 | `data/doc-updates/S03-20261114/` |
-| S04 | `POST /api/scans` 上传导入 | `internal/httpapi/upload.go`、`internal/app/tasks.go`、`internal/workspace/workspace.go`（ErrInvalidArchive） | `data/doc-updates/S04-20261114/` |
-| S05 | 幂等提交 | 迁移 `003_idempotency.sql`、store 的 CreateTask 扩展 / GetTaskByIdempotencyKey / ErrDuplicateTaskKey、app 的 Idempotency / ErrIdempotencyConflict | `data/doc-updates/S05-20261114/` |
-| S06 | React 桌面入口 | `web/`（Vite+React 19+TS+antd 5.29+X 1.6，锁文件入库）、`internal/httpapi/scans.go` 的 serveStatic | `data/doc-updates/S06-20261114/` |
+| S01 | 基线验收（无平台编码） | — | `data/doc-updates/V1/S01-20261114/` |
+| S02 | 四语言自研样例 + 打包导入 | `samples/`（dropnote:Go、notify-lite:TS、logdigest:Python、tokenvault:Java；均 MIT、含测试与跨文件链）；ZIP 在 `data/v1-public-check/` | `data/doc-updates/V1/S02-20261114/` |
+| S03 | `serve` 入口 + 会话查询 | `cmd/minisca/serve.go`、`internal/httpapi/scans.go`、`internal/store/tasks.go`（ListTasksPage）、`internal/store/reviews.go`（Run/TaskRuns）；gin v1.12.0 | `data/doc-updates/V1/S03-20261114/` |
+| S04 | `POST /api/scans` 上传导入 | `internal/httpapi/upload.go`、`internal/app/tasks.go`、`internal/workspace/workspace.go`（ErrInvalidArchive） | `data/doc-updates/V1/S04-20261114/` |
+| S05 | 幂等提交 | 迁移 `003_idempotency.sql`、store 的 CreateTask 扩展 / GetTaskByIdempotencyKey / ErrDuplicateTaskKey、app 的 Idempotency / ErrIdempotencyConflict | `data/doc-updates/V1/S05-20261114/` |
+| S06 | React 桌面入口 | `web/`（Vite+React 19+TS+antd 5.29+X 1.6，锁文件入库）、`internal/httpapi/scans.go` 的 serveStatic | `data/doc-updates/V1/S06-20261114/` |
 
 ## 2. 代码地图
 
@@ -60,7 +60,7 @@ HTTP 错误结构统一为 `{"error":{"code","message"}}`；JSON 序列化统一
 
 ## 5. 数据事实（验收对照用）
 
-- dev 库现有 12 个任务：早期临时样例 3 个、S04 验收 3 个、S05 幂等 2 个、四语言样例 4 个（快照摘要见 `data/doc-updates/S02-20261114/S02-验收记录.md`）。
+- dev 库现有 12 个任务：早期临时样例 3 个、S04 验收 3 个、S05 幂等 2 个、四语言样例 4 个（快照摘要见 `data/doc-updates/V1/S02-20261114/S02-验收记录.md`）。
 - 人工标签目录：`D:\desktop\jobs\minisca-labels\v1\`（仓库外，结构已建，**内容待用户独立填写**，S35 前密封）。
 - `data/samples-notes/`：见 AGENTS.md 第 17 条，**任何 agent 不得读取**。
 

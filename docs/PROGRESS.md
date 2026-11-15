@@ -33,15 +33,15 @@
 | 参考成熟产品组织桌面界面 | TypingMind 的页面结构、DOM 与计算样式检查，以及 Linear、GitHub、Claude 官方设计资料阅读；未发送聊天请求 | 形成历史侧栏、发送区域、执行记录、报告与源码详情的设计规则；AIG 补充执行流程参考。[观察与采用方式](../DESIGN.md) |
 | 检查文档与任务安排 | 使用 Markdig 解析文档，核对本地链接、步骤前置、能力映射、接口与发布顺序；执行文档及差异检查 | 当前检查范围为 36 个必交步骤、2 个增强步骤、73 个能力编号与 14 项要求；检查结果和运行验收分别记录。[检查结果](reviews/V1-架构审查.md) |
 | 复核实施计划 | 独立核对真实入口、首次模型运行前置、材料使用、预算与发布条件 | 实施计划复核通过；S24 前置覆盖全部零请求准备，三组模型运行按实际记录和余额继续，页面使用真实报告与引用。软件运行验收保持待执行 |
-| S01 现有入口与专用库检查 | 在全新 PostgreSQL 18（docker compose 卷 minisca_pgdata）执行 `help`、两次 `db migrate`、`task list`；`make check` 使用专用测试库 minisca_test | S01 通过：两次迁移幂等，第二次输出已是最新且结构不变；全部自有 Go 测试通过；供应商请求 0 次。记录位于 `data/doc-updates/S01-20261114/` |
-| S02 固定样例与导入 | 自研公开样例 `samples/`（dropnote：Go；notify-lite：TypeScript；logdigest：Python；tokenvault：Java，均 MIT、含跨文件链与常规测试）打包导入；标签目录在仓库外 | S02 通过：ZIP 可重复生成（固定 mtime，重打包逐字节一致），四个样例摘要与快照已固定并核对；样例来源=本仓库、版本=git 提交。标签内容待独立人工填写（S35 前密封）；历史模型调用记为未知，S25 发送前与用户核对。开发者问题对照清单存于 `data/samples-notes/`（本地，不入库、不作评分依据）。记录位于 `data/doc-updates/S02-20261114/` |
-| S03 serve 会话查询 | Gin v1.12.0；`serve` 默认 127.0.0.1:8080；`GET /api/scans` 分页与详情返回 S02 真实记录 | S03 通过：httptest 真实库测试与 `make check` 通过；真实 HTTP 验证分页、详情、404/400 稳定错误与进程重启后查询一致；不暴露 source_path；供应商请求 0 次。S03 前置中 S02 的导入记录已存在，来源说明缺口不影响本步查询验收。记录位于 `data/doc-updates/S03-20261114/` |
-| S04 上传导入 | `POST /api/scans` multipart 接收 ZIP 与可选 prompt，同步导入返回 202 与 scan_id | S04 通过：真实/空/无效/超限（106MB→413）与编码校验均有真实记录；prompt 原文保存于 tasks.goal，未引入新迁移；失败导入保留 failed 会话行；Content-Length 超限与非 UTF-8 prompt 在入口拒绝。记录位于 `data/doc-updates/S04-20261114/` |
-| S05 幂等提交 | 迁移 003 增加提交键与内容摘要唯一约束；同键同内容返回原任务，同键异内容 409 | S05 通过：并发 4 请求同键只建一个任务；dev 库应用 003 后 6 个既有任务全部保留；真实 HTTP 验证幂等、冲突与并发。记录位于 `data/doc-updates/S05-20261114/` |
-| S06 桌面入口 | web/ 前端（React 19 + TS + Vite 6 + Ant Design 5 + X 1.6，锁文件入库）；历史侧栏、空会话、主题、Go 静态服务与 Vite 开发代理 | S06 通过：tsc 与构建通过；真实浏览器验证空会话、8 个真实会话切换、键盘切换（修复 Conversations 条目不可键盘聚焦）、深浅色主题与持久化、刷新恢复、同源静态资源与代理。记录位于 `data/doc-updates/S06-20261114/` |
+| S01 现有入口与专用库检查 | 在全新 PostgreSQL 18（docker compose 卷 minisca_pgdata）执行 `help`、两次 `db migrate`、`task list`；`make check` 使用专用测试库 minisca_test | S01 通过：两次迁移幂等，第二次输出已是最新且结构不变；全部自有 Go 测试通过；供应商请求 0 次。记录位于 `data/doc-updates/V1/S01-20261114/` |
+| S02 固定样例与导入 | 自研公开样例 `samples/`（dropnote：Go；notify-lite：TypeScript；logdigest：Python；tokenvault：Java，均 MIT、含跨文件链与常规测试）打包导入；标签目录在仓库外 | S02 通过：ZIP 可重复生成（固定 mtime，重打包逐字节一致），四个样例摘要与快照已固定并核对；样例来源=本仓库、版本=git 提交。标签内容待独立人工填写（S35 前密封）；历史模型调用记为未知，S25 发送前与用户核对。开发者问题对照清单存于 `data/samples-notes/`（本地，不入库、不作评分依据）。记录位于 `data/doc-updates/V1/S02-20261114/` |
+| S03 serve 会话查询 | Gin v1.12.0；`serve` 默认 127.0.0.1:8080；`GET /api/scans` 分页与详情返回 S02 真实记录 | S03 通过：httptest 真实库测试与 `make check` 通过；真实 HTTP 验证分页、详情、404/400 稳定错误与进程重启后查询一致；不暴露 source_path；供应商请求 0 次。S03 前置中 S02 的导入记录已存在，来源说明缺口不影响本步查询验收。记录位于 `data/doc-updates/V1/S03-20261114/` |
+| S04 上传导入 | `POST /api/scans` multipart 接收 ZIP 与可选 prompt，同步导入返回 202 与 scan_id | S04 通过：真实/空/无效/超限（106MB→413）与编码校验均有真实记录；prompt 原文保存于 tasks.goal，未引入新迁移；失败导入保留 failed 会话行；Content-Length 超限与非 UTF-8 prompt 在入口拒绝。记录位于 `data/doc-updates/V1/S04-20261114/` |
+| S05 幂等提交 | 迁移 003 增加提交键与内容摘要唯一约束；同键同内容返回原任务，同键异内容 409 | S05 通过：并发 4 请求同键只建一个任务；dev 库应用 003 后 6 个既有任务全部保留；真实 HTTP 验证幂等、冲突与并发。记录位于 `data/doc-updates/V1/S05-20261114/` |
+| S06 桌面入口 | web/ 前端（React 19 + TS + Vite 6 + Ant Design 5 + X 1.6，锁文件入库）；历史侧栏、空会话、主题、Go 静态服务与 Vite 开发代理 | S06 通过：tsc 与构建通过；真实浏览器验证空会话、8 个真实会话切换、键盘切换（修复 Conversations 条目不可键盘聚焦）、深浅色主题与持久化、刷新恢复、同源静态资源与代理。记录位于 `data/doc-updates/V1/S06-20261114/` |
 | Go 基础回归 | 在独立 PostgreSQL 18 上执行 `make check`、全部自有 Go 测试与构建；分别使用 URL 和关键字连接；用实际 CLI 执行重复迁移、导入、历史任务及报告查询 | 检查通过；历史报告内容保持，查询成功退出状态为 0；原迁移、本地配置与业务数据库保持。记录位于 `data/changes/20261114-140022-go-foundation/`，供应商请求数为 0 |
-| S07 上传交互 | 主输入框：ZIP 选择/拖入/替换/移除、可选需求、幂等键提交、失败保留可重发 | S07 通过：六项通过条件逐项真实验证（选择不提交、空需求 202、原文逐字保持、重复点击键语义 202/409/新键、失败后输入保留、真实 drop 拖入）；供应商请求 0 次。记录位于 `data/doc-updates/S07-20261115/` |
-| 前后端修正与界面对比 | 专用 PostgreSQL、真实 HTTP 与 Chrome 检查，参考 TypingMind 官网及免登录聊天界面的 DOM 与计算样式；执行前端构建和全部自有 Go 检查 | 上传来源、单 ZIP、错误分类、27 条分页、725 字符标题、刷新恢复、键盘、五种桌面宽度、主题、断网恢复及真实代理通过；模型请求 0 次，S07 及后续任务保持待开发。[运行与界面对比记录](../data/doc-updates/20261114-201758-review-fixes/RESULTS.md) |
+| S07 上传交互 | 主输入框：ZIP 选择/拖入/替换/移除、可选需求、幂等键提交、失败保留可重发 | S07 通过：六项通过条件逐项真实验证（选择不提交、空需求 202、原文逐字保持、重复点击键语义 202/409/新键、失败后输入保留、真实 drop 拖入）；供应商请求 0 次。记录位于 `data/doc-updates/V1/S07-20261115/` |
+| 前后端修正与界面对比 | 专用 PostgreSQL、真实 HTTP 与 Chrome 检查，参考 TypingMind 官网及免登录聊天界面的 DOM 与计算样式；执行前端构建和全部自有 Go 检查 | 上传来源、单 ZIP、错误分类、27 条分页、725 字符标题、刷新恢复、键盘、五种桌面宽度、主题、断网恢复及真实代理通过；模型请求 0 次，S07 及后续任务保持待开发。[运行与界面对比记录](../data/doc-updates/V1/20261114-201758-review-fixes/RESULTS.md) |
 
 AIG 的运行效果尚未在 MiniSCA 中验证。模型审查质量依据获准的真实运行记录计分。
 

@@ -62,7 +62,7 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
 	}
 	sourcePath := filepath.ToSlash(filepath.Join(taskDir, "source"))
-	if err := s.Store.MarkTaskReady(ctx, task.ID, sourcePath, snap.Digest); err != nil {
+	if err := s.Store.MarkTaskReady(ctx, task.ID, sourcePath, snap.Digest, len(snap.Files)); err != nil {
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
 	}
 	task.ImportStatus = "ready"

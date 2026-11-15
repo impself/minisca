@@ -74,7 +74,7 @@
 ### 4.1 桌面布局
 
 - 页面占满可用高度，使用 `100dvh`；顶层不产生横向滚动。
-- 历史侧栏默认宽度 256px，收起后宽度 64px。顶部区域高度 56px。
+- 左侧为 50px 图标工具栏（常驻，`railBg`），其右侧为 256px 会话面板（`sidebarBg`，可收起）；两者完全展开时侧栏总宽 306px，收起会话面板后仅剩工具栏。顶部区域高度 54px。
 - 主区域使用可伸缩布局，子区域设置 `min-width: 0`，长路径和代码不会撑宽页面。
 - 对话正文和发送区域共享居中容器，最大宽度 840px，桌面左右内边距 24px。
 - 宽度达到 1440px 且用户打开引用时，右侧显示独立源码详情，主区域保留至少 640px。关闭详情后主区域恢复宽度。
@@ -82,12 +82,12 @@
 
 ### 4.2 桌面窗口宽度
 
-| CSS 视口宽度 | 历史侧栏 | 源码详情 | 主区域内边距 |
+| CSS 视口宽度 | 历史侧栏（工具栏 50px + 会话面板 256px） | 源码详情 | 主区域内边距 |
 | --- | --- | --- | --- |
-| 1920px 及以上 | 256px，可收起 | 打开后为右侧 520px 面板 | 24px |
-| 1440–1919px | 256px，可收起 | 打开后为右侧 440px 面板 | 24px |
-| 1280–1439px | 256px，可收起 | Drawer，宽度取 640px 与视口减 48px 的较小值 | 24px |
-| 1024–1279px | 默认收起为 64px，可展开 | Drawer，宽度规则同上 | 24px |
+| 1920px 及以上 | 全宽 306px，会话面板可收起 | 打开后为右侧 520px 面板 | 24px |
+| 1440–1919px | 全宽 306px，会话面板可收起 | 打开后为右侧 440px 面板 | 24px |
+| 1280–1439px | 全宽 306px，会话面板可收起 | Drawer，宽度取 640px 与视口减 48px 的较小值 | 24px |
+| 1024–1279px | 默认收起为仅工具栏 50px，可展开 | Drawer，宽度规则同上 | 24px |
 
 - 侧栏宽度、正文阅读宽度和源码面板各有独立职责；宽屏额外空间优先用于源码与报告阅读。
 - 窗口缩小时通过收起侧栏与 Drawer 保留阅读空间。报告字段保持稳定顺序，代码块允许自身横向滚动。
@@ -202,28 +202,32 @@ Design Token 是统一保存颜色、尺寸等设计值的变量。前端在一�
 
 ### 8.1 颜色
 
+深色基准与第 2 节 TypingMind 实测一致（页面 `#1B1D21`、侧栏 `#030916`、输入容器 `#020617`）。
+
 | Token | 浅色主题 | 深色主题 | 用途 |
 | --- | --- | --- | --- |
-| `colorBgLayout` | `#F8FAFC` | `#0B1220` | 页面背景 |
-| `sidebarBg` | `#F1F5F9` | `#0F172A` | 历史侧栏 |
-| `colorBgContainer` | `#FFFFFF` | `#111C2E` | 主要内容与控件 |
-| `colorBgElevated` | `#FFFFFF` | `#172338` | 浮动面板 |
-| `colorFillAlter` | `#F1F5F9` | `#1E293B` | 辅助区域 |
-| `colorText` | `#0F172A` | `#E2E8F0` | 主要文字 |
-| `colorTextSecondary` | `#475569` | `#A8B6C8` | 次要说明 |
-| `colorTextTertiary` | `#52627A` | `#A0AEC0` | 时间与辅助文字 |
-| `colorBorderSecondary` | `#CBD5E1` | `#475569` | 区域分隔 |
-| `colorBorder` | `#64748B` | `#94A3B8` | 需要独立辨认的控件边界 |
+| `colorBgLayout` | `#F8FAFC` | `#1B1D21` | 页面背景 |
+| `railBg` | `#FFFFFF` | `#1B1D21` | 图标工具栏（50px，常驻） |
+| `sidebarBg` | `#F1F5F9` | `#030916` | 会话面板（256px，展开时叠加于工具栏右侧） |
+| `composerBg` | `#F8FAFC` | `#020617` | 主聊天输入容器 |
+| `colorBgContainer` | `#FFFFFF` | `#1B1D21` | 主要内容与控件 |
+| `colorBgElevated` | `#FFFFFF` | `#24262B` | 浮动面板 |
+| `colorFillAlter` | `#F1F5F9` | `#24262B` | 辅助区域 |
+| `colorText` | `#0F172A` | `#ECECEC` | 主要文字 |
+| `colorTextSecondary` | `#475569` | `#B4BAC4` | 次要说明 |
+| `colorTextTertiary` | `#52627A` | `#949BA6` | 时间与辅助文字 |
+| `colorBorderSecondary` | `#E2E8F0` | `#35383E` | 区域分隔 |
+| `colorBorder` | `#CBD5E1` | `#4B4F57` | 需要独立辨认的控件边界 |
 | `colorPrimary` | `#2563EB` | `#2563EB` | 主要操作背景 |
 | `colorTextLightSolid` | `#FFFFFF` | `#FFFFFF` | 主要操作文字 |
 | `colorLink` | `#1D4ED8` | `#93C5FD` | 正文链接与源码引用 |
 | `focusRing` | `#2563EB` | `#60A5FA` | 键盘焦点 |
-| `selectionBg` | `#DBEAFE` | `#1E3A5F` | 当前会话与引用选择 |
-| `successText` | `#166534` | `#86EFAC` | 成功状态文字 |
-| `warningText` | `#92400E` | `#FCD34D` | 待核查与提醒文字 |
-| `errorText` | `#B91C1C` | `#FCA5A5` | 错误与失败文字 |
+| `selectionBg` | `#E2EAF8` | `#1E3A5F` | 当前会话与引用选择 |
+| `successText` | `#15803D` | `#86EFAC` | 成功状态文字 |
+| `warningText` | `#A16207` | `#FCD34D` | 待核查与提醒文字 |
+| `errorText` | `#DC2626` | `#FCA5A5` | 错误与失败文字 |
 
-`sidebarBg`、`focusRing`、`selectionBg` 和三个状态文字变量由 MiniSCA 管理；其余同名值映射至 Ant Design 主题。状态文字颜色只用于文字和图标，状态背景采用对应主题的辅助背景，不能直接填充为主要按钮。
+`railBg`、`sidebarBg`、`composerBg`、`focusRing`、`selectionBg` 和三个状态文字变量由 MiniSCA 管理；其余同名值映射至 Ant Design 主题。状态文字颜色只用于文字和图标，状态背景采用对应主题的辅助背景，不能直接填充为主要按钮。
 
 主要操作使用蓝色纯色背景。正文链接保留下划线或明确的引用样式。运行状态同时提供文字、图标和颜色。分隔线用于组织区域，控件边界和焦点使用可辨识颜色。
 

@@ -1,12 +1,21 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Layout, Typography } from 'antd';
+import { App as AntApp, Layout } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
 import { listScans, getScan, ApiError, type ScanDetail, type ScanItem } from './api';
-import { applyAppVars, darkTheme, lightTheme, layoutTokens, type ThemeMode } from './theme';
+import {
+  applyAppVars,
+  darkTheme,
+  lightTheme,
+  layoutTokens,
+  type ChatFontSize,
+  type ChatWidth,
+  type ThemeMode,
+} from './theme';
 import { HistorySidebar } from './components/HistorySidebar';
 import { ScanHeader } from './components/ScanHeader';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { SettingsPanel, type SendKey, type SidebarStyle } from './components/SettingsPanel';
 
 export type ThemePref = 'system' | ThemeMode;
 
@@ -26,12 +35,27 @@ export default function App() {
   const [detail, setDetail] = useState<ScanDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [newChatId, setNewChatId] = useState(0);
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
   });
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,
+  );
+  const [fontSize, setFontSize] = useState<ChatFontSize>(() => {
+    const saved = localStorage.getItem('ms-font-size');
+    return saved === 'small' || saved === 'large' ? saved : 'medium';
+  });
+  const [chatWidth, setChatWidth] = useState<ChatWidth>(
+    () => localStorage.getItem('ms-chat-width') === 'wide' ? 'wide' : 'standard',
+  );
+  const [sidebarStyle, setSidebarStyle] = useState<SidebarStyle>(
+    () => localStorage.getItem('ms-sidebar-style') === 'compact' ? 'compact' : 'default',
+  );
+  const [sendKey, setSendKey] = useState<SendKey>(
+    () => localStorage.getItem('ms-send-key') === 'enter' ? 'enter' : 'ctrlEnter',
   );
 
   useEffect(() => {
@@ -48,12 +72,18 @@ export default function App() {
 
   const selectScan = useCallback((id: string | null) => {
     const url = new URL(location.href);
-    if (url.searchParams.get('scan') === id) return;
-    if (id) url.searchParams.set('scan', id);
-    else url.searchParams.delete('scan');
-    history.pushState(null, '', url);
+    if (url.searchParams.get('scan') !== id) {
+      if (id) url.searchParams.set('scan', id);
+      else url.searchParams.delete('scan');
+      history.pushState(null, '', url);
+    }
     setSelectedId(id);
   }, []);
+
+  const startNewScan = useCallback(() => {
+    setNewChatId((value) => value + 1);
+    selectScan(null);
+  }, [selectScan]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -64,11 +94,17 @@ export default function App() {
 
   const mode = resolveTheme(themePref, systemDark);
   useEffect(() => {
-    applyAppVars(mode);
+    applyAppVars(mode, { fontSize, chatWidth });
     localStorage.setItem('ms-theme', themePref);
-  }, [mode, themePref]);
+    localStorage.setItem('ms-font-size', fontSize);
+    localStorage.setItem('ms-chat-width', chatWidth);
+    localStorage.setItem('ms-sidebar-style', sidebarStyle);
+    localStorage.setItem('ms-send-key', sendKey);
+  }, [mode, themePref, fontSize, chatWidth, sidebarStyle, sendKey]);
 
-  const refreshScans = useCallback(async (offset = 0, query = '') => {
+  // 当前搜索条件由页面统一保存：分页、重试与提交后的列表刷新保持同一条件。
+  const [searchQuery, setSearchQuery] = useState('');
+  const refreshScans = useCallback(async (offset = 0, query = searchQuery) => {
     setListLoading(true);
     try {
       const result = await listScans(offset, query);
@@ -80,11 +116,14 @@ export default function App() {
     } finally {
       setListLoading(false);
     }
-  }, []);
+  }, [searchQuery]);
 
   useEffect(() => {
+    // 仅首屏加载；搜索、分页、重试和提交后的刷新由对应操作触发，
+    // 避免 searchQuery 变化时重复请求。
     void refreshScans();
-  }, [refreshScans]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!selectedId) {
@@ -109,9 +148,11 @@ export default function App() {
     };
   }, [selectedId]);
 
-  // 固定引用：侧栏防抖 effect 依赖该回调。
   const handleSearch = useCallback(
-    (query: string) => void refreshScans(0, query),
+    (query: string) => {
+      setSearchQuery(query);
+      void refreshScans(0, query);
+    },
     [refreshScans],
   );
 
@@ -129,13 +170,12 @@ export default function App() {
   return (
     <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>
       <AntApp>
-        <Layout className="ms-shell">
+        <Layout hasSider className="ms-shell">
           <Layout.Sider
             collapsed={collapsed}
-            collapsible
             trigger={null}
-            width={layoutTokens.sidebarWidth}
-            collapsedWidth={layoutTokens.collapsedWidth}
+            width={layoutTokens.railWidth + layoutTokens.sidebarWidth}
+            collapsedWidth={layoutTokens.railWidth}
             className="ms-sider"
           >
             <HistorySidebar
@@ -144,10 +184,13 @@ export default function App() {
               items={conversationItems}
               selectedKey={selectedId ?? undefined}
               onSelect={selectScan}
-              onNewScan={() => selectScan(null)}
+              onNewScan={startNewScan}
               onSearch={handleSearch}
+              mode={mode}
               themePref={themePref}
               onThemePref={setThemePref}
+              onOpenSettings={() => setSettingsOpen(true)}
+              sidebarStyle={sidebarStyle}
               listError={listError}
               onRetryList={() => void refreshScans(0)}
               loading={listLoading}
@@ -157,30 +200,42 @@ export default function App() {
           </Layout.Sider>
           <Layout className="ms-workspace">
             <Layout.Header className="ms-header">
-              {selectedId && detail ? (
-                <ScanHeader scan={detail} />
-              ) : (
-                <div className="ms-brand-header">
-                  <Typography.Text strong>MiniSCA</Typography.Text>
-                  <Typography.Text type="secondary">
-                    {selectedId ? '正在打开会话…' : '源码审查工作台'}
-                  </Typography.Text>
-                </div>
-              )}
+              <ScanHeader
+                scan={detail}
+                loading={Boolean(selectedId && !detail && !detailError)}
+                onOpenSettings={() => setSettingsOpen(true)}
+              />
             </Layout.Header>
             <Layout.Content className="ms-content">
               <ChatWorkspace
+                key={`${selectedId ?? 'new'}-${newChatId}`}
                 detail={selectedId ? detail : null}
                 detailError={selectedId ? detailError : null}
+                loading={Boolean(selectedId && !detail && !detailError)}
+                sendKey={sendKey}
                 onSubmitted={(scanId) => {
                   void refreshScans();
                   selectScan(scanId);
                 }}
-                onNewScan={() => selectScan(null)}
+                onNewScan={startNewScan}
               />
             </Layout.Content>
           </Layout>
         </Layout>
+        <SettingsPanel
+          open={settingsOpen}
+          onClose={() => setSettingsOpen(false)}
+          themePref={themePref}
+          onThemePref={setThemePref}
+          sidebarStyle={sidebarStyle}
+          onSidebarStyle={setSidebarStyle}
+          fontSize={fontSize}
+          onFontSize={setFontSize}
+          chatWidth={chatWidth}
+          onChatWidth={setChatWidth}
+          sendKey={sendKey}
+          onSendKey={setSendKey}
+        />
       </AntApp>
     </XProvider>
   );

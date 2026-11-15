@@ -1,109 +1,274 @@
-import { Alert, Tag, Typography } from 'antd';
-import { FileZipOutlined, SafetyOutlined } from '@ant-design/icons';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Spin, Tag, Typography } from 'antd';
+import {
+  ArrowRightOutlined,
+  BugOutlined,
+  CheckCircleOutlined,
+  CheckOutlined,
+  CopyOutlined,
+  FileSearchOutlined,
+  FileZipOutlined,
+  KeyOutlined,
+  LoadingOutlined,
+  LockOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime } from '../format';
 import type { ScanDetail } from '../api';
+import type { SendKey } from './SettingsPanel';
 
 interface ChatWorkspaceProps {
   detail: ScanDetail | null;
   detailError: string | null;
+  loading: boolean;
+  sendKey: SendKey;
   onSubmitted: (scanId: string) => void;
   onNewScan: () => void;
 }
 
+interface DraftMessage {
+  id: string;
+  content: string;
+}
+
 const importStatusText = {
   importing: '源码导入中',
-  ready: '源码已导入，等待审查运行创建',
-  failed: '导入失败',
+  ready: '源码已就绪',
+  failed: '源码导入失败',
 } as const;
 
-// 聊天工作台：空会话为居中的品牌区+主输入框（TypingMind 工作台形态）；
-// 打开会话后为消息流+底部输入框。执行事件流随 S08 接入。
-export function ChatWorkspace({ detail, detailError, onSubmitted, onNewScan }: ChatWorkspaceProps) {
-  if (!detail) {
+const suggestions = [
+  {
+    icon: <KeyOutlined />,
+    title: '核对鉴权与会话管理',
+    description: '登录流程、令牌校验、权限绕过与会话失效',
+    prompt: '请重点核对鉴权与会话管理：登录流程、令牌校验、权限绕过风险以及会话失效路径，并给出对应文件与代码位置。',
+  },
+  {
+    icon: <BugOutlined />,
+    title: '排查输入校验与注入',
+    description: '参数校验、SQL / 命令注入与输出编码',
+    prompt: '请排查输入校验与注入风险：外部参数校验、SQL 与命令注入、路径穿越以及输出编码，并标注可复现的代码位置。',
+  },
+  {
+    icon: <LockOutlined />,
+    title: '审阅敏感信息处理',
+    description: '硬编码密钥、日志泄露与敏感数据落盘',
+    prompt: '请审阅敏感信息处理：硬编码密钥与凭据、日志中的敏感字段、敏感数据落盘与传输保护，逐条列出证据。',
+  },
+  {
+    icon: <FileSearchOutlined />,
+    title: '梳理错误处理与日志',
+    description: '异常分支、错误码一致性与日志可追溯性',
+    prompt: '请梳理错误处理与日志：未处理的异常分支、错误码一致性、失败回退路径以及日志的可追溯性。',
+  },
+] as const;
+
+function CopyMessage({ content }: { content: string }) {
+  const { message } = AntApp.useApp();
+  const [copied, setCopied] = useState(false);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+      message.success('已复制消息');
+    } catch {
+      message.error('复制失败，请手动选择文本');
+    }
+  };
+
+  return (
+    <Button
+      type="text"
+      size="small"
+      icon={copied ? <CheckOutlined /> : <CopyOutlined />}
+      aria-label={copied ? '消息已复制' : '复制消息'}
+      title={copied ? '已复制' : '复制消息'}
+      onClick={() => void copy()}
+    />
+  );
+}
+
+export function ChatWorkspace({
+  detail,
+  detailError,
+  loading,
+  sendKey,
+  onSubmitted,
+  onNewScan,
+}: ChatWorkspaceProps) {
+  const [messages, setMessages] = useState<DraftMessage[]>([]);
+  const [prompt, setPrompt] = useState('');
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const hasThread = Boolean(detail || messages.length);
+
+  // 仅当阅读位置原本接近底部时跟随新消息，避免打断对历史内容的查看。
+  const handleScroll = () => {
+    const element = scrollRef.current;
+    if (element) {
+      stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+    }
+  };
+
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
+  }, [detail, messages.length]);
+
+  const addDraft = (content: string) => {
+    setMessages((current) => [...current, { id: crypto.randomUUID(), content }]);
+  };
+
+  const useSuggestion = (text: string) => {
+    setPrompt(text);
+    window.requestAnimationFrame(() => {
+      (document.querySelector('.ms-sender-input') as HTMLElement | null)?.focus();
+    });
+  };
+
+  if (loading || detailError) {
     return (
-      <div className="ms-chat-empty">
-        <div className="ms-chat-hero">
-          <SafetyOutlined className="ms-chat-logo" />
-          <Typography.Title level={2} className="ms-chat-title">
-            审查源码，逐条核对证据
-          </Typography.Title>
-          <Typography.Text type="secondary">
-            上传一个 ZIP，可填写希望重点检查的内容。分析对象与可读取范围均为整个快照；可在需求中提出限制。
-          </Typography.Text>
-        </div>
-        <Composer onSubmitted={onSubmitted} />
+      <div className="ms-chat-state">
+        {loading ? (
+          <><Spin indicator={<LoadingOutlined spin />} /><p>正在读取会话与快照信息…</p></>
+        ) : (
+          <>
+            <Alert type="error" showIcon message="无法打开会话" description={detailError} />
+            <Button onClick={onNewScan}>返回新审查</Button>
+          </>
+        )}
       </div>
     );
   }
 
-  const status = importStatusText[detail.import_status];
   return (
-    <div className="ms-chat">
-      <div className="ms-chat-messages">
-        {detailError && <Alert type="error" showIcon message={detailError} />}
-        <Bubble
-          placement="end"
-          avatar={{ icon: <FileZipOutlined /> }}
-          content={
-            <div>
-              <Typography.Text strong>{detail.goal || '（未填写需求）'}</Typography.Text>
-              <div className="ms-chat-meta">
-                提交于 {formatTime(detail.created_at)} · 默认分析并读取整个快照
-              </div>
+    <div className={`ms-chat ${hasThread ? 'ms-chat--thread' : 'ms-chat--welcome'}`}>
+      <div className="ms-chat-messages" ref={scrollRef} onScroll={handleScroll}>
+        {!hasThread && (
+          <div className="ms-welcome">
+            <div className="ms-welcome-logo"><SafetyCertificateOutlined /></div>
+            <p className="ms-welcome-eyebrow">Source Code Audit Workspace</p>
+            <h1>想从哪一处开始<span>核对</span>？</h1>
+            <p className="ms-welcome-subtitle">
+              上传一个 ZIP 源码包，再告诉我审查重点。MiniSCA 会保留原始需求与快照证据，不臆造结论。
+            </p>
+            <div className="ms-suggestion-grid">
+              {suggestions.map((item) => (
+                <button
+                  type="button"
+                  className="ms-suggestion"
+                  key={item.title}
+                  onClick={() => useSuggestion(item.prompt)}
+                >
+                  <span className="ms-suggestion-icon">{item.icon}</span>
+                  <span className="ms-suggestion-body">
+                    <strong>{item.title}</strong>
+                    <small>{item.description}</small>
+                  </span>
+                  <ArrowRightOutlined className="ms-suggestion-arrow" />
+                </button>
+              ))}
             </div>
-          }
-        />
-        {detail.import_status === 'failed' ? (
-          <Bubble
-            content={
-              <Alert
-                type="error"
-                showIcon
-                message="导入失败"
-                description={
-                  <Typography.Text copyable style={{ fontSize: 12 }}>
-                    {detail.import_error}
-                  </Typography.Text>
-                }
-              />
-            }
-          />
-        ) : (
-          <Bubble
-            content={
-              <div>
-                <Tag color={detail.import_status === 'ready' ? 'success' : 'processing'}>
-                  {status}
-                </Tag>
-                {detail.snapshot_digest && (
-                  <div className="ms-chat-meta">
-                    快照摘要{' '}
-                    <Typography.Text style={{ fontSize: 12 }} copyable>
-                      {detail.snapshot_digest.slice(0, 16)}…
-                    </Typography.Text>
-                    {detail.file_count !== undefined && ` · ${detail.file_count} 个文件`}
-                  </div>
-                )}
-                {detail.runs.length === 0 ? (
-                  <div className="ms-chat-meta">审查运行尚未创建（Agent 执行随后续版本接入）</div>
-                ) : (
-                  detail.runs.map((run) => (
-                    <div className="ms-chat-meta" key={run.id}>
-                      运行 {run.id.slice(0, 8)}… · {run.status} · 开始于 {formatTime(run.started_at)}
-                    </div>
-                  ))
-                )}
-              </div>
-            }
-          />
+            <p className="ms-welcome-hint">也可以直接拖入 ZIP，或在下方输入你的审查需求</p>
+          </div>
         )}
+
+        {detail && (
+          <>
+            <div className="ms-message ms-message-user">
+              <Bubble
+                placement="end"
+                content={
+                  <div className="ms-user-content">
+                    <div className="ms-message-file"><FileZipOutlined /> ZIP 源码快照</div>
+                    <div className="ms-message-text">{detail.goal || '未填写额外需求'}</div>
+                  </div>
+                }
+                footer={<CopyMessage content={detail.goal || '未填写额外需求'} />}
+                classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
+              />
+            </div>
+            <div className="ms-message ms-message-agent">
+              <Bubble
+                avatar={{ icon: <SafetyCertificateOutlined />, className: 'ms-agent-avatar' }}
+                header={<span className="ms-message-author">MiniSCA</span>}
+                variant="borderless"
+                content={
+                  <div className="ms-agent-content">
+                    <div className="ms-agent-status-title">
+                      {detail.import_status === 'ready' ? <CheckCircleOutlined /> : detail.import_status === 'importing' ? <LoadingOutlined spin /> : <FileZipOutlined />}
+                      <strong>{importStatusText[detail.import_status]}</strong>
+                      <Tag color={detail.import_status === 'ready' ? 'success' : detail.import_status === 'failed' ? 'error' : 'processing'}>
+                        {detail.import_status}
+                      </Tag>
+                    </div>
+                    {detail.import_status === 'failed' ? (
+                      <Alert
+                        type="error"
+                        showIcon
+                        message="导入未完成"
+                        description={<Typography.Text copyable>{detail.import_error}</Typography.Text>}
+                      />
+                    ) : (
+                      <p>{detail.import_status === 'ready'
+                        ? '源码快照已保存，可以核对本次提交的完整信息。'
+                        : '正在校验并保存源码，请不要重复提交。'}</p>
+                    )}
+                    <div className="ms-snapshot-card">
+                      <div><span>创建时间</span><strong>{formatTime(detail.created_at)}</strong></div>
+                      <div><span>分析范围</span><strong>整个源码快照</strong></div>
+                      {detail.file_count !== undefined && <div><span>文件数量</span><strong>{detail.file_count} 个文件</strong></div>}
+                      {detail.snapshot_digest && (
+                        <div><span>快照摘要</span><Typography.Text code copyable={{ text: detail.snapshot_digest, tooltips: ['复制完整摘要', '已复制完整摘要'] }}>{detail.snapshot_digest.slice(0, 16)}…</Typography.Text></div>
+                      )}
+                    </div>
+                    {detail.runs.length === 0 ? (
+                      <p className="ms-chat-meta">审查运行尚未创建，当前状态不会标记为审查完成。</p>
+                    ) : (
+                      <div className="ms-run-list">
+                        {detail.runs.map((run) => (
+                          <div key={run.id}><span>运行 {run.id.slice(0, 8)}…</span><Tag>{run.status}</Tag><time>{formatTime(run.started_at)}</time></div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                }
+                classNames={{ content: 'ms-agent-bubble' }}
+              />
+            </div>
+          </>
+        )}
+
+        {messages.map((item) => (
+          <div className="ms-message ms-message-user" key={item.id}>
+            <Bubble
+              placement="end"
+              content={<div className="ms-message-text">{item.content}</div>}
+              footer={<><span className="ms-draft-label">页面草稿</span><CopyMessage content={item.content} /></>}
+              classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
+            />
+          </div>
+        ))}
       </div>
-      <Composer onSubmitted={onSubmitted} disabled disabledHint="如需审查新的源码，请新建审查" />
-      <button className="ms-chat-newlink" onClick={onNewScan}>
-        新建审查
-      </button>
+
+      <div className="ms-chat-input-area">
+        {messages.length > 0 && (
+          <div className="ms-draft-notice">纯文本仅作为当前页面草稿展示，不会创建运行或触发模型调用。</div>
+        )}
+        <Composer
+          prompt={prompt}
+          onPromptChange={setPrompt}
+          onSubmitted={onSubmitted}
+          onMessage={addDraft}
+          allowAttachment={!detail}
+          sendKey={sendKey}
+        />
+      </div>
     </div>
   );
 }

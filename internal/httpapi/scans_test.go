@@ -145,13 +145,16 @@ func TestListScansPagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// 倒序分页：最新会话在第一页，保证当前会话首屏可见。
 	first := getJSON(t, r, "/api/scans?limit=2", http.StatusOK)
-	if !strings.Contains(first, `"total":3`) || strings.Count(first, `"id":`) != 2 {
-		t.Fatalf("第一页应有 2 条且总数为 3: %s", first)
+	if !strings.Contains(first, `"total":3`) || strings.Count(first, `"id":`) != 2 ||
+		!strings.Contains(first, "会话 2") || !strings.Contains(first, "会话 1") {
+		t.Fatalf("第一页应为最新 2 条且总数为 3: %s", first)
 	}
 	second := getJSON(t, r, "/api/scans?limit=2&offset=2", http.StatusOK)
-	if !strings.Contains(second, `"total":3`) || strings.Count(second, `"id":`) != 1 {
-		t.Fatalf("第二页应有 1 条且总数为 3: %s", second)
+	if !strings.Contains(second, `"total":3`) || strings.Count(second, `"id":`) != 1 ||
+		!strings.Contains(second, "会话 0") {
+		t.Fatalf("第二页应只有最早的 1 条: %s", second)
 	}
 	if beyond := getJSON(t, r, "/api/scans?offset=9", http.StatusOK); !strings.Contains(beyond, `"scans":[]`) {
 		t.Fatalf("越界页应返回空列表: %s", beyond)

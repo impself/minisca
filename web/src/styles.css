@@ -521,12 +521,6 @@ textarea {
   color: var(--ant-color-text-tertiary);
 }
 
-.ms-sidebar-footer {
-  padding: 0 9px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 10px;
-  letter-spacing: 0.2px;
-}
 
 /* ── 顶栏 ─────────────────────────────────────── */
 
@@ -713,36 +707,37 @@ textarea {
   text-align: center;
 }
 
+/* Hero 收紧：让沙漏构图的视觉重心落在输入框上（TypingMind 模式）。 */
 .ms-welcome-logo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 50px;
-  height: 50px;
-  margin-bottom: 20px;
-  border-radius: 16px;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 12px;
+  border-radius: 12px;
   color: #fff;
   background: var(--ms-accent-gradient);
-  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.24);
-  font-size: 24px;
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.22);
+  font-size: 21px;
 }
 
 .ms-welcome-eyebrow {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
   color: var(--ant-color-primary);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 1.6px;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
 }
 
 .ms-welcome h1 {
   margin: 0;
   color: var(--ant-color-text);
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 700;
-  letter-spacing: -1.1px;
-  line-height: 1.25;
+  letter-spacing: -0.8px;
+  line-height: 1.3;
 }
 
 .ms-welcome h1 span {
@@ -750,98 +745,54 @@ textarea {
 }
 
 .ms-welcome-subtitle {
-  max-width: 520px;
-  margin: 12px auto 0;
+  max-width: 480px;
+  margin: 10px auto 0;
   color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  line-height: 1.75;
+  font-size: 13.5px;
+  line-height: 1.7;
 }
 
-.ms-suggestion-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 34px;
-  text-align: left;
+/* 快捷重点：轻量 chips（工作台语言），不与大卡片竞争视觉重量 */
+.ms-suggestion-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 28px;
 }
 
 .ms-suggestion {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   min-width: 0;
-  padding: 15px 16px;
-  gap: 13px;
+  padding: 0 14px;
+  height: 32px;
+  gap: 7px;
   border: 1px solid var(--ms-border-soft);
-  border-radius: 14px;
-  color: var(--ant-color-text);
+  border-radius: 999px;
+  color: var(--ant-color-text-secondary);
   background: var(--ms-surface);
-  box-shadow: var(--ms-shadow-sm);
+  font-size: 13px;
   cursor: pointer;
-  text-align: left;
-  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
 }
 
 .ms-suggestion:hover {
-  border-color: var(--ms-border-strong);
-  box-shadow: var(--ms-shadow-md);
-  transform: translateY(-2px);
+  color: var(--ant-color-primary);
+  border-color: var(--ant-color-primary);
+  background: var(--ms-accent-soft);
 }
 
 .ms-suggestion:active {
-  transform: translateY(0);
+  transform: none;
 }
 
-.ms-suggestion-icon {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
-  color: var(--ant-color-primary);
-  background: var(--ms-accent-soft);
-  font-size: 16px;
-}
-
-.ms-suggestion-body {
-  flex: 1;
-  min-width: 0;
-}
-
-.ms-suggestion strong {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--ant-color-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ms-suggestion small {
-  display: block;
-  overflow: hidden;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ms-suggestion-arrow {
-  flex: none;
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-  opacity: 0.6;
-  transition: transform 160ms ease, opacity 160ms ease;
-}
-
-.ms-suggestion:hover .ms-suggestion-arrow {
-  opacity: 1;
-  transform: translateX(2px);
+.ms-suggestion .anticon {
+  font-size: 14px;
 }
 
 .ms-welcome-hint {
-  margin: 22px 0 0;
+  margin: 28px 0 0;
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
   letter-spacing: 0.1px;
@@ -1513,32 +1464,55 @@ kbd {
 }
 
 @media (max-height: 700px) {
+  /* 矮视口改为顶部对齐，避免 flex 居中把内容推到可滚动区域之外 */
+  .ms-chat--welcome .ms-chat-messages {
+    align-items: flex-start;
+    padding-top: 14px;
+  }
+
+  .ms-welcome {
+    margin: 0 auto;
+  }
+
   .ms-welcome-logo {
-    width: 42px;
-    height: 42px;
-    margin-bottom: 12px;
-    font-size: 20px;
+    width: 34px;
+    height: 34px;
+    margin-bottom: 8px;
+    border-radius: 11px;
+    font-size: 17px;
+  }
+
+  .ms-welcome-eyebrow {
+    display: none;
   }
 
   .ms-welcome h1 {
-    font-size: 26px;
+    font-size: 22px;
   }
 
   .ms-welcome-subtitle {
-    margin-top: 8px;
+    max-width: 560px;
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 1.55;
   }
 
   .ms-suggestion-grid {
-    margin-top: 18px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 14px;
     gap: 8px;
   }
 
   .ms-suggestion {
-    padding: 10px 12px;
+    padding: 0 12px;
+    height: 30px;
+    gap: 6px;
   }
 
+  .ms-suggestion small,
+  .ms-suggestion-arrow,
   .ms-welcome-hint {
-    margin-top: 14px;
+    display: none;
   }
 
   .ms-settings-layout {
@@ -1566,6 +1540,22 @@ kbd {
 
   .ms-setting-row {
     min-height: 64px;
+  }
+}
+
+/* 窄且极矮的视口（约 280% 放大）进一步折叠说明性内容，保证引导卡与输入区共存 */
+@media (max-height: 480px) and (max-width: 600px) {
+  .ms-welcome-logo,
+  .ms-welcome-subtitle {
+    display: none;
+  }
+
+  .ms-welcome h1 {
+    font-size: 19px;
+  }
+
+  .ms-suggestion-grid {
+    margin-top: 10px;
   }
 }
 

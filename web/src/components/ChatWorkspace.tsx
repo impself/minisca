@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App as AntApp, Button, Spin, Tag, Typography } from 'antd';
 import {
-  ArrowRightOutlined,
   BugOutlined,
   CheckCircleOutlined,
   CheckOutlined,
@@ -157,24 +156,21 @@ export function ChatWorkspace({
             <p className="ms-welcome-subtitle">
               上传一个 ZIP 源码包，再告诉我审查重点。MiniSCA 会保留原始需求与快照证据，不臆造结论。
             </p>
-            <div className="ms-suggestion-grid">
+            <div className="ms-suggestion-row">
               {suggestions.map((item) => (
                 <button
                   type="button"
                   className="ms-suggestion"
                   key={item.title}
+                  title={item.description}
                   onClick={() => useSuggestion(item.prompt)}
                 >
-                  <span className="ms-suggestion-icon">{item.icon}</span>
-                  <span className="ms-suggestion-body">
-                    <strong>{item.title}</strong>
-                    <small>{item.description}</small>
-                  </span>
-                  <ArrowRightOutlined className="ms-suggestion-arrow" />
+                  {item.icon}
+                  <span>{item.title}</span>
                 </button>
               ))}
             </div>
-            <p className="ms-welcome-hint">也可以直接拖入 ZIP，或在下方输入你的审查需求</p>
+            <p className="ms-welcome-hint">选择一个重点开始，或直接拖入 ZIP</p>
           </div>
         )}
 

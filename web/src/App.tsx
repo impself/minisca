@@ -156,16 +156,23 @@ export default function App() {
     [refreshScans],
   );
 
-  const conversationItems = useMemo(
-    () =>
-      (scans ?? []).map((scan) => ({
+  const conversationItems = useMemo(() => {
+    // 无需求原文时按创建日期命名；同日多条依次编号，避免成排同名条目。
+    const perDay = new Map<string, number>();
+    return (scans ?? []).map((scan) => {
+      const created = new Date(scan.created_at);
+      const dayKey = `${created.getFullYear()}-${created.getMonth()}-${created.getDate()}`;
+      const seq = (perDay.get(dayKey) ?? 0) + 1;
+      perDay.set(dayKey, seq);
+      const dayLabel = `${created.getMonth() + 1}/${created.getDate()} 的审查`;
+      return {
         key: scan.id,
-        label: scan.goal || '未命名审查',
-        timestamp: new Date(scan.created_at).getTime(),
+        label: scan.goal || (seq > 1 ? `${dayLabel} ·${seq}` : dayLabel),
+        timestamp: created.getTime(),
         status: scan.import_status,
-      })),
-    [scans],
-  );
+      };
+    });
+  }, [scans]);
 
   return (
     <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>

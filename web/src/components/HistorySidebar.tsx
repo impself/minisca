@@ -15,7 +15,7 @@ import type { ThemePref } from '../App';
 import type { ScanItem } from '../api';
 import type { ThemeMode } from '../theme';
 import type { SidebarStyle } from './SettingsPanel';
-import { formatTime, groupKeyOf, groupLabels, relativeTime, type HistoryGroup } from '../format';
+import { formatTime, groupKeyOf, groupLabels, type HistoryGroup } from '../format';
 
 export interface SidebarItem {
   key: string;
@@ -51,6 +51,16 @@ const statuses = {
 };
 
 const groupOrder: HistoryGroup[] = ['today', 'yesterday', 'week', 'earlier'];
+
+// 列表宽度有限，用短时间标签把空间让给会话标题；完整时间保留在 title 与辅助说明中。
+function sidebarTime(timestamp: number) {
+  const date = new Date(timestamp);
+  const today = date.toDateString() === new Date().toDateString();
+  if (today) {
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return `${date.getMonth() + 1}/${date.getDate()}`;
+}
 
 export function HistorySidebar({
   collapsed,
@@ -97,11 +107,6 @@ export function HistorySidebar({
     return map;
   }, [items]);
 
-  const openSearch = () => {
-    if (collapsed) onToggle();
-    window.setTimeout(() => searchRef.current?.focus(), 220);
-  };
-
   // 按当前实际显示模式翻转，跟随系统时也能切换到相反主题。
   const cycleTheme = () => {
     onThemePref(mode === 'light' ? 'dark' : 'light');
@@ -119,9 +124,6 @@ export function HistorySidebar({
           <Tooltip title="新建审查" placement="right">
             <Button type="text" icon={<PlusOutlined />} onClick={onNewScan} aria-label="新建审查" />
           </Tooltip>
-          <Tooltip title="搜索会话" placement="right">
-            <Button type="text" icon={<SearchOutlined />} onClick={openSearch} aria-label="搜索会话" />
-          </Tooltip>
           <Tooltip title="会话列表" placement="right">
             <Button
               type="text"
@@ -138,9 +140,6 @@ export function HistorySidebar({
           </Tooltip>
           <Tooltip title="设置" placement="right">
             <Button type="text" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置" />
-          </Tooltip>
-          <Tooltip title="工作区设置" placement="right">
-            <button type="button" className="ms-rail-avatar" onClick={onOpenSettings} aria-label="打开工作区设置">M</button>
           </Tooltip>
         </div>
       </aside>
@@ -222,7 +221,7 @@ export function HistorySidebar({
                                 <i className="ms-status-dot" style={{ background: status.color }} />
                                 <span className="ms-history-status-text">{status.label}</span>
                               </span>
-                              <time dateTime={new Date(item.timestamp).toISOString()}>{relativeTime(item.timestamp)}</time>
+                              <time dateTime={new Date(item.timestamp).toISOString()} title={formatTime(item.timestamp)}>{sidebarTime(item.timestamp)}</time>
                             </span>
                           </span>
                         </div>
@@ -257,7 +256,6 @@ export function HistorySidebar({
             <span><strong>本地工作区</strong><small>设置与界面偏好</small></span>
             <SettingOutlined />
           </button>
-          <div className="ms-sidebar-footer">MiniSCA · 源码证据优先</div>
         </div>
       )}
     </div>

@@ -3,7 +3,7 @@ package workerhost
 import (
 	"encoding/json"
 	"errors"
-	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 )
@@ -70,26 +70,28 @@ func probeConfig(t *testing.T, mode string) Config {
 	}
 }
 
-// TestWriteErrorFormat 单元验证未知类型的稳定错误编号输出（S22）。
+// TestWriteErrorFormat 用真实管道调用 writeError，断言实际输出结构（L01）。
 func TestWriteErrorFormat(t *testing.T) {
-	h := &Host{}
-	w := httptest.NewRecorder()
-	// writeError 写到 Host 的 stdin；此处直接构造并断言 JSON 结构。
-	raw, _ := json.Marshal(map[string]any{
-		"protocol_version": ProtocolVersion,
-		"type":             "error",
-		"request_id":       "rid-1",
-		"code":             "unknown_type",
-	})
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	h := &Host{stdin: writer}
+	h.writeError("rid-1", "unknown_type")
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
 	var out map[string]any
-	if json.Unmarshal(raw, &out) != nil {
-		t.Fatal("decode")
+	if err := json.NewDecoder(reader).Decode(&out); err != nil {
+		t.Fatal(err)
 	}
 	if out["code"] != "unknown_type" || out["type"] != "error" || out["request_id"] != "rid-1" {
-		t.Fatalf("稳定错误结构不符: %v", out)
+		t.Fatalf("错误输出不符：%v", out)
 	}
-	_ = w
-	_ = h
+	if out["protocol_version"] != ProtocolVersion {
+		t.Fatalf("协议版本缺失：%v", out["protocol_version"])
+	}
 }
 
 func TestBadJSONEndsStream(t *testing.T) {

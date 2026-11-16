@@ -89,11 +89,16 @@ class Channel:
             self._closed = True
 
 
+MAX_MESSAGE_BYTES = 1 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 端一致）
+
+
 def read_message(line: str) -> dict | None:
-    """解析一行 JSONL；空行返回 None。"""
+    """解析一行 JSONL；空行返回 None。超 1 MiB 直接拒绝。"""
     line = line.strip()
     if not line:
         return None
+    if len(line.encode("utf-8")) > MAX_MESSAGE_BYTES:
+        raise ProtocolError("message_too_large")
     try:
         message = json.loads(line)
     except json.JSONDecodeError as exc:

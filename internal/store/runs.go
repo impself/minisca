@@ -32,7 +32,18 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 	if err != nil {
 		return RunReportResult{}, err
 	}
-	previous := tag.RowsAffected() == 0
+	// 重复完成：读取并返回既有记录（M01——不追加与原终态矛盾的第二个
+	// 事件），事务以 Rollback 收尾即可。
+	if tag.RowsAffected() == 0 {
+		var prev RunReportResult
+		if err := tx.QueryRow(ctx,
+			`SELECT status, report FROM review_runs WHERE id=$1::uuid`, runID,
+		).Scan(&prev.Status, &prev.Report); err != nil {
+			return RunReportResult{}, err
+		}
+		prev.Previous = true
+		return prev, nil
+	}
 
 	var runScanID string
 	if err := tx.QueryRow(ctx,
@@ -46,7 +57,7 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 	if err := tx.Commit(ctx); err != nil {
 		return RunReportResult{}, err
 	}
-	return RunReportResult{Status: status, Report: report, Previous: previous}, nil
+	return RunReportResult{Status: status, Report: report}, nil
 }
 
 // RecoverInterruptedRuns 把仍处于 running 状态的运行标记为实例中断失败，
@@ -107,4 +118,17 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 		recovered = append(recovered, runID)
 	}
 	return recovered, nil
+}
+
+// RunReportForScan 返回指定会话下某次运行的持久报告 JSON；关联不符按
+// 未找到处理（M03——报告接口不得只按 run_id 查询）。
+func (s *Store) RunReportForScan(ctx context.Context, scanID, runID string) (string, error) {
+	var out string
+	err := s.pool.QueryRow(ctx,
+		`SELECT jsonb_pretty(to_jsonb(r)) FROM review_runs r
+		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`, runID, scanID).Scan(&out)
+	if err != nil {
+		return "", fmt.Errorf("run report %s in scan %s: %w", runID, scanID, ErrEvidenceNotFound)
+	}
+	return out, nil
 }

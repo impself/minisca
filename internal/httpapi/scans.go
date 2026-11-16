@@ -120,15 +120,21 @@ func (a api) listScans(c *gin.Context) {
 // runReport 实现 GET /api/scans/{id}/runs/{run_id}/report：返回已保存
 // 的报告与终态。查询只读取数据，不触发工具或模型。
 func (a api) runReport(c *gin.Context) {
+	scanID := c.Param("id")
 	runID := c.Param("run_id")
+	if !validUUID(scanID) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
 	if !validUUID(runID) {
 		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
 		return
 	}
+	// 查询同时约束会话与运行：URL 中的编号必须互相匹配（M03）。
 	ctx := c.Request.Context()
-	out, err := a.svc.Store.ReviewJSON(ctx, runID)
+	out, err := a.svc.Store.RunReportForScan(ctx, scanID, runID)
 	if err != nil || out == "" {
-		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或尚未完成")
+		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
 		return
 	}
 	var pretty map[string]any

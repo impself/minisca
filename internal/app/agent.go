@@ -5,6 +5,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -90,18 +91,47 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID str
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
 		mode, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
 	if err != nil {
+		// 启动失败（H03）：run 模式补写 failed 终态。
+		if runID != "" {
+			saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer saveCancel()
+			reason := err.Error()
+			_, _ = s.Store.FinishRunReport(saveCtx, runID, "failed", []byte("{}"), &reason)
+		}
 		return nil, err
+	}
+	if mode == "handshake" {
+		// 纯握手模式不产生 check.result 事件，握手完成即返回（M02）。
+		return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 	}
 	defer func() { _ = host.Close(5 * time.Second) }()
 
+	// run 模式下任何执行失败（启动、握手、超时、上下文取消）都要补写
+	// failed 终态（H03）：保存用独立超时上下文，不依赖可能已取消的调用
+	// ctx；终态事务的 status='running' 守卫保证正常完成不被改写。
+	result, runErr := s.waitWorker(ctx, host, executorID, runID)
+	if runErr != nil && runID != "" {
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer saveCancel()
+		reason := runErr.Error()
+		if _, saveErr := s.Store.FinishRunReport(saveCtx, runID, "failed",
+			[]byte("{}"), &reason); saveErr != nil {
+			return result, errors.Join(runErr, saveErr)
+		}
+	}
+	if runErr != nil {
+		return result, runErr
+	}
+	return result, nil
+}
+
+// waitWorker 等待 Python 退出（run 模式）或探针结果（check 模式）。
+func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executorID, runID string) (*AgentCheckResult, error) {
 	if runID != "" {
 		// run 模式：Python 在终态事务后自然退出。异常退出（协议/崩溃）
-		// 由本方法补写 failed 终态，保留已取得的材料与原因。
+		// 由上层补写 failed 终态，保留已取得的材料与原因。
 		select {
 		case exitErr := <-host.Done():
-			// 进程退出：终态可能已由 report.submit 保存（正常完成），
-			// 也可能未保存（异常退出）——补写 failed 的事务自带
-			// status='running' 守卫，正常完成的运行不会被改写。
 			failure := "python exited"
 			if exitErr != nil {
 				failure = "python exited: " + exitErr.Error()
@@ -116,16 +146,17 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID str
 			return nil, fmt.Errorf("workerhost: run timeout; stderr: %q", host.Stderr())
 		}
 	}
+	// check 模式：等待探针结果事件（握手-only 模式不会到达这里——
+	// 上层在 handshake 分支直接返回）。
 	select {
 	case event := <-host.Events:
-		result := &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}
 		if string(event["type"]) != `"check.result"` {
 			return nil, fmt.Errorf("workerhost: unexpected event %s", event["type"])
 		}
-		probes := json.RawMessage(event["probes"])
+		result := &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}
+		probes := event["probes"]
 		if probes == nil {
-			// 失败事件带 error 字段。
-			errMsg := json.RawMessage(event["error"])
+			errMsg := event["error"]
 			return nil, fmt.Errorf("agent check 探针失败: %s", errMsg)
 		}
 		result.Probes = map[string]json.RawMessage{"probes": probes}
@@ -215,6 +246,10 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 		return failResult("report requires format_version and stop_reason")
 	}
 	for i, cand := range report.Candidates {
+		// 无引用候选直接拒绝（S20）：引用核验的前提是存在可核验区间。
+		if len(cand.Refs) == 0 {
+			return failResult(fmt.Sprintf("candidate %d requires source references", i))
+		}
 		for _, ref := range cand.Refs {
 			if !svc.VerifyRef(ref.Path, ref.Start, ref.End) {
 				return failResult(fmt.Sprintf(
@@ -222,9 +257,16 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 			}
 		}
 	}
-	// 报告整体按提交内容保存；字段级展示由查询层解释。
+	// 预算耗尽的停止不是成功完成：终态记 failed 并保留失败原因，
+	// 报告材料原样保存（H02，S20）。
 	status := "completed"
-	result, err := s.Store.FinishRunReport(ctx, runID, status, msg["report"], nil)
+	var failure *string
+	if report.StopReason == "budget_exhausted" {
+		status = "failed"
+		reason := "模型额度不足，审查未执行"
+		failure = &reason
+	}
+	result, err := s.Store.FinishRunReport(ctx, runID, status, msg["report"], failure)
 	if err != nil {
 		return failResult(err.Error())
 	}

@@ -76,20 +76,22 @@ func (s *Service) Authorize(ctx context.Context, scanID, requestID, purpose stri
 		return Decision{}, err
 	}
 
+	// FOR UPDATE 锁定预算行：同一事务内串行化"读额度→统计→插入"，
+	// 阻止跨会话与并发的超额授权（H01）。
 	var budget int
 	err = tx.QueryRow(ctx,
-		`SELECT value::int FROM settings WHERE key = 'model_round_budget'`).Scan(&budget)
+		`SELECT value::int FROM settings WHERE key = 'model_round_budget' FOR UPDATE`).Scan(&budget)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Decision{}, ErrBudgetNotSet
 	}
 	if err != nil {
 		return Decision{}, err
 	}
+	// 轮次预算是全局额度，用量统计不按会话过滤。
 	var used int
 	if err := tx.QueryRow(ctx,
 		`SELECT count(*) FROM model_calls
-		 WHERE scan_id = $1::uuid AND status IN ('authorized','sent','unknown','completed','failed')`,
-		scanID).Scan(&used); err != nil {
+		 WHERE status IN ('authorized','sent','unknown','completed','failed')`).Scan(&used); err != nil {
 		return Decision{}, err
 	}
 

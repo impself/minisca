@@ -150,3 +150,62 @@ func TestAuthorizeIdempotentRequestID(t *testing.T) {
 		t.Fatal("重复结算应失败")
 	}
 }
+
+// TestCrossScanBudgetEnforced 审查回归 H01：轮次预算是全局额度，
+// 跨会话不得超额取得。
+func TestCrossScanBudgetEnforced(t *testing.T) {
+	gate, scanA := newGate(t)
+	ctx := t.Context()
+	if err := gate.SetRoundBudget(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	// 第二个会话：插入另一 tasks 行。
+	var scanB string
+	if err := gate.pool.QueryRow(ctx,
+		`INSERT INTO tasks (goal) VALUES ('gate 会话 B') RETURNING id::text`).Scan(&scanB); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := gate.Authorize(ctx, scanA, "a-1", "investigate"); err != nil || !d.Granted {
+		t.Fatalf("会话 A 应授权: %+v err=%v", d, err)
+	}
+	if d, err := gate.Authorize(ctx, scanB, "b-1", "investigate"); !errors.Is(err, ErrNoQuota) {
+		t.Fatalf("会话 B 应被拒绝（全局额度已用尽）: %+v err=%v", d, err)
+	}
+}
+
+// TestConcurrentLastSlotOnSeparateConns 审查回归 H01：已建立的独立连接
+// 并发申请最后一次授权，只能成功一次。
+func TestConcurrentLastSlotOnSeparateConns(t *testing.T) {
+	gate, scanID := newGate(t)
+	ctx := t.Context()
+	if err := gate.SetRoundBudget(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	conns := make([]pgxpool.Conn, 0, 6)
+	for range 6 {
+		conn, err := gate.pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, *conn)
+	}
+	var granted atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 6 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			d, err := gate.Authorize(ctx, scanID, "conn-"+string(rune('a'+i)), "investigate")
+			if err == nil && d.Granted {
+				granted.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	for i := range conns {
+		conns[i].Release()
+	}
+	if granted.Load() != 1 {
+		t.Fatalf("并发独立连接下授权数应恰好为 1: %d", granted.Load())
+	}
+}

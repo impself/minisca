@@ -50,8 +50,9 @@ type Host struct {
 	stderrMu sync.Mutex
 	stderr   []string
 
-	upHandler func(map[string]json.RawMessage) map[string]any
-	Events    chan map[string]json.RawMessage
+	upHandler  func(map[string]json.RawMessage) map[string]any
+	Events     chan map[string]json.RawMessage
+	executorID string
 
 	// stdout/stderr 的 Closer：Kill 时先关闭触发 Wait 完成的管道复制，
 	// 否则 Windows 上 cmd.Wait 会因 Scanner 占用管道而阻塞。
@@ -103,6 +104,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler fu
 		pending:      make(map[string]chan json.RawMessage),
 		exited:       make(chan error, 1),
 		cfg:          cfg,
+		executorID:   executorID,
 		upHandler:    upHandler,
 		Events:       make(chan map[string]json.RawMessage, 16),
 		stdoutCloser: stdout,
@@ -170,6 +172,9 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 	}
 }
 
+// ExecutorID 返回本进程的执行实例标识（诊断输出用）。
+func (h *Host) ExecutorID() string { return h.executorID }
+
 // Done 返回进程退出信号通道（run 模式等待终态后自然退出）。
 func (h *Host) Done() <-chan error { return h.exited }
 
@@ -232,11 +237,14 @@ func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[str
 // 不伪造应答，直接丢弃（Python 协议错误由超时或退出暴露）。
 func (h *Host) dispatch(stdout io.Reader) {
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 1<<20), 4<<20)
+	// 单条协议消息上限 1 MiB（UTF-8 字节，S22）：超限触发 Scan 错误，
+	// 终止分发并以错误结束本 Host。
+	scanner.Buffer(make([]byte, 0, 1<<20), 1<<20)
 	for scanner.Scan() {
 		var head struct {
-			RequestID string `json:"request_id"`
-			Type      string `json:"type"`
+			ProtocolVersion string `json:"protocol_version"`
+			RequestID       string `json:"request_id"`
+			Type            string `json:"type"`
 		}
 		line := scanner.Bytes()
 		if json.Unmarshal(line, &head) != nil || head.RequestID == "" {
@@ -246,6 +254,11 @@ func (h *Host) dispatch(stdout io.Reader) {
 		// 事件：投递到 Events。三者按 request_id 是否处于等待表区分。
 		if ch := h.drop(head.RequestID); ch != nil {
 			ch <- append([]byte(nil), line...)
+			continue
+		}
+		// 分派前核对协议版本与完整身份（M05）：不带身份的请求按错误回写。
+		if string(head.ProtocolVersion) != ProtocolVersion {
+			h.writeError(head.RequestID, "protocol_version_mismatch")
 			continue
 		}
 		switch head.Type {
@@ -285,6 +298,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 			h.writeError(head.RequestID, "unknown_type")
 		}
 	}
+	h.recordScanError("stdout", scanner.Err())
 }
 
 func body(line []byte) map[string]json.RawMessage {
@@ -308,6 +322,17 @@ func (h *Host) consumeLogs(stderr io.Reader) {
 	for scanner.Scan() {
 		h.stderrMu.Lock()
 		h.stderr = append(h.stderr, scanner.Text())
+		h.stderrMu.Unlock()
+	}
+	h.recordScanError("stderr", scanner.Err())
+}
+
+// dispatch 退出时的 Scanner 错误必须暴露（M05）：静默丢失会让协议
+// 违规看起来像进程正常退出。经 Stderr 记录原因。
+func (h *Host) recordScanError(where string, err error) {
+	if err != nil && !errors.Is(err, io.EOF) {
+		h.stderrMu.Lock()
+		h.stderr = append(h.stderr, where+" scanner error: "+err.Error())
 		h.stderrMu.Unlock()
 	}
 }

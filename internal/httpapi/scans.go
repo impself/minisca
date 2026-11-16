@@ -45,6 +45,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 		c.Next()
 	})
 	r.POST("/api/scans", limitBody(), a.createScan)
+	r.POST("/api/scans/sample", a.createSample)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
 	r.GET("/api/scans/:id/events", a.scanEvents)

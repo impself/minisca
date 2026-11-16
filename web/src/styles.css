@@ -662,6 +662,174 @@ kbd {
   white-space: nowrap;
 }
 
+/* ── 内置样例一键体验 ────────────────────────── */
+
+.ms-sample-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ms-sample-label {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-sample-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 999px;
+  color: var(--ant-color-text);
+  background: var(--ms-surface);
+  cursor: pointer;
+  font-size: 12px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-sample-chip:hover:not(:disabled) {
+  border-color: #2563EB;
+}
+
+.ms-sample-chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ms-sample-lang {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-sample-error {
+  color: var(--ms-error-text);
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+/* ── 审计边界契约卡片 ────────────────────────── */
+
+.ms-boundary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-boundary-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.ms-boundary-key {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ant-color-fill-tertiary);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ms-boundary-value {
+  min-width: 0;
+  color: var(--ant-color-text);
+  word-break: break-word;
+}
+
+/* ── 预设管理（E04）──────────────────────────── */
+
+.ms-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+}
+
+.ms-preset-row--empty {
+  justify-content: center;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-preset-row-icon {
+  flex: none;
+  color: #2563EB;
+}
+
+.ms-preset-row-main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ms-preset-row-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-preset-row-desc {
+  overflow: hidden;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-preset-row-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.ms-preset-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.ms-preset-form-row {
+  display: flex;
+  gap: 12px;
+}
+
+.ms-preset-form-icon {
+  flex: none;
+  min-width: 104px;
+}
+
+.ms-preset-form-actions {
+  display: flex;
+  justify-content: space-between;
+}
+
 /* ── 消息 ─────────────────────────────────────── */
 
 .ms-message {

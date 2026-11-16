@@ -5,11 +5,13 @@ import {
   FileZipOutlined,
   LockOutlined,
   PaperClipOutlined,
+  SettingOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Attachments, Sender } from '@ant-design/x';
 import { ApiError, createScan } from '../api';
-import { starterPrompts } from '../prompts';
+import { presetIcon, usePresets } from '../presets';
+import { PresetManager } from './PresetManager';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
@@ -36,6 +38,8 @@ export function Composer({
   const [submitting, setSubmitting] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [presetManagerOpen, setPresetManagerOpen] = useState(false);
+  const presets = usePresets();
   const fileInput = useRef<HTMLInputElement>(null);
   // 幂等键与提交内容绑定：相同内容重试复用原键（网络未知结果可取回原任务），
   // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
@@ -179,13 +183,23 @@ export function Composer({
                 trigger={['click']}
                 placement="topLeft"
                 menu={{
-                  items: starterPrompts.map((item) => ({
-                    key: item.title,
-                    icon: item.icon,
-                    label: item.title,
-                  })),
+                  items: [
+                    ...presets.map((item, index) => ({
+                      key: `preset:${index}`,
+                      icon: presetIcon(item.iconKey),
+                      label: item.title,
+                    })),
+                    { type: 'divider' as const },
+                    { key: 'manage', icon: <SettingOutlined />, label: '管理预设…' },
+                  ],
                   onClick: ({ key }) => {
-                    onPromptChange(starterPrompts.find((item) => item.title === key)!.prompt);
+                    if (key === 'manage') {
+                      setPresetManagerOpen(true);
+                      return;
+                    }
+                    const index = Number(key.slice('preset:'.length));
+                    const item = presets[index];
+                    if (item) onPromptChange(item.prompt);
                   },
                 }}
               >
@@ -225,6 +239,7 @@ export function Composer({
           {error ?? localIssue}
         </Typography.Text>
       )}
+      <PresetManager open={presetManagerOpen} onClose={() => setPresetManagerOpen(false)} />
       <div className="ms-composer-bottom">
         {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
         {' · '}

@@ -4,6 +4,7 @@ import (
 	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +13,29 @@ import (
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workerhost"
 )
+
+func TestImportSampleIntegration(t *testing.T) {
+	service := newTestService(t)
+	// ImportSample 的样例目录相对仓库根解析。
+	t.Chdir("../..")
+	result, err := service.ImportSample(t.Context(), "dropnote", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Task.ImportStatus != "ready" || result.FileCount == 0 {
+		t.Fatalf("样例导入不符：status=%q files=%d", result.Task.ImportStatus, result.FileCount)
+	}
+	again, err := service.ImportSample(t.Context(), "dropnote", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Task.ID != result.Task.ID {
+		t.Fatalf("重复样例导入应返回原任务：%s vs %s", again.Task.ID, result.Task.ID)
+	}
+	if _, err := service.ImportSample(t.Context(), "no-such-sample", ""); !errors.Is(err, ErrUnknownSample) {
+		t.Fatalf("未知样例应报 ErrUnknownSample: %v", err)
+	}
+}
 
 func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 	for _, tc := range []struct {

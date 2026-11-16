@@ -151,3 +151,28 @@ export async function createScan(
     importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
   };
 }
+
+// createSampleScan 从服务端公开样例一键导入（重复请求返回原任务）。
+export async function createSampleScan(sample: string, goal = ''): Promise<CreateScanResult> {
+  const resp = await fetch('/api/scans/sample', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sample, goal }),
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `提交失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  if (!isObject(body) || typeof body.scan_id !== 'string') {
+    throw new ApiError('invalid_response', '提交响应无效', 0);
+  }
+  return {
+    scanId: body.scan_id,
+    importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
+  };
+}

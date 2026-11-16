@@ -12,8 +12,8 @@ import {
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime, runStatusView } from '../format';
-import { starterPrompts } from '../prompts';
-import type { ScanDetail } from '../api';
+import { presetIcon, usePresets } from '../presets';
+import { ApiError, createSampleScan, type ScanDetail } from '../api';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import type { SendKey } from './SettingsPanel';
 
@@ -194,6 +194,29 @@ export function ChatWorkspace({
     });
   };
 
+  // samples 演示样例：一键导入公开源码并进入同一执行路径。
+  const demoSamples = [
+    { name: 'dropnote', label: 'dropnote', lang: 'Go', desc: '文本片段分享服务' },
+    { name: 'logdigest', label: 'logdigest', lang: 'Python', desc: '访问日志摘要工具' },
+    { name: 'tokenvault', label: 'tokenvault', lang: 'Java', desc: '令牌保险箱' },
+  ];
+  const [sampleLoading, setSampleLoading] = useState<string | null>(null);
+  const [sampleError, setSampleError] = useState<string | null>(null);
+  const submitSample = async (name: string) => {
+    if (sampleLoading) return;
+    setSampleLoading(name);
+    setSampleError(null);
+    try {
+      const result = await createSampleScan(name, '');
+      onSubmitted(result.scanId);
+    } catch (err) {
+      setSampleError(err instanceof ApiError ? err.message : '样例导入失败，请重试');
+    } finally {
+      setSampleLoading(null);
+    }
+  };
+  const presets = usePresets();
+
   if (loading || detailError) {
     return (
       <div className="ms-chat-state">
@@ -240,18 +263,34 @@ export function ChatWorkspace({
                 </ol>
               </div>
               <div className="ms-starter-grid">
-                {starterPrompts.map((item) => (
+                {presets.map((item, index) => (
                   <button
                     type="button"
                     className="ms-starter"
-                    key={item.title}
+                    key={`${item.title}:${index}`}
                     onClick={() => fillStarter(item.prompt)}
                   >
-                    <span className="ms-starter-title">{item.icon}{item.title}</span>
+                    <span className="ms-starter-title">{presetIcon(item.iconKey)}{item.title}</span>
                     <span className="ms-starter-desc">{item.description}</span>
                   </button>
                 ))}
               </div>
+              <div className="ms-sample-row">
+                <span className="ms-sample-label">没有源码？试用内置样例：</span>
+                {demoSamples.map((item) => (
+                  <button
+                    type="button"
+                    key={item.name}
+                    className="ms-sample-chip"
+                    disabled={sampleLoading !== null}
+                    onClick={() => void submitSample(item.name)}
+                  >
+                    {sampleLoading === item.name ? '导入中…' : `${item.label}`}
+                    <span className="ms-sample-lang ms-mono">{item.lang}</span>
+                  </button>
+                ))}
+              </div>
+              {sampleError && <p className="ms-sample-error" role="alert">{sampleError}</p>}
             </div>
           )}
 
@@ -275,6 +314,53 @@ export function ChatWorkspace({
                   classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
                 />
               </div>
+              {detail.import_status === 'ready' && (
+                <div className="ms-message ms-message-agent">
+                  <Bubble
+                    avatar={{ icon: <SafetyCertificateOutlined />, className: 'ms-agent-avatar' }}
+                    header={
+                      <span className="ms-message-head">
+                        <strong>MiniSCA Agent</strong>
+                        <span className="ms-mono">边界契约</span>
+                      </span>
+                    }
+                    variant="borderless"
+                    content={
+                      <div className="ms-boundary">
+                        <ul className="ms-boundary-list">
+                          <li>
+                            <span className="ms-boundary-key">只读快照</span>
+                            <span className="ms-boundary-value">
+                              {(detail.snapshot_digest ?? '').slice(0, 8) || '—'}
+                              {detail.file_count !== undefined && ` · ${detail.file_count} 个文件`}
+                              ；审查过程不执行被审代码的任何构建或测试。
+                            </span>
+                          </li>
+                          <li>
+                            <span className="ms-boundary-key">硬隔离</span>
+                            <span className="ms-boundary-value">
+                              供应商密钥、人工标签与数据库凭据对 Agent 不可见；快照外路径一律拒绝。
+                            </span>
+                          </li>
+                          <li>
+                            <span className="ms-boundary-key">分析范围</span>
+                            <span className="ms-boundary-value">
+                              {goalText.trim() ? `用户重点：${goalText.trim()}` : '整个快照（默认全量）'}
+                            </span>
+                          </li>
+                          <li>
+                            <span className="ms-boundary-key">证据要求</span>
+                            <span className="ms-boundary-value">
+                              候选必须引用实际读到的文件与行号；未读内容不得作为结论依据。
+                            </span>
+                          </li>
+                        </ul>
+                      </div>
+                    }
+                    classNames={{ content: 'ms-agent-bubble' }}
+                  />
+                </div>
+              )}
               <div className="ms-message ms-message-agent">
                 <Bubble
                   avatar={{ icon: <SafetyCertificateOutlined />, className: 'ms-agent-avatar' }}

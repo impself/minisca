@@ -1,9 +1,6 @@
 package httpapi
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"io"
 	"mime/multipart"
@@ -80,7 +77,7 @@ func (a api) createScan(c *gin.Context) {
 
 	var idem *app.Idempotency
 	if idemKey != "" {
-		digest, err := idemDigest(path, prompt)
+		digest, err := app.ContentDigest(path, prompt)
 		if err != nil {
 			respondInternal(c, err)
 			return
@@ -113,25 +110,6 @@ func limitBody() gin.HandlerFunc {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadBytes)
 		c.Next()
 	}
-}
-
-// idemDigest 以压缩包字节与需求原文计算提交内容摘要。
-// prompt 采用 8 字节大端长度前缀，保证不同 (zip, prompt) 组合不会拼出相同序列。
-func idemDigest(zipPath, prompt string) (string, error) {
-	f, err := os.Open(zipPath)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(prompt)))
-	h.Write(size[:])
-	h.Write([]byte(prompt))
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // saveUpload 把上传文件落到系统临时目录，交给按路径工作的导入流程。

@@ -95,7 +95,7 @@ func TestWriteErrorFormat(t *testing.T) {
 }
 
 func TestBadJSONEndsStream(t *testing.T) {
-	h, err := Start(probeConfig(t, "bad_json"), "e", "s", "sn", "handshake", nil)
+	h, err := Start(probeConfig(t, "bad_json"), "e", "s", "sn", "handshake", "", "", nil)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestBadJSONEndsStream(t *testing.T) {
 }
 
 func TestOversizeLineEndsStream(t *testing.T) {
-	h, err := Start(probeConfig(t, "huge_line"), "e", "s", "sn", "handshake", nil)
+	h, err := Start(probeConfig(t, "huge_line"), "e", "s", "sn", "handshake", "", "", nil)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}

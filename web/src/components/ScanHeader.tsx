@@ -8,6 +8,7 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import type { ScanDetail } from '../api';
+import { runStatusView } from '../format';
 
 const importStatus = {
   importing: { text: '导入中', color: 'var(--ms-warning-text)' },
@@ -65,7 +66,15 @@ export function ScanHeader({ scan, loading, sidebarCollapsed, onToggleSidebar, o
             {status.text}
           </span>
         )}
-        {scan && scan.runs.length > 0 && <span className="ms-header-run ms-mono">运行 {scan.runs[0].status}</span>}
+        {scan && scan.runs.length > 0 && (() => {
+          const run = runStatusView(scan.runs[0].status);
+          return (
+            <span className="ms-header-run" style={run.color ? { color: run.color } : undefined}>
+              <i className="ms-status-dot" style={run.color ? { background: run.color } : undefined} />
+              {run.label}
+            </span>
+          );
+        })()}
         <Tooltip title="设置">
           <Button type="text" className="ms-header-icon" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置" />
         </Tooltip>

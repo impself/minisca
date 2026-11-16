@@ -11,7 +11,7 @@ import {
 } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
-import { formatTime } from '../format';
+import { formatTime, runStatusView } from '../format';
 import { starterPrompts } from '../prompts';
 import type { ScanDetail } from '../api';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
@@ -160,6 +160,7 @@ export function ChatWorkspace({
         ) : (
           <>
             <Alert type="error" showIcon message="无法打开会话" description={detailError} />
+            <Button onClick={onRefreshDetail}>重试</Button>
             <Button onClick={onNewScan}>返回新审查</Button>
           </>
         )}
@@ -219,7 +220,6 @@ export function ChatWorkspace({
                   placement="end"
                   header={
                     <span className="ms-message-head">
-                      <time className="ms-mono" title={formatTime(detail.created_at)}>{clock(detail.created_at)}</time>
                       <span className="ms-user-avatar">你</span>
                     </span>
                   }
@@ -239,7 +239,6 @@ export function ChatWorkspace({
                   header={
                     <span className="ms-message-head">
                       <strong>MiniSCA Agent</strong>
-                      <span className="ms-mono">{clock(detail.created_at)}</span>
                       {detail.file_count !== undefined && <span className="ms-mono">{detail.file_count} files</span>}
                     </span>
                   }
@@ -263,7 +262,7 @@ export function ChatWorkspace({
                         <div className="ms-code-block">
                           <div className="ms-code-bar">
                             <span className="ms-mono">import error</span>
-                            <CopyButton text={detail.import_error ?? ''} label="Copy" showLabel />
+                            <CopyButton text={detail.import_error ?? ''} label="复制错误信息" showLabel />
                           </div>
                           <pre className="ms-mono">{detail.import_error || '服务端未返回失败原因'}</pre>
                         </div>
@@ -286,13 +285,21 @@ export function ChatWorkspace({
                         <p className="ms-chat-meta">审查运行尚未创建，当前状态不会标记为审查完成。</p>
                       ) : (
                         <div className="ms-run-list">
-                          {detail.runs.map((run) => (
-                            <div key={run.id}>
-                              <span className="ms-mono">run {run.id.slice(0, 8)}</span>
-                              <span className="ms-run-status">{run.status}</span>
-                              <time className="ms-mono">{formatTime(run.started_at)}</time>
-                            </div>
-                          ))}
+                          {detail.runs.map((run) => {
+                            const status = runStatusView(run.status);
+                            return (
+                              <div key={run.id}>
+                                <span className="ms-mono">run {run.id.slice(0, 8)}</span>
+                                <span
+                                  className="ms-run-status"
+                                  style={status.color ? { color: status.color } : undefined}
+                                >
+                                  {status.label}
+                                </span>
+                                <time className="ms-mono">{formatTime(run.started_at)}</time>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                       <div className="ms-events">

@@ -67,6 +67,8 @@ func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coverag
 	return &Service{root: root, files: files, byPath: byPath, scope: scope, cov: cov, covPath: coveragePath}, nil
 }
 
+func (s *Service) Close() error { return s.root.Close() }
+
 // saveCoverage 把当前覆盖写回磁盘；查询工具不因覆盖保存失败而失败，
 // 但错误必须暴露给调用方（返回值），不得静默丢弃。
 func (s *Service) saveCoverage() error {

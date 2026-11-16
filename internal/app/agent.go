@@ -102,6 +102,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		if err != nil {
 			return nil, err
 		}
+		defer svc.Close()
 		snapshotDigest = coalesce(details.Task.SourceDigest)
 	}
 
@@ -122,7 +123,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		mode = "run"
 	}
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		goal, mode, runID, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
 	if err != nil {
 		return nil, err
 	}

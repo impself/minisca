@@ -1,10 +1,13 @@
-.PHONY: build run test test-race vet fmt fmt-check doccheck check clean
+.PHONY: build build-web run test test-race vet fmt fmt-check agent-check web-check doccheck check clean
 
 build:
 	go build -o main.exe ./cmd/minisca
 
+build-web:
+	cd web && npm run build
+
 run:
-	go run ./cmd/minisca
+	go run ./cmd/minisca serve
 
 test:
 	go test ./cmd/... ./internal/...
@@ -21,10 +24,16 @@ fmt:
 fmt-check:
 	$(if $(strip $(shell gofmt -l ./cmd ./internal)),$(error Go files require gofmt),$(info gofmt OK))
 
+agent-check:
+	cd agent && uv run --locked python -m compileall -q src
+
+web-check:
+	cd web && npm run typecheck
+
 doccheck: AGENTS.md README.md
 	$(if $(wildcard docs/outputs/CodeScan-Distributed-*.md),$(info docs OK),$(error Development plan missing))
 
-check: fmt-check vet test doccheck
+check: fmt-check vet agent-check web-check test doccheck
 
 clean:
 	rm -f main.exe

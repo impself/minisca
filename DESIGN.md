@@ -73,21 +73,23 @@
 
 ### 4.1 桌面布局
 
-- 页面占满可用高度，使用 `100dvh`；顶层不产生横向滚动。
-- 左侧为 50px 图标工具栏（常驻，`railBg`），其右侧为 256px 会话面板（`sidebarBg`，可收起）；两者完全展开时侧栏总宽 306px，收起会话面板后仅剩工具栏。顶部区域高度 54px。
+- 页面占满可用高度，使用 `100dvh`／`100vw`；顶层不产生横向滚动。
+- 左侧为 64px 图标导航栏（常驻，`railBg`）：顶部品牌标识，中部新建审查与会话列表开关（当前项用 `activeBg`／`activeText` 圆角高亮），底部主题切换、设置与工作区头像。其右侧为 272px 会话面板（`sidebarBg`，可收起）；完全展开时侧栏总宽 336px。顶部区域高度 54px。
+- 会话面板顶部为“新建审查”主按钮与收起按钮，其下为带 `Ctrl K`／`⌘K` 提示的搜索框（快捷键聚焦，收起时先展开），列表按今天、昨天、近 7 天、更早分组。文件夹、置顶、重命名与删除没有对应服务，不提供入口。
+- 顶部区域左侧依次为会话栏开关、会话标题、`MiniSCA 审查 Agent` 徽章与快照胶囊（快照摘要前 8 位与文件数，等宽字体）；右侧为导入状态、运行状态和设置。模型选择、参数调整与导出没有对应服务，不提供入口。
 - 主区域使用可伸缩布局，子区域设置 `min-width: 0`，长路径和代码不会撑宽页面。
-- 对话正文和发送区域共享居中容器，最大宽度 840px，桌面左右内边距 24px。
+- 对话正文和发送区域共享居中容器，最大宽度标准 768px、宽屏 896px，桌面左右内边距 24px；对话区滚动条位于主区域边缘。
 - 宽度达到 1440px 且用户打开引用时，右侧显示独立源码详情，主区域保留至少 640px。关闭详情后主区域恢复宽度。
 - 历史列表、对话内容与源码详情分别管理纵向滚动；顶部和发送区域保持可操作。打开详情、复制内容或展开条目时保留原阅读位置。
 
 ### 4.2 桌面窗口宽度
 
-| CSS 视口宽度 | 历史侧栏（工具栏 50px + 会话面板 256px） | 源码详情 | 主区域内边距 |
+| CSS 视口宽度 | 历史侧栏（导航栏 64px + 会话面板 272px） | 源码详情 | 主区域内边距 |
 | --- | --- | --- | --- |
-| 1920px 及以上 | 全宽 306px，会话面板可收起 | 打开后为右侧 520px 面板 | 24px |
-| 1440–1919px | 全宽 306px，会话面板可收起 | 打开后为右侧 440px 面板 | 24px |
-| 1280–1439px | 全宽 306px，会话面板可收起 | Drawer，宽度取 640px 与视口减 48px 的较小值 | 24px |
-| 1024–1279px | 默认收起为仅工具栏 50px，可展开 | Drawer，宽度规则同上 | 24px |
+| 1920px 及以上 | 全宽 336px，会话面板可收起 | 打开后为右侧 520px 面板 | 24px |
+| 1440–1919px | 全宽 336px，会话面板可收起 | 打开后为右侧 440px 面板 | 24px |
+| 1280–1439px | 全宽 336px，会话面板可收起 | Drawer，宽度取 640px 与视口减 48px 的较小值 | 24px |
+| 1024–1279px | 默认收起为仅导航栏 64px，可展开 | Drawer，宽度规则同上 | 24px |
 
 - 侧栏宽度、正文阅读宽度和源码面板各有独立职责；宽屏额外空间优先用于源码与报告阅读。
 - 窗口缩小时通过收起侧栏与 Drawer 保留阅读空间。报告字段保持稳定顺序，代码块允许自身横向滚动。
@@ -202,41 +204,43 @@ Design Token 是统一保存颜色、尺寸等设计值的变量。前端在一�
 
 ### 8.1 颜色
 
-深色基准与第 2 节 TypingMind 实测一致（页面 `#1B1D21`、侧栏 `#030916`、输入容器 `#020617`）。
+2026-11-15 经用户裁决，颜色改用 Tailwind 色板：浅色为 slate 白灰，深色为 zinc。
 
 | Token | 浅色主题 | 深色主题 | 用途 |
 | --- | --- | --- | --- |
-| `colorBgLayout` | `#F8FAFC` | `#1B1D21` | 页面背景 |
-| `railBg` | `#FFFFFF` | `#1B1D21` | 图标工具栏（50px，常驻） |
-| `sidebarBg` | `#F1F5F9` | `#030916` | 会话面板（256px，展开时叠加于工具栏右侧） |
-| `composerBg` | `#F8FAFC` | `#020617` | 主聊天输入容器 |
-| `colorBgContainer` | `#FFFFFF` | `#1B1D21` | 主要内容与控件 |
-| `colorBgElevated` | `#FFFFFF` | `#24262B` | 浮动面板 |
-| `colorFillAlter` | `#F1F5F9` | `#24262B` | 辅助区域 |
-| `colorText` | `#0F172A` | `#ECECEC` | 主要文字 |
-| `colorTextSecondary` | `#475569` | `#B4BAC4` | 次要说明 |
-| `colorTextTertiary` | `#52627A` | `#949BA6` | 时间与辅助文字 |
-| `colorBorderSecondary` | `#E2E8F0` | `#35383E` | 区域分隔 |
-| `colorBorder` | `#CBD5E1` | `#4B4F57` | 需要独立辨认的控件边界 |
+| `colorBgLayout` | `#FFFFFF` | `#18181B` | 主工作区背景 |
+| `railBg` | `#FFFFFF` | `#09090B` | 图标导航栏（64px，常驻） |
+| `sidebarBg` | `#F8FAFC` | `#121214` | 会话面板（272px） |
+| `composerBg` | `#FFFFFF` | `#1F1F23` | 主聊天输入容器 |
+| `colorBgContainer` | `#FFFFFF` | `#18181B` | 主要内容与控件 |
+| `colorBgElevated` | `#FFFFFF` | `#27272A` | 浮动面板 |
+| `colorFillAlter` | `#F1F5F9` | `#27272A` | 辅助区域、用户消息背景 |
+| `colorText` | `#0F172A` | `#F4F4F5` | 主要文字 |
+| `colorTextSecondary` | `#475569` | `#A1A1AA` | 次要说明 |
+| `colorTextTertiary` | `#64748B` | `#8B8B94` | 时间与辅助文字 |
+| `colorBorderSecondary` | `#E2E8F0` | `#27272A` | 区域分隔 |
+| `colorBorder` | `#CBD5E1` | `#3F3F46` | 输入框等需要独立辨认的控件边界 |
 | `colorPrimary` | `#2563EB` | `#2563EB` | 主要操作背景 |
 | `colorTextLightSolid` | `#FFFFFF` | `#FFFFFF` | 主要操作文字 |
 | `colorLink` | `#1D4ED8` | `#93C5FD` | 正文链接与源码引用 |
-| `focusRing` | `#2563EB` | `#60A5FA` | 键盘焦点 |
-| `selectionBg` | `#E2EAF8` | `#1E3A5F` | 当前会话与引用选择 |
+| `activeBg`／`activeText` | `#EFF6FF`／`#2563EB` | `#27272A`／`#FFFFFF` | 导航与会话当前项 |
+| `codeBarBg`／`codeBodyBg` | `#27272A`／`#18181B` | `#27272A`／`#09090B` | 代码块语言栏与正文（两种主题均为深色） |
+| `focusRing` | `#2563EB` | `#60A5FA` | 键盘焦点；输入框聚焦另加 2px 20% 透明蓝色外环 |
+| `selectionBg` | `#E2EAF8` | `#1E3A5F` | 文本选择 |
 | `successText` | `#15803D` | `#86EFAC` | 成功状态文字 |
 | `warningText` | `#A16207` | `#FCD34D` | 待核查与提醒文字 |
 | `errorText` | `#DC2626` | `#FCA5A5` | 错误与失败文字 |
 
-`railBg`、`sidebarBg`、`composerBg`、`focusRing`、`selectionBg` 和三个状态文字变量由 MiniSCA 管理；其余同名值映射至 Ant Design 主题。状态文字颜色只用于文字和图标，状态背景采用对应主题的辅助背景，不能直接填充为主要按钮。
+`railBg`、`sidebarBg`、`composerBg`、`activeBg`、`activeText`、代码块颜色、`focusRing`、`selectionBg` 和三个状态文字变量由 MiniSCA 管理；其余同名值映射至 Ant Design 主题。状态文字颜色只用于文字和图标，状态背景采用对应主题的辅助背景，不能直接填充为主要按钮。
 
 主要操作使用蓝色纯色背景。正文链接保留下划线或明确的引用样式。运行状态同时提供文字、图标和颜色。分隔线用于组织区域，控件边界和焦点使用可辨识颜色。
 
 ### 8.2 字体与尺寸
 
-- 界面字体：`-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`。
-- 代码字体：`"SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace`。保留代码标识符、路径与 API 名称的英文原文。
-- 普通界面文字 14px／行高 1.5；报告正文与需求输入 16px／行高 1.75；辅助文字 12px／行高 1.5。
-- 会话标题 20px／字重 600；报告分组标题 18px／字重 600；欢迎标题 32px／行高 1.3／字重 600。
+- 界面字体：`Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif`。
+- 代码字体：`"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace`。快照摘要、文件数、字数、时间戳、事件编号与代码块统一使用等宽字体。保留代码标识符、路径与 API 名称的英文原文。
+- 普通界面文字 14px／行高 1.5；消息正文与需求输入默认 15px／行高 1.75（设置中可选 14／16px）；辅助文字 12px，输入框下方提示 11px。
+- 顶部会话标题 15px／字重 600；报告分组标题 18px／字重 600；欢迎标题 28px／行高 1.3／字重 600。
 - 源码 13px／行高 1.65，允许调整浏览器字号；行号与源码保持同一行高。
 - 使用正常、500 和 600 字重建立层次。长正文保持 60–76ch 的阅读宽度，长路径按内容允许换行。
 

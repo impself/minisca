@@ -26,9 +26,17 @@ class Channel:
 
     def __init__(self, on_message) -> None:
         self._on_message = on_message
+        self._identity: dict[str, str] = {}
         self._pending: dict[str, queue_slot] = {}
         self._lock = threading.Lock()
         self._closed = False
+
+    def bind_identity(self, start_message: dict) -> None:
+        self._identity = {
+            key: start_message[key]
+            for key in ("executor_id", "scan_id", "run_id", "snapshot_id")
+            if key in start_message
+        }
 
     def call(self, type_: str, timeout: float = 60.0, **fields) -> dict:
         """发出一条请求并等待同 request_id 的应答。"""
@@ -38,8 +46,8 @@ class Channel:
             if self._closed:
                 raise ProtocolError("channel closed")
             self._pending[request_id] = slot
-        message = {"protocol_version": PROTOCOL_VERSION, "type": type_,
-                   "request_id": request_id, **fields}
+        message = {**fields, **self._identity, "protocol_version": PROTOCOL_VERSION,
+                   "type": type_, "request_id": request_id}
         self._write(message)
         response = slot.wait(timeout)
         with self._lock:

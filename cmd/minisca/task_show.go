@@ -69,6 +69,7 @@ func runTaskShow(args []string) error {
 	if err != nil {
 		return err
 	}
+	defer svc.Close()
 	switch {
 	case *tree:
 		return printTree(svc, *prefix, *offset, *limit)

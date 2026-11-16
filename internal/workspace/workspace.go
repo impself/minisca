@@ -34,7 +34,7 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxZipBytes:   100 << 20, // 100 MiB
 		MaxTotalBytes: 400 << 20, // 400 MiB
-		MaxEntries:    200,
+		MaxEntries:    1000,
 		MaxFileBytes:  50 << 20, // 50 MiB
 	}
 }

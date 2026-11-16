@@ -34,7 +34,7 @@ class ScanPipeline:
             first_file = item.get("path", "")
             break
         if first_file:
-            read = self._tools.read(first_file, 1, 3)
+            read = self._tools.read(first_file, 1, 1)
             results["read"] = {"ok": self._tools.ok(read),
                                "evidence_id": read.get("evidence_id", ""),
                                "lines": len((read.get("lines") or []))}

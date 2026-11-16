@@ -21,6 +21,7 @@ def main() -> int:
                 channel.reply(message, "error", code="protocol_error",
                               message=f"start missing {key}")
                 return
+        channel.bind_identity(message)
         channel.reply(message, "start.accepted", agent_version=AGENT_VERSION)
         pipeline = ScanPipeline(channel, message)
         pipeline_holder.append(pipeline)

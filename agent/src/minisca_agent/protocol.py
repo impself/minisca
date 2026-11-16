@@ -70,8 +70,10 @@ class Channel:
             try:
                 message = read_message(line)
             except ProtocolError as exc:
+                # 协议违规（含超限）回写错误后终止本进程：失败流程必须
+                # 结束，不能带着降级状态继续调查。
                 self._write({"type": "error", "code": "protocol_error", "message": str(exc)})
-                continue
+                raise
             if message is None:
                 continue
             request_id = message.get("request_id")
@@ -94,11 +96,12 @@ MAX_MESSAGE_BYTES = 1 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 
 
 def read_message(line: str) -> dict | None:
     """解析一行 JSONL；空行返回 None。超 1 MiB 直接拒绝。"""
+    # 字节上限检查必须先于 strip：前导空白会使合法 JSON 绕过限制。
+    if len(line.encode("utf-8")) > MAX_MESSAGE_BYTES:
+        raise ProtocolError("message_too_large")
     line = line.strip()
     if not line:
         return None
-    if len(line.encode("utf-8")) > MAX_MESSAGE_BYTES:
-        raise ProtocolError("message_too_large")
     try:
         message = json.loads(line)
     except json.JSONDecodeError as exc:

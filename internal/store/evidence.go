@@ -58,6 +58,7 @@ var ErrCheckpointNotFound = errors.New("checkpoint not found")
 type Checkpoint struct {
 	ID      string
 	ScanID  string
+	RunID   string
 	Version string
 	State   json.RawMessage
 }
@@ -66,8 +67,9 @@ type Checkpoint struct {
 func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO checkpoints (scan_id, version, state) VALUES ($1::uuid, $2, $3)
-		 RETURNING id::text`, cp.ScanID, cp.Version, string(cp.State)).Scan(&id)
+		`INSERT INTO checkpoints (scan_id, run_id, version, state)
+		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4)
+		 RETURNING id::text`, cp.ScanID, cp.RunID, cp.Version, string(cp.State)).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("save checkpoint: %w", err)
 	}
@@ -77,10 +79,10 @@ func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) (string, erro
 // LatestCheckpoint 返回会话最近的检查点；无记录返回 ErrCheckpointNotFound。
 func (s *Store) LatestCheckpoint(ctx context.Context, scanID string) (Checkpoint, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, scan_id::text, version, state FROM checkpoints
+		`SELECT id::text, scan_id::text, COALESCE(run_id::text, ''), version, state FROM checkpoints
 		 WHERE scan_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, scanID)
 	var cp Checkpoint
-	err := row.Scan(&cp.ID, &cp.ScanID, &cp.Version, &cp.State)
+	err := row.Scan(&cp.ID, &cp.ScanID, &cp.RunID, &cp.Version, &cp.State)
 	if err != nil {
 		return Checkpoint{}, ErrCheckpointNotFound
 	}

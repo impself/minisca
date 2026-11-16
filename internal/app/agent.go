@@ -28,16 +28,37 @@ type AgentCheckResult struct {
 // ToolDispatcher 发起 tree/search/read 三个工具探针，Go 侧经同一
 // tools.Service 执行并登记 evidence。readParams 为空时不带 --task。
 // RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用）；runID 必须已经
-// 存在于 review_runs。budget 为本轮授权总额。
-func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int) (*AgentCheckResult, error) {
+// 存在于 review_runs。budget 为本轮授权总额。任何阶段的失败（准备、
+// 启动、等待）都会补写 failed 终态后返回（H03 复核：覆盖准备阶段）。
+func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
 	}
+	// 准备与执行任一阶段失败：独立超时上下文补写 failed 终态。终态
+	// 事务的 status='running' 守卫保证正常完成不被改写。
+	defer func() {
+		if runErr == nil {
+			return
+		}
+		reason := runErr.Error()
+		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer saveCancel()
+		if _, saveErr := s.Store.FinishRunReport(saveCtx, runID, "failed",
+			[]byte("{}"), &reason); saveErr != nil {
+			runErr = errors.Join(runErr, saveErr)
+		}
+	}()
 	gate := modelgate.New(s.Store.Pool())
 	if err := gate.SetRoundBudget(ctx, budget); err != nil {
 		return nil, err
 	}
-	return s.runWorker(ctx, pythonPath, workDir, taskID, scope, startTimeout, requestTimeout, runID, budget, gate)
+	// goal 取任务已保存原文，随 start 下发（复核中3）。
+	details, err := s.TaskDetails(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return s.runWorker(ctx, pythonPath, workDir, taskID, details.Task.Goal, scope,
+		startTimeout, requestTimeout, runID, budget, gate)
 }
 
 // RunAgentCheck 诊断入口：握手 + 可选工具探针；模型预算固定 0。
@@ -46,10 +67,20 @@ func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string,
 	if err := gate.SetRoundBudget(ctx, 0); err != nil {
 		return nil, err
 	}
-	return s.runWorker(ctx, pythonPath, workDir, taskID, scope, startTimeout, requestTimeout, "", 0, gate)
+	// 诊断同样下发真实 goal（无任务时为空串）。
+	goal := ""
+	if taskID != "" {
+		details, err := s.TaskDetails(ctx, taskID)
+		if err != nil {
+			return nil, err
+		}
+		goal = details.Task.Goal
+	}
+	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
+		startTimeout, requestTimeout, "", 0, gate)
 }
 
-func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int, gate *modelgate.Service) (*AgentCheckResult, error) {
+func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int, gate *modelgate.Service) (result *AgentCheckResult, runErr error) {
 	absPython, err := filepath.Abs(pythonPath)
 	if err != nil {
 		return nil, err
@@ -58,14 +89,16 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID str
 		return nil, err
 	}
 
+	// goal 随 start 下发（复核中3：检查点与循环需要真实用户目标）。
 	var svc *tools.Service
 	var snapshotDigest string
 	if taskID != "" {
-		svc, err = s.SourceTools(ctx, taskID, scope)
+		details, err := s.TaskDetails(ctx, taskID)
 		if err != nil {
 			return nil, err
 		}
-		details, err := s.TaskDetails(ctx, taskID)
+		goal = details.Task.Goal
+		svc, err = s.SourceTools(ctx, taskID, scope)
 		if err != nil {
 			return nil, err
 		}
@@ -89,40 +122,20 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID str
 		mode = "run"
 	}
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		mode, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
+		goal, mode, runID, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
 	if err != nil {
-		// 启动失败（H03）：run 模式补写 failed 终态。
-		if runID != "" {
-			saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer saveCancel()
-			reason := err.Error()
-			_, _ = s.Store.FinishRunReport(saveCtx, runID, "failed", []byte("{}"), &reason)
-		}
 		return nil, err
 	}
+	// 进程生命周期兜底：所有返回路径（含 handshake 直返）都先经过
+	// Close，避免 Python 因 stdin 不关而滞留（复核高2）。
+	defer func() { _ = host.Close(5 * time.Second) }()
 	if mode == "handshake" {
 		// 纯握手模式不产生 check.result 事件，握手完成即返回（M02）。
 		return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 	}
-	defer func() { _ = host.Close(5 * time.Second) }()
 
-	// run 模式下任何执行失败（启动、握手、超时、上下文取消）都要补写
-	// failed 终态（H03）：保存用独立超时上下文，不依赖可能已取消的调用
-	// ctx；终态事务的 status='running' 守卫保证正常完成不被改写。
-	result, runErr := s.waitWorker(ctx, host, executorID, runID)
-	if runErr != nil && runID != "" {
-		saveCtx, saveCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer saveCancel()
-		reason := runErr.Error()
-		if _, saveErr := s.Store.FinishRunReport(saveCtx, runID, "failed",
-			[]byte("{}"), &reason); saveErr != nil {
-			return result, errors.Join(runErr, saveErr)
-		}
-	}
-	if runErr != nil {
-		return result, runErr
-	}
-	return result, nil
+	// 等待阶段的失败经命名返回值交 RunAgentRun 的 defer 统一补写终态。
+	return s.waitWorker(ctx, host, executorID, runID)
 }
 
 // waitWorker 等待 Python 退出（run 模式）或探针结果（check 模式）。
@@ -176,7 +189,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "model.request":
 			return s.handleModelRequest(ctx, gate, scanID, msg)
 		case "checkpoint.save":
-			return s.handleCheckpoint(ctx, scanID, msg)
+			return s.handleCheckpoint(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
 			return s.handleRunFinish(ctx, runID, svc, msg)
 		default:
@@ -202,8 +215,9 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		"error": "no send grant in check mode", "call_id": decision.CallID}
 }
 
-// handleCheckpoint 保存 Python 提交的版本化检查点（S19）。
-func (s *Service) handleCheckpoint(ctx context.Context, scanID string, msg map[string]json.RawMessage) map[string]any {
+// handleCheckpoint 保存 Python 提交的版本化检查点（S19）：记录当前
+// 绑定的运行编号，供中断查询与后续恢复核对身份。
+func (s *Service) handleCheckpoint(ctx context.Context, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
 	var params struct {
 		Version string          `json:"version"`
 		State   json.RawMessage `json:"state"`
@@ -212,7 +226,7 @@ func (s *Service) handleCheckpoint(ctx context.Context, scanID string, msg map[s
 		return failResult("bad checkpoint params")
 	}
 	checkpointID, err := s.Store.SaveCheckpoint(ctx, store.Checkpoint{
-		ScanID: scanID, Version: params.Version, State: params.State,
+		ScanID: scanID, RunID: runID, Version: params.Version, State: params.State,
 	})
 	if err != nil {
 		return failResult(err.Error())

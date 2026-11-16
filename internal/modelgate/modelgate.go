@@ -57,25 +57,6 @@ func (s *Service) Authorize(ctx context.Context, scanID, requestID, purpose stri
 	}
 	defer tx.Rollback(ctx)
 
-	// 幂等：同 scan 同 request_id 已有记录时返回原结果，不再产生新发送。
-	var prevID, prevStatus string
-	err = tx.QueryRow(ctx,
-		`SELECT call_id::text, status FROM model_calls
-		 WHERE scan_id = $1::uuid AND request_id = $2`, scanID, requestID,
-	).Scan(&prevID, &prevStatus)
-	if err == nil {
-		// 幂等：返回原 call_id；错误类型跟随既有状态，便于调用方区分
-		// 重复授权与重复拒绝。
-		if prevStatus == "denied" {
-			return Decision{CallID: prevID}, fmt.Errorf("%w: previous denial %s", ErrNoQuota, prevID)
-		}
-		return Decision{CallID: prevID, Granted: prevStatus == "authorized" || prevStatus == "sent"},
-			fmt.Errorf("%w: %s", ErrDuplicateRequest, prevID)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Decision{}, err
-	}
-
 	// FOR UPDATE 锁定预算行：同一事务内串行化"读额度→统计→插入"，
 	// 阻止跨会话与并发的超额授权（H01）。
 	var budget int
@@ -85,6 +66,23 @@ func (s *Service) Authorize(ctx context.Context, scanID, requestID, purpose stri
 		return Decision{}, ErrBudgetNotSet
 	}
 	if err != nil {
+		return Decision{}, err
+	}
+	// 去重查询置于预算行锁之后（复核中5）：并发同编号请求在锁上排队，
+	// 取得锁后必然能看到先前插入的记录。
+	var prevID, prevStatus string
+	err = tx.QueryRow(ctx,
+		`SELECT call_id::text, status FROM model_calls
+		 WHERE scan_id = $1::uuid AND request_id = $2`, scanID, requestID,
+	).Scan(&prevID, &prevStatus)
+	if err == nil {
+		if prevStatus == "denied" {
+			return Decision{CallID: prevID}, fmt.Errorf("%w: previous denial %s", ErrNoQuota, prevID)
+		}
+		return Decision{CallID: prevID, Granted: prevStatus == "authorized" || prevStatus == "sent"},
+			fmt.Errorf("%w: %s", ErrDuplicateRequest, prevID)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return Decision{}, err
 	}
 	// 轮次预算是全局额度，用量统计不按会话过滤。

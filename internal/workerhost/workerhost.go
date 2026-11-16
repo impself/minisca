@@ -26,6 +26,7 @@ var (
 	ErrTimeout    = errors.New("worker timeout")
 	ErrNotRunning = errors.New("worker not running")
 	ErrClosed     = errors.New("worker closed")
+	ErrProtocol   = errors.New("protocol violation")
 )
 
 // Config 固定解释器与等待期限；期限必须为正。
@@ -53,6 +54,7 @@ type Host struct {
 	upHandler  func(map[string]json.RawMessage) map[string]any
 	Events     chan map[string]json.RawMessage
 	executorID string
+	runID      string
 
 	// stdout/stderr 的 Closer：Kill 时先关闭触发 Wait 完成的管道复制，
 	// 否则 Windows 上 cmd.Wait 会因 Scanner 占用管道而阻塞。
@@ -62,6 +64,8 @@ type Host struct {
 	exited    chan error // cmd.Wait 的结果，缓冲 1；只被消费一次
 	waitOnce  sync.Once
 	waitErr   error
+	failOnce  sync.Once
+	failErr   error
 	closeOnce sync.Once
 	cfg       Config
 }
@@ -69,7 +73,7 @@ type Host struct {
 // Start 启动 Python 并完成 hello/start 握手。身份四元组由调用方给定
 // （agent check 阶段 run_id 为空是合法的）。
 // mode 是业务执行模式（"check" / "run"），随 start 下发。
-func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler func(map[string]json.RawMessage) map[string]any) (*Host, error) {
+func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string, upHandler func(map[string]json.RawMessage) map[string]any) (*Host, error) {
 	if cfg.StartTimeout <= 0 || cfg.RequestTimeout <= 0 {
 		return nil, fmt.Errorf("workerhost: start/request timeout must be positive")
 	}
@@ -105,6 +109,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler fu
 		exited:       make(chan error, 1),
 		cfg:          cfg,
 		executorID:   executorID,
+		runID:        runID,
 		upHandler:    upHandler,
 		Events:       make(chan map[string]json.RawMessage, 16),
 		stdoutCloser: stdout,
@@ -124,7 +129,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode string, upHandler fu
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: hello: %w", ErrHandshake, err)
 	}
-	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode), cfg.StartTimeout)
+	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode, goal, runID), cfg.StartTimeout)
 	if err != nil {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: start: %w", ErrHandshake, err)
@@ -217,7 +222,10 @@ func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[str
 		h.drop(requestID)
 		return nil, fmt.Errorf("%w: send %s: %w", ErrNotRunning, request["type"], err)
 	}
+	failCh := h.failChan()
 	select {
+	case err := <-failCh:
+		return nil, err
 	case reply := <-ch:
 		var out map[string]json.RawMessage
 		if err := json.Unmarshal(reply, &out); err != nil {
@@ -245,6 +253,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 			ProtocolVersion string `json:"protocol_version"`
 			RequestID       string `json:"request_id"`
 			Type            string `json:"type"`
+			RunID           string `json:"run_id"`
 		}
 		line := scanner.Bytes()
 		if json.Unmarshal(line, &head) != nil || head.RequestID == "" {
@@ -256,9 +265,14 @@ func (h *Host) dispatch(stdout io.Reader) {
 			ch <- append([]byte(nil), line...)
 			continue
 		}
-		// 分派前核对协议版本与完整身份（M05）：不带身份的请求按错误回写。
+		// 分派前核对协议版本（M05）。
 		if string(head.ProtocolVersion) != ProtocolVersion {
 			h.writeError(head.RequestID, "protocol_version_mismatch")
+			continue
+		}
+		// 执行身份核对：绑定了 run_id 的会话，上行请求必须携带同一身份。
+		if h.runID != "" && head.RunID != h.runID {
+			h.writeError(head.RequestID, "identity_mismatch")
 			continue
 		}
 		switch head.Type {
@@ -327,14 +341,46 @@ func (h *Host) consumeLogs(stderr io.Reader) {
 	h.recordScanError("stderr", scanner.Err())
 }
 
-// dispatch 退出时的 Scanner 错误必须暴露（M05）：静默丢失会让协议
-// 违规看起来像进程正常退出。经 Stderr 记录原因。
+// recordScanError 记录 Scanner 退出原因（M05 复核）：协议违规导致的
+// 分发终止同时触发进程失败结束流程——Host 标记 scannerErr，Request
+// 等待路径据此立即返回错误而不是等到超时。
 func (h *Host) recordScanError(where string, err error) {
-	if err != nil && !errors.Is(err, io.EOF) {
-		h.stderrMu.Lock()
-		h.stderr = append(h.stderr, where+" scanner error: "+err.Error())
-		h.stderrMu.Unlock()
+	if err == nil || errors.Is(err, io.EOF) {
+		return
 	}
+	h.stderrMu.Lock()
+	h.stderr = append(h.stderr, where+" scanner error: "+err.Error())
+	h.stderrMu.Unlock()
+	h.fail(fmt.Errorf("%w: %s stream: %w", ErrProtocol, where, err))
+}
+
+// fail 记录首个失败原因并唤醒所有等待路径。
+func (h *Host) fail(err error) {
+	h.failOnce.Do(func() { h.failErr = err })
+	// 关闭 stdin 触发 Python 退出（失败流程终止）。
+	_ = h.stdin.Close()
+	select {
+	case h.exited <- err:
+	default:
+	}
+}
+
+// FailErr 返回首个失败原因；无失败返回 nil。
+func (h *Host) FailErr() error {
+	h.failOnce.Do(func() {})
+	return h.failErr
+}
+
+// failChan 返回失败通知通道（首次 fail 后始终可读）。
+func (h *Host) failChan() <-chan error {
+	ch := make(chan error, 1)
+	go func() {
+		for h.failErr == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		ch <- h.failErr
+	}()
+	return ch
 }
 
 // register 在写入请求前登记等待通道；dispatch 只交付已登记的应答，
@@ -392,8 +438,8 @@ func hello() map[string]any {
 	}
 }
 
-func startOf(executorID, scanID, snapshotID, mode string) map[string]any {
-	return map[string]any{
+func startOf(executorID, scanID, snapshotID, mode, goal, runID string) map[string]any {
+	message := map[string]any{
 		"protocol_version": ProtocolVersion,
 		"type":             "start",
 		"request_id":       newRequestID(),
@@ -401,7 +447,13 @@ func startOf(executorID, scanID, snapshotID, mode string) map[string]any {
 		"scan_id":          scanID,
 		"snapshot_id":      snapshotID,
 		"mode":             mode,
+		"goal":             goal,
 	}
+	// run_id 绑定后随 start 下发：Python 主动请求从此携带完整执行身份。
+	if runID != "" {
+		message["run_id"] = runID
+	}
+	return message
 }
 
 func newRequestID() string {

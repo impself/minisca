@@ -181,14 +181,21 @@ func TestConcurrentLastSlotOnSeparateConns(t *testing.T) {
 	if err := gate.SetRoundBudget(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
-	conns := make([]pgxpool.Conn, 0, 6)
-	for range 6 {
+	// 按池容量预热连接并在启动并发前归还：测试进程持有的连接不能
+	// 挤占 Authorize 需要的池位（复核中6——小池容量下会死锁）。
+	warmCount := min(6, int(gate.pool.Config().MaxConns))
+	conns := make([]pgxpool.Conn, 0, warmCount)
+	for range warmCount {
 		conn, err := gate.pool.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		conns = append(conns, *conn)
 	}
+	for i := range conns {
+		conns[i].Release()
+	}
+	conns = nil
 	var granted atomic.Int32
 	var wg sync.WaitGroup
 	for i := range 6 {
@@ -202,9 +209,6 @@ func TestConcurrentLastSlotOnSeparateConns(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	for i := range conns {
-		conns[i].Release()
-	}
 	if granted.Load() != 1 {
 		t.Fatalf("并发独立连接下授权数应恰好为 1: %d", granted.Load())
 	}

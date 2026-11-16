@@ -82,8 +82,8 @@ func usage() {
   minisca <command> [args]
 
 命令:
-  review run --task <taskID> --allow-file <path> [--allow-file <path>] [--max-calls 4]
-              使用单 Agent 审查指定源码并保存技术报告
+  review run --task <任务编号> [--prompt <审查重点>]
+              经 WorkerHost 启动 Python 单 Agent 审查并保存报告
   review show <runID>  导出报告、读取记录和调用用量
   serve [--addr 127.0.0.1:8080]
               启动本地 Web 服务，查询已保存的会话

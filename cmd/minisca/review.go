@@ -6,6 +6,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/impself/minisca/internal/app"
@@ -130,15 +132,28 @@ func reviewShow(runID string) error {
 		return err
 	}
 	defer st.Close()
-	out, err := st.ReviewJSON(ctx, runID)
-	if errors.Is(err, store.ErrTaskNotFound) || out == "" {
-		return fmt.Errorf("运行 %s 不存在或未完成", runID)
+	out, err := st.ReviewExportJSON(ctx, runID)
+	if errors.Is(err, store.ErrTaskNotFound) {
+		return fmt.Errorf("运行 %s 不存在", runID)
 	}
-	var pretty any
-	if json.Unmarshal([]byte(out), &pretty) == nil {
-		indented, _ := json.MarshalIndent(pretty, "", "  ")
-		fmt.Println(string(indented))
-		return nil
+	if err != nil {
+		return err
+	}
+	// 覆盖记录属于任务目录、跨运行累积（查询工具覆盖跨进程累积）：
+	// 存在且合法时并入导出，缺失或非法不阻塞查询、无提示回退。
+	var doc map[string]json.RawMessage
+	if json.Unmarshal([]byte(out), &doc) == nil {
+		var run struct {
+			TaskID string `json:"task_id"`
+		}
+		if json.Unmarshal(doc["run"], &run) == nil && run.TaskID != "" {
+			if cov, cerr := os.ReadFile(filepath.Join("data", "tasks", run.TaskID, "coverage.json")); cerr == nil {
+				doc["coverage"] = json.RawMessage(cov)
+			}
+		}
+		if indented, merr := json.MarshalIndent(doc, "", "  "); merr == nil {
+			out = string(indented)
+		}
 	}
 	fmt.Println(out)
 	return nil

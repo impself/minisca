@@ -2,8 +2,11 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Run 是 review_runs 的查询视图：会话详情展示运行编号、状态与起止时间。
@@ -59,8 +62,21 @@ func (s *Store) FinishReview(ctx context.Context, id, status string, report []by
 	return nil
 }
 
-func (s *Store) ReviewJSON(ctx context.Context, id string) (string, error) {
+// ReviewExportJSON 导出一次运行的完整记录：run 行与该任务的全部模型
+// 调用账本，供 CLI 复导出与跨记录核对。运行不存在时返回 ErrTaskNotFound
+// （与 GetTask 同一口径，避免驱动错误类型泄漏到上层）。
+func (s *Store) ReviewExportJSON(ctx context.Context, id string) (string, error) {
 	var out string
-	err := s.pool.QueryRow(ctx, `SELECT jsonb_pretty(to_jsonb(r)) FROM review_runs r WHERE id=$1`, id).Scan(&out)
+	err := s.pool.QueryRow(ctx, `
+		SELECT jsonb_pretty(jsonb_build_object(
+			'run', to_jsonb(r),
+			'model_calls', COALESCE(
+				(SELECT jsonb_agg(m ORDER BY m.created_at, m.call_id)
+				 FROM model_calls m WHERE m.scan_id = r.task_id),
+				'[]'::jsonb)
+		)) FROM review_runs r WHERE id=$1`, id).Scan(&out)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("%w: run %s", ErrTaskNotFound, id)
+	}
 	return out, err
 }

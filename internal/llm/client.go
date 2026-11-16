@@ -37,6 +37,9 @@ type Usage struct {
 
 type Reply struct {
 	Content string
+	// Reasoning 是供应商返回的思考文本（reasoning_content 字段）；
+	// 端点不返回时为空串。只作过程记录展示，不参与审查结论。
+	Reasoning string
 	// Usage 为 nil 表示服务端响应中没有 usage 对象（未知），不能伪造为 0；
 	// 对象存在但数值为 0 表示服务端明确报告的零。P1 保存调用记录时，
 	// usage_status=unknown/known 由 nil 与否推导（见 MVP 文档 §7.3）。
@@ -69,7 +72,8 @@ type chatMessage struct {
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
-			Content string `json:"content"`
+			Content   string `json:"content"`
+			Reasoning string `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 	// 指针：nil = 响应体没有 usage 对象，与对象存在但数值为 0 区分。
@@ -146,8 +150,9 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, e
 	}
 
 	return Reply{
-		Content: cr.Choices[0].Message.Content,
-		Usage:   cr.Usage,
+		Content:   cr.Choices[0].Message.Content,
+		Reasoning: cr.Choices[0].Message.Reasoning,
+		Usage:     cr.Usage,
 	}, nil
 }
 

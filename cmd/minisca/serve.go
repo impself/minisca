@@ -41,6 +41,7 @@ func runServe(args []string) error {
 	llmCfg, llmErr := cfg.ResolveLLM()
 	if llmErr == nil {
 		svc.LLM = llm.New(llmCfg)
+		svc.ModelName = llmCfg.Model
 		svc.RoundBudget = *budget
 	} else if *budget > 0 {
 		return fmt.Errorf("--budget %d 需要模型配置：%w", *budget, llmErr)

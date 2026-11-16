@@ -7,6 +7,9 @@ const KNOWN_EVENT_TYPES = [
   'import.completed',
   'import.failed',
   'scan.failed',
+  'run.round',
+  'run.finished',
+  'run.failed',
 ] as const;
 
 export type ScanEventType = (typeof KNOWN_EVENT_TYPES)[number];

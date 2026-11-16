@@ -44,7 +44,49 @@ const eventLabels: Record<string, string> = {
   'import.completed': '导入完成',
   'import.failed': '导入失败',
   'scan.failed': '启动审查失败',
+  'run.finished': '审查结束',
+  'run.failed': '运行中断',
 };
+
+// roundSummary 把 run.round 事件的 payload 摘成一行：轮次·状态 + 行动
+// 与 token 用量；思考链（reasoning_excerpt）放悬浮提示。
+const roundStatusLabels: Record<string, string> = {
+  ok: '调查',
+  denied: '请求被拒',
+  format_error: '回复格式错误',
+  concluded: '给出结论',
+  rounds_exhausted: '轮次用尽',
+};
+
+function roundSummary(payload: Record<string, unknown>): string {
+  const round = typeof payload.round === 'number' ? payload.round : '?';
+  const status = typeof payload.status === 'string' ? payload.status : '';
+  const head = `第 ${round} 轮·${roundStatusLabels[status] ?? status}`;
+  const note = typeof payload.note === 'string' ? payload.note : '';
+  const parts: string[] = [];
+  if (Array.isArray(payload.actions)) {
+    for (const item of payload.actions) {
+      if (typeof item === 'object' && item !== null) {
+        const act = item as Record<string, unknown>;
+        if (typeof act.tool === 'string') {
+          parts.push(act.tool === 'read' && typeof act.path === 'string'
+            ? `read ${act.path}` : act.tool);
+        }
+      }
+    }
+  }
+  let text = head;
+  if (parts.length > 0) text += `：${parts.join('、')}`;
+  if (note) text += parts.length > 0 ? `（${note}）` : `：${note}`;
+  if (!parts.length && !note && typeof payload.error === 'string' && payload.error) {
+    text += `：${payload.error}`;
+  }
+  const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
+  if (usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number') {
+    text += ` · ${usage.prompt_tokens}/${usage.completion_tokens} tok`;
+  }
+  return text;
+}
 
 const clock = (value: string | number) =>
   new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -317,12 +359,19 @@ export function ChatWorkspace({
                           </p>
                         ) : (
                           <ol className="ms-events-list">
-                            {importEvents.map((event) => (
+                            {importEvents.map((event) => {
+                              const reasoning = event.type === 'run.round'
+                                && typeof event.payload.reasoning_excerpt === 'string'
+                                ? event.payload.reasoning_excerpt : '';
+                              return (
                               <li key={event.seq}>
-                                <span><span className="ms-mono ms-event-seq">#{event.seq}</span>{eventLabels[event.type] ?? event.type}</span>
+                                <span
+                                  title={reasoning || undefined}
+                                ><span className="ms-mono ms-event-seq">#{event.seq}</span>{event.type === 'run.round' ? roundSummary(event.payload) : (eventLabels[event.type] ?? event.type)}</span>
                                 <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
                               </li>
-                            ))}
+                              );
+                            })}
                           </ol>
                         )}
                       </div>

@@ -69,20 +69,34 @@ class BaseAgent:
             response = self._llm.call("investigate", instruction=SYSTEM_INSTRUCTION,
                                       materials=self._materials())
             if not response.get("ok"):
+                self._report_round(status="denied", error=str(response.get("reason") or "unknown"))
                 return self._denied_report(response)
             content = str(response.get("content") or "")
+            reasoning = str(response.get("reasoning") or "")
+            if reasoning:
+                self._log.append(f"[模型思考] {reasoning[:600]}")
             decision = parse_decision(content)
             if decision is None:
+                self._report_round(status="format_error", error="回复无法解析为行动 JSON")
                 return self._stopped_report("format_error",
                                             f"第 {self._round} 轮模型回复无法解析为行动 JSON"
                                             f"（前 300 字符：{content[:300]!r}）")
+            note = str(decision.get("note", ""))
             if isinstance(decision.get("report"), dict):
+                self._report_round(status="concluded", note=note)
                 return self._final_report(decision["report"])
             actions = decision.get("actions")
             if not isinstance(actions, list) or not actions:
+                self._report_round(status="format_error", note=note,
+                                   error="回复缺少 actions 或 report")
                 return self._stopped_report("format_error",
                                             f"第 {self._round} 轮回复缺少 actions 或 report")
+            self._log.append(f"—— 第 {self._round} 轮：{note or '（模型未注明目的）'}")
             self._run_actions(actions)
+            self._report_round(status="ok", note=note, actions=actions,
+                               usage=response.get("usage"),
+                               reasoning_excerpt=reasoning[:600] or None)
+        self._report_round(status="rounds_exhausted", error="轮次用尽")
         return self._stopped_report("rounds_exhausted",
                                     f"调查轮次用尽（{MAX_MODEL_ROUNDS} 轮），未取得模型最终报告")
 
@@ -90,6 +104,14 @@ class BaseAgent:
         """检查点保存的调查状态摘要。"""
         return {"goal": self._goal, "rounds_used": self._round,
                 "read_spans": self._read_spans, "transcript_tail": self._log[-10:]}
+
+    def _report_round(self, **fields) -> None:
+        """把本轮调查摘要经 round.report 落为 run.round 事件；失败只记
+        日志——过程可见是展示增强，不得影响调查本身。"""
+        try:
+            self._channel.call("round.report", round=self._round, **fields)
+        except protocol.ProtocolError as exc:
+            protocol.log(f"round.report failed: {exc}")
 
     # -- 行动执行 --
 

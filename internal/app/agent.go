@@ -191,6 +191,8 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 			return s.handleModelRequest(ctx, gate, scanID, runID, msg)
 		case "checkpoint.save":
 			return s.handleCheckpoint(ctx, scanID, runID, msg)
+		case "round.report":
+			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
 			return s.handleRunFinish(ctx, runID, svc, msg)
 		default:
@@ -245,7 +247,8 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return failResult(err.Error())
 	}
 	return map[string]any{"type": "model.result", "ok": true,
-		"content": reply.Content, "call_id": decision.CallID, "usage": usage}
+		"content": reply.Content, "reasoning": reply.Reasoning,
+		"call_id": decision.CallID, "usage": usage}
 }
 
 // handleCheckpoint 保存 Python 提交的版本化检查点（S19）：记录当前
@@ -265,6 +268,36 @@ func (s *Service) handleCheckpoint(ctx context.Context, scanID, runID string, ms
 		return failResult(err.Error())
 	}
 	return map[string]any{"type": "checkpoint.saved", "checkpoint_id": checkpointID}
+}
+
+// handleRoundReport 把 Python 每轮调查的摘要落为 run.round 事件（过程
+// 可见增强）：内容来自模型真实回复的解析，仅供展示与核对，不影响执行。
+func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
+	if runID == "" {
+		return failResult("no run bound for round.report")
+	}
+	var round int
+	if err := json.Unmarshal(msg["round"], &round); err != nil || round < 1 || round > 99 {
+		return failResult("bad round number")
+	}
+	if rawString(msg, "status") == "" {
+		return failResult("round.report requires status")
+	}
+	payload := map[string]any{
+		"run_id": runID,
+		"round":  round,
+		"status": rawString(msg, "status"),
+		"note":   rawString(msg, "note"),
+	}
+	for _, key := range []string{"actions", "usage", "reasoning_excerpt", "error"} {
+		if msg[key] != nil {
+			payload[key] = msg[key]
+		}
+	}
+	if err := s.Store.AppendRunEvent(ctx, scanID, "run.round", payload); err != nil {
+		return failResult(err.Error())
+	}
+	return map[string]any{"type": "round.ack"}
 }
 
 // handleRunFinish 处理报告提交与结束申请：校验候选引用后，报告、运行

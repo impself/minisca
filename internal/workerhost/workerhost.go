@@ -276,7 +276,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 			continue
 		}
 		switch head.Type {
-		case "tool.request", "model.request", "checkpoint.save", "report.submit", "run.finish":
+		case "tool.request", "model.request", "checkpoint.save", "round.report", "report.submit", "run.finish":
 			if h.upHandler == nil {
 				h.writeError(head.RequestID, "no_handler")
 				continue

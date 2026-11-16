@@ -238,9 +238,14 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 		return ReadResult{}, err
 	}
 	total := len(lines)
-	if start < 1 || end < start || end > total {
+	if start < 1 || end < start {
 		return ReadResult{}, fmt.Errorf("%w: %s lines 1-%d, want %d-%d",
 			ErrLineRange, path, total, start, end)
+	}
+	// end 超出文件末行时钳制到末行：请求“读到第 N 行”而文件更短，
+	// 按实际长度返回（S25 实测：显式拒绝会浪费模型整轮额度）。
+	if end > total {
+		end = total
 	}
 
 	out := ReadResult{

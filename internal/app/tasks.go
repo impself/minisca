@@ -19,6 +19,8 @@ type Service struct {
 	DataDir string
 	// LLM 非 nil 且运行绑定 run 时，模型请求经真实供应商发送（S25）。
 	LLM *llm.Client
+	// ModelName 是运行记录登记的模型名（未配置时用 auto-run 占位）。
+	ModelName string
 	// RoundBudget 是自动执行写入的模型授权总额（累计口径；0 即无发送额度）。
 	RoundBudget int
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
@@ -97,7 +99,7 @@ func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
 	}
 	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
-	runID, err := s.Store.StartReview(execCtx, taskID, digest, "auto-run")
+	runID, err := s.Store.StartReview(execCtx, taskID, digest, coalesceStr(s.ModelName, "auto-run"))
 	if err != nil {
 		return
 	}

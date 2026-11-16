@@ -180,13 +180,18 @@ func TestReadBoundariesAndErrors(t *testing.T) {
 		t.Fatalf("单行读取不符: %+v err=%v", one, err)
 	}
 
+	// end 越行钳制到文件末行（small.go 共 3 行）。
+	over, err := svc.Read("small.go", 1, 4)
+	if err != nil || over.End != 3 || over.TotalLines != 3 {
+		t.Fatalf("越行应钳制到末行: %+v err=%v", over, err)
+	}
+
 	for _, tc := range []struct {
 		name       string
 		path       string
 		start, end int
 		wantErr    error
 	}{
-		{"越行", "small.go", 1, 4, ErrLineRange},
 		{"start 小于 1", "small.go", 0, 1, ErrLineRange},
 		{"start 大于 end", "small.go", 2, 1, ErrLineRange},
 		{"快照外", "../escape.go", 1, 1, ErrOutsideSnapshot},

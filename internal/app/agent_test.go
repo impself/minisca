@@ -147,7 +147,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, gate, imported.Task.ID, runID)
-	requests := make(chan map[string]jsonv1.RawMessage, 4)
+	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(workerhost.Config{
 		PythonPath: python, WorkDir: service.DataDir,
@@ -169,7 +169,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	wantTypes := []string{"model.request", "checkpoint.save", "report.submit", "run.finish"}
+	wantTypes := []string{"model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
 	if len(requests) != len(wantTypes) {
 		t.Fatalf("请求数量不符：%d，stderr=%q", len(requests), host.Stderr())
 	}

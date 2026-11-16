@@ -50,6 +50,24 @@ func emitEvent(ctx context.Context, tx pgx.Tx, scanID string, typ string, payloa
 	return nil
 }
 
+// AppendRunEvent 在独立小事务里追加一条运行过程事件（如 run.round；
+// run_id 由调用方放进 payload，与 run.finished 一致）。先占 tasks 行
+// 排他锁再取 seq，保证并发下 seq 单调无空洞（与 emitEvent 约定一致）。
+func (s *Store) AppendRunEvent(ctx context.Context, scanID, typ string, payload any) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE tasks SET id = id WHERE id = $1::uuid`, scanID); err != nil {
+		return err
+	}
+	if err := emitEvent(ctx, tx, scanID, typ, payload); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // ListScanEvents 返回 seq 大于 afterSeq 的事件（升序），只读已提交行。
 func (s *Store) ListScanEvents(ctx context.Context, scanID string, afterSeq int64, limit int) ([]Event, error) {
 	rows, err := s.pool.Query(ctx,

@@ -13,7 +13,7 @@ import (
 	"github.com/impself/minisca/internal/workerhost"
 )
 
-func TestAgentRunZeroBudgetIntegration(t *testing.T) {
+func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		goal string
@@ -24,6 +24,7 @@ func TestAgentRunZeroBudgetIntegration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service := newTestService(t)
+			// 不注入 LLM 客户端：请求按无发送资格登记为 unknown。
 			python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
 			if err != nil {
 				t.Fatal(err)
@@ -32,14 +33,14 @@ func TestAgentRunZeroBudgetIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "zero-budget-test")
+			runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "no-llm-test")
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result, err := service.RunAgentRun(ctx, python, filepath.Join(service.DataDir, "agent-work"),
-				imported.Task.ID, tools.Scope{}, time.Second, time.Second, runID, 0)
+				imported.Task.ID, tools.Scope{}, time.Second, time.Second, runID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -50,22 +51,22 @@ func TestAgentRunZeroBudgetIntegration(t *testing.T) {
 				runID).Scan(&status, &stopReason); err != nil {
 				t.Fatal(err)
 			}
-			if status != "failed" || stopReason != "budget_exhausted" {
-				t.Fatalf("无额度结果不符：status=%q stop_reason=%q", status, stopReason)
+			if status != "completed" || stopReason != "model_unavailable" {
+				t.Fatalf("无模型结果不符：status=%q stop_reason=%q", status, stopReason)
 			}
-			var calls, denied int
+			var calls, unknown int
 			if err := service.Store.Pool().QueryRow(t.Context(),
-				`SELECT count(*), count(*) FILTER (WHERE status='denied') FROM model_calls WHERE scan_id=$1::uuid`,
-				imported.Task.ID).Scan(&calls, &denied); err != nil {
+				`SELECT count(*), count(*) FILTER (WHERE status='unknown') FROM model_calls WHERE scan_id=$1::uuid`,
+				imported.Task.ID).Scan(&calls, &unknown); err != nil {
 				t.Fatal(err)
 			}
-			if calls != 1 || denied != 1 {
-				t.Fatalf("模型准入记录不符：calls=%d denied=%d", calls, denied)
+			if calls != 1 || unknown != 1 {
+				t.Fatalf("模型登记记录不符：calls=%d unknown=%d", calls, unknown)
 			}
 			var checkpoints, matched int
 			if err := service.Store.Pool().QueryRow(t.Context(),
 				`SELECT count(*), count(*) FILTER (WHERE run_id=$2::uuid AND state->>'goal'=$3
-				 AND state->>'stop_reason'='budget_exhausted') FROM checkpoints WHERE scan_id=$1::uuid`,
+				 AND state->>'stop_reason'='model_unavailable') FROM checkpoints WHERE scan_id=$1::uuid`,
 				imported.Task.ID, runID, tc.goal).Scan(&checkpoints, &matched); err != nil {
 				t.Fatal(err)
 			}
@@ -81,7 +82,7 @@ func TestAgentRunZeroBudgetIntegration(t *testing.T) {
 			if finished != 1 {
 				t.Fatalf("终态事件数量不符：%d", finished)
 			}
-			t.Logf("calls=%d denied=%d checkpoints=%d matched=%d finished=%d", calls, denied, checkpoints, matched, finished)
+			t.Logf("calls=%d unknown=%d checkpoints=%d matched=%d finished=%d", calls, unknown, checkpoints, matched, finished)
 		})
 	}
 }
@@ -131,7 +132,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "zero-budget-test")
+	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "identity-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,9 +142,6 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	}
 	defer source.Close()
 	gate := modelgate.New(service.Store.Pool())
-	if err := gate.SetRoundBudget(t.Context(), 0); err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, gate, imported.Task.ID, runID)

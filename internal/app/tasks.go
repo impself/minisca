@@ -21,8 +21,6 @@ type Service struct {
 	LLM *llm.Client
 	// ModelName 是运行记录登记的模型名（未配置时用 auto-run 占位）。
 	ModelName string
-	// RoundBudget 是自动执行写入的模型授权总额（累计口径；0 即无发送额度）。
-	RoundBudget int
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
 	// Python Agent。
 	autoRun bool
@@ -90,12 +88,15 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 }
 
 // autoExecute 在导入完成后自动创建运行并经 WorkerHost 执行 Python
-// Agent（RoundBudget 为 0 时无发送额度，报告如实记录证据缺项）。失败
+// Agent（未配置模型时请求按无发送资格登记，报告如实记录）。失败
 // 不回滚导入，运行状态由终态事务记录为 failed。
 func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
+	// 配置了模型时回复可能较慢，等待期限随之放宽。
 	sessionTimeout := 15 * time.Minute
-	if s.RoundBudget > 0 {
+	requestTimeout := 60 * time.Second
+	if s.LLM != nil {
 		sessionTimeout = 20 * time.Minute
+		requestTimeout = 300 * time.Second
 	}
 	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
@@ -103,14 +104,9 @@ func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
 	if err != nil {
 		return
 	}
-	// 有发送额度时模型回复可能较慢，上行等待期限随之放宽。
-	requestTimeout := 60 * time.Second
-	if s.RoundBudget > 0 {
-		requestTimeout = 300 * time.Second
-	}
 	_, _ = s.RunAgentRun(execCtx, "agent/.venv/Scripts/python.exe",
 		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{},
-		30*time.Second, requestTimeout, runID, s.RoundBudget)
+		30*time.Second, requestTimeout, runID)
 }
 
 func (s *Service) TaskDetails(ctx context.Context, id string) (TaskDetails, error) {

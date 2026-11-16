@@ -28,9 +28,9 @@ type AgentCheckResult struct {
 // ToolDispatcher 发起 tree/search/read 三个工具探针，Go 侧经同一
 // tools.Service 执行并登记 evidence。readParams 为空时不带 --task。
 // RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用）；runID 必须已经
-// 存在于 review_runs。budget 为本轮授权总额。任何阶段的失败（准备、
-// 启动、等待）都会补写 failed 终态后返回（H03 复核：覆盖准备阶段）。
-func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int) (result *AgentCheckResult, runErr error) {
+// 存在于 review_runs。任何阶段的失败（准备、启动、等待）都会补写
+// failed 终态后返回（H03 复核：覆盖准备阶段）。
+func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
 	}
@@ -49,24 +49,18 @@ func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID s
 		}
 	}()
 	gate := modelgate.New(s.Store.Pool())
-	if err := gate.SetRoundBudget(ctx, budget); err != nil {
-		return nil, err
-	}
 	// goal 取任务已保存原文，随 start 下发（复核中3）。
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
 	return s.runWorker(ctx, pythonPath, workDir, taskID, details.Task.Goal, scope,
-		startTimeout, requestTimeout, runID, budget, gate)
+		startTimeout, requestTimeout, runID, gate)
 }
 
-// RunAgentCheck 诊断入口：握手 + 可选工具探针；模型预算固定 0。
+// RunAgentCheck 诊断入口：握手 + 可选工具探针。
 func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration) (*AgentCheckResult, error) {
 	gate := modelgate.New(s.Store.Pool())
-	if err := gate.SetRoundBudget(ctx, 0); err != nil {
-		return nil, err
-	}
 	// 诊断同样下发真实 goal（无任务时为空串）。
 	goal := ""
 	if taskID != "" {
@@ -77,10 +71,10 @@ func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string,
 		goal = details.Task.Goal
 	}
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, "", 0, gate)
+		startTimeout, requestTimeout, "", gate)
 }
 
-func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, budget int, gate *modelgate.Service) (result *AgentCheckResult, runErr error) {
+func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service) (result *AgentCheckResult, runErr error) {
 	absPython, err := filepath.Abs(pythonPath)
 	if err != nil {
 		return nil, err
@@ -209,13 +203,8 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	decision, err := gate.Authorize(ctx, scanID, rawString(msg, "request_id"), rawString(msg, "purpose"))
 	if err != nil {
 		reason := "send_failed"
-		switch {
-		case errors.Is(err, modelgate.ErrNoQuota):
-			reason = "quota_exhausted"
-		case errors.Is(err, modelgate.ErrDuplicateRequest):
+		if errors.Is(err, modelgate.ErrDuplicateRequest) {
 			reason = "duplicate"
-		case errors.Is(err, modelgate.ErrBudgetNotSet):
-			reason = "budget_not_set"
 		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
@@ -337,16 +326,9 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 			}
 		}
 	}
-	// 预算耗尽的停止不是成功完成：终态记 failed 并保留失败原因，
-	// 报告材料原样保存（H02，S20）。
-	status := "completed"
-	var failure *string
-	if report.StopReason == "budget_exhausted" {
-		status = "failed"
-		reason := "模型额度不足，审查未执行"
-		failure = &reason
-	}
-	result, err := s.Store.FinishRunReport(ctx, runID, status, msg["report"], failure)
+	// 预算机制已移除：报告正常提交即 completed，失败原因仅由
+	// 上层补写 failed 终态的路径产生。
+	result, err := s.Store.FinishRunReport(ctx, runID, "completed", msg["report"], nil)
 	if err != nil {
 		return failResult(err.Error())
 	}

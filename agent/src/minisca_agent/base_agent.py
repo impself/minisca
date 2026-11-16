@@ -2,8 +2,8 @@
 
 V1 行动协议：模型每轮回复一个 JSON 对象——actions（继续调查）或
 report（最终结论）。候选引用必须完全落在已成功读取的区间内（区间
-以 Go 返回的实际读取结果为准）；请求被拒、回复不可解析或轮次用尽时
-如实组织停止报告，不虚构候选。
+以 Go 返回的实际读取结果为准）；请求失败（未配置模型、发送失败等）、
+回复不可解析或轮次用尽时如实组织停止报告，不虚构候选。
 """
 
 import json
@@ -11,7 +11,7 @@ import json
 from . import protocol
 
 REPORT_FORMAT_VERSION = "1"
-MAX_MODEL_ROUNDS = 4  # 轮次上限与预算对齐；实际授权仍由 Go 准入强制
+MAX_MODEL_ROUNDS = 4  # 防止调查失控的轮次上限；调用登记与用量结算在 Go
 MATERIALS_CHAR_LIMIT = 100_000  # 每轮材料字符上限（协议单消息 ≤1MiB）
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
@@ -189,15 +189,15 @@ class BaseAgent:
                               for s in self._read_spans)
             head.append(f"已读取区间（候选引用只能使用这些行）：{spans}")
         head.append("调查记录（时间序，较早记录可能被省略）：")
-        # 预算内从最新往回保留，更早的整条省略。
+        # 限额内从最新往回保留，更早的整条省略。
         kept: list[str] = []
-        budget = MATERIALS_CHAR_LIMIT - sum(len(p) for p in head) - 200
+        remaining = MATERIALS_CHAR_LIMIT - sum(len(p) for p in head) - 200
         for entry in reversed(self._log):
-            if budget - len(entry) < 0:
+            if remaining - len(entry) < 0:
                 kept.append("（更早的记录已省略）")
                 break
             kept.append(entry)
-            budget -= len(entry)
+            remaining -= len(entry)
         return "\n".join(head + list(reversed(kept)))
 
     # -- 报告组织 --
@@ -206,9 +206,7 @@ class BaseAgent:
         reason = str(response.get("reason") or "unknown")
         detail = (f"第 {self._round} 轮模型请求未执行（{reason}）："
                   f"{response.get('error', '')}")
-        # 额度拒绝沿用 budget_exhausted（终态 failed）；其余按不可用记录。
-        stop = "budget_exhausted" if reason == "quota_exhausted" else "model_unavailable"
-        return self._stopped_report(stop, detail)
+        return self._stopped_report("model_unavailable", detail)
 
     def _stopped_report(self, stop_reason: str, detail: str) -> dict:
         return {

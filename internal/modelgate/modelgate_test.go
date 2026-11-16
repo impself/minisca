@@ -5,7 +5,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -78,61 +77,9 @@ func newGate(t *testing.T) (*Service, string) {
 	return gate, scanID
 }
 
-func TestAuthorizeDeniedWhenExhausted(t *testing.T) {
+func TestAuthorizeRegistersAndSettles(t *testing.T) {
 	gate, scanID := newGate(t)
 	ctx := t.Context()
-	if err := gate.SetRoundBudget(ctx, 2); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2 {
-		d, err := gate.Authorize(ctx, scanID, "req-"+string(rune('a'+i)), "investigate")
-		if err != nil || !d.Granted {
-			t.Fatalf("第 %d 次应授权: %+v err=%v", i+1, d, err)
-		}
-	}
-	d, err := gate.Authorize(ctx, scanID, "req-c", "investigate")
-	if !errors.Is(err, ErrNoQuota) || d.Granted {
-		t.Fatalf("超预算应拒绝: %+v err=%v", d, err)
-	}
-	// 拒绝也登记（denied 状态），但重复同 request_id 返回原记录。
-	d2, err := gate.Authorize(ctx, scanID, "req-c", "investigate")
-	if !errors.Is(err, ErrNoQuota) || d2.CallID != d.CallID {
-		t.Fatalf("同 request_id 应幂等返回原 call_id: %+v vs %+v", d2, d)
-	}
-}
-
-func TestAuthorizeConcurrentLastSlot(t *testing.T) {
-	gate, scanID := newGate(t)
-	ctx := t.Context()
-	if err := gate.SetRoundBudget(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	var granted atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 6 {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			d, err := gate.Authorize(ctx, scanID, "race-"+string(rune('a'+i)), "investigate")
-			if err == nil && d.Granted {
-				granted.Add(1)
-			} else if err != nil && !errors.Is(err, ErrNoQuota) && !errors.Is(err, ErrDuplicateRequest) {
-				t.Errorf("意外错误: %v", err)
-			}
-		}(i)
-	}
-	wg.Wait()
-	if granted.Load() != 1 {
-		t.Fatalf("最后一次授权只能被一个请求取得: granted=%d", granted.Load())
-	}
-}
-
-func TestAuthorizeIdempotentRequestID(t *testing.T) {
-	gate, scanID := newGate(t)
-	ctx := t.Context()
-	if err := gate.SetRoundBudget(ctx, 5); err != nil {
-		t.Fatal(err)
-	}
 	d1, err := gate.Authorize(ctx, scanID, "same-req", "investigate")
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +88,10 @@ func TestAuthorizeIdempotentRequestID(t *testing.T) {
 	if !errors.Is(err, ErrDuplicateRequest) || d2.CallID != d1.CallID {
 		t.Fatalf("重复 request_id 应返回原 call_id: %+v err=%v", d2, err)
 	}
-	// completed 结算。
+	if _, err := gate.Authorize(ctx, scanID, "bad-purpose", "unknown"); err == nil {
+		t.Fatal("未知 purpose 应报错")
+	}
+	// completed 结算与重复结算拒绝。
 	pt, ct := 10, 20
 	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err != nil {
 		t.Fatal(err)
@@ -149,67 +99,50 @@ func TestAuthorizeIdempotentRequestID(t *testing.T) {
 	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err == nil {
 		t.Fatal("重复结算应失败")
 	}
-}
-
-// TestCrossScanBudgetEnforced 审查回归 H01：轮次预算是全局额度，
-// 跨会话不得超额取得。
-func TestCrossScanBudgetEnforced(t *testing.T) {
-	gate, scanA := newGate(t)
-	ctx := t.Context()
-	if err := gate.SetRoundBudget(ctx, 1); err != nil {
+	// 无发送资格的登记保留为 unknown。
+	d3, err := gate.Authorize(ctx, scanID, "no-grant", "investigate")
+	if err != nil {
 		t.Fatal(err)
 	}
-	// 第二个会话：插入另一 tasks 行。
-	var scanB string
-	if err := gate.pool.QueryRow(ctx,
-		`INSERT INTO tasks (goal) VALUES ('gate 会话 B') RETURNING id::text`).Scan(&scanB); err != nil {
+	if err := gate.MarkUnknownAfterAuthorize(ctx, d3.CallID); err != nil {
 		t.Fatal(err)
-	}
-	if d, err := gate.Authorize(ctx, scanA, "a-1", "investigate"); err != nil || !d.Granted {
-		t.Fatalf("会话 A 应授权: %+v err=%v", d, err)
-	}
-	if d, err := gate.Authorize(ctx, scanB, "b-1", "investigate"); !errors.Is(err, ErrNoQuota) {
-		t.Fatalf("会话 B 应被拒绝（全局额度已用尽）: %+v err=%v", d, err)
 	}
 }
 
-// TestConcurrentLastSlotOnSeparateConns 审查回归 H01：已建立的独立连接
-// 并发申请最后一次授权，只能成功一次。
-func TestConcurrentLastSlotOnSeparateConns(t *testing.T) {
+// TestConcurrentSameRequestIDRegistersOnce：并发重复编号靠唯一索引兜底，
+// 账本只落一条记录；胜出者正常登记，其余报错或拿到同一编号。
+func TestConcurrentSameRequestIDRegistersOnce(t *testing.T) {
 	gate, scanID := newGate(t)
 	ctx := t.Context()
-	if err := gate.SetRoundBudget(ctx, 1); err != nil {
-		t.Fatal(err)
-	}
-	// 按池容量预热连接并在启动并发前归还：测试进程持有的连接不能
-	// 挤占 Authorize 需要的池位（复核中6——小池容量下会死锁）。
-	warmCount := min(6, int(gate.pool.Config().MaxConns))
-	conns := make([]pgxpool.Conn, 0, warmCount)
-	for range warmCount {
-		conn, err := gate.pool.Acquire(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		conns = append(conns, *conn)
-	}
-	for i := range conns {
-		conns[i].Release()
-	}
-	conns = nil
-	var granted atomic.Int32
 	var wg sync.WaitGroup
-	for i := range 6 {
+	ids := make(chan string, 6)
+	for range 6 {
 		wg.Add(1)
-		go func(i int) {
+		go func() {
 			defer wg.Done()
-			d, err := gate.Authorize(ctx, scanID, "conn-"+string(rune('a'+i)), "investigate")
-			if err == nil && d.Granted {
-				granted.Add(1)
+			d, err := gate.Authorize(ctx, scanID, "race-same", "investigate")
+			if err != nil && !errors.Is(err, ErrDuplicateRequest) {
+				t.Errorf("意外错误: %v", err)
+				return
 			}
-		}(i)
+			ids <- d.CallID
+		}()
 	}
 	wg.Wait()
-	if granted.Load() != 1 {
-		t.Fatalf("并发独立连接下授权数应恰好为 1: %d", granted.Load())
+	close(ids)
+	first := <-ids
+	for id := range ids {
+		if id != first {
+			t.Fatalf("并发同编号应映射同一 call_id: %s vs %s", id, first)
+		}
+	}
+	var count int
+	if err := gate.pool.QueryRow(ctx,
+		`SELECT count(*) FROM model_calls WHERE scan_id=$1::uuid AND request_id='race-same'`,
+		scanID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("账本应恰好一条记录: %d", count)
 	}
 }

@@ -18,7 +18,6 @@ import (
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
-	budget := fs.Int("budget", 0, "模型授权总额（累计口径；0 即无发送额度）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
@@ -37,14 +36,10 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 	svc := &app.Service{Store: st, DataDir: "data"}
-	// 配置了模型才具备真实发送资格；未配置时预算强制 0（零额度运行）。
-	llmCfg, llmErr := cfg.ResolveLLM()
-	if llmErr == nil {
+	// 配置了模型才具备真实发送资格；未配置时请求按无发送资格登记。
+	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
 		svc.LLM = llm.New(llmCfg)
 		svc.ModelName = llmCfg.Model
-		svc.RoundBudget = *budget
-	} else if *budget > 0 {
-		return fmt.Errorf("--budget %d 需要模型配置：%w", *budget, llmErr)
 	}
 	// V1 单执行实例：serve 持有 advisory lock；HTTP 后台执行与 CLI
 	// review run 共用同一锁语义。

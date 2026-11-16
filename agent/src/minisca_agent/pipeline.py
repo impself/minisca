@@ -1,4 +1,4 @@
-"""调查流水线：组织输入、循环与报告输出。V1 单 Agent；S20 充实无额度路径。"""
+"""调查流水线：组织输入、循环与报告输出。V1 单 Agent。"""
 
 import os
 import threading
@@ -75,7 +75,7 @@ class ScanPipeline:
     def done(self) -> bool:
         return self._finished
 
-    # -- run 模式（S20）：无额度运行 → 报告提交 → 结束申请 --
+    # -- run 模式：调查循环 → 检查点 → 报告提交 → 结束申请 --
 
     def run(self) -> None:
         protocol.log("run loop starting")

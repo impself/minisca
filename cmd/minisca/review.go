@@ -38,7 +38,6 @@ func reviewRun(args []string) error {
 	fs := flag.NewFlagSet("review run", flag.ContinueOnError)
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
-	budget := fs.Int("budget", 0, "本轮模型授权总额（V1 当前验收无发送额度）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
@@ -50,15 +49,14 @@ func reviewRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	// budget>0 必须配置模型，否则运行只会产生零额度拒绝。
-	llmCfg, llmErr := cfg.ResolveLLM()
-	if *budget > 0 && llmErr != nil {
-		return fmt.Errorf("--budget %d 需要模型配置：%w", *budget, llmErr)
-	}
-	// 预算模式按最坏情况（每轮 300s 上行等待）放宽会话超时。
+	// 配置了模型按最坏情况（每轮 300s 上行等待）放宽会话超时。
 	sessionTimeout := 10 * time.Minute
-	if *budget > 0 {
+	var llmClient *llm.Client
+	var modelName string
+	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
 		sessionTimeout = 20 * time.Minute
+		llmClient = llm.New(llmCfg)
+		modelName = llmCfg.Model
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
@@ -68,9 +66,8 @@ func reviewRun(args []string) error {
 	}
 	defer st.Close()
 	service := &app.Service{Store: st, DataDir: "data"}
-	if llmErr == nil {
-		service.LLM = llm.New(llmCfg)
-	}
+	service.LLM = llmClient
+	service.ModelName = modelName
 	// V1 单执行实例：review run 与 serve 共用同一 advisory lock。
 	lock, err := app.AcquireInstanceLock(ctx, service, fmt.Sprint(time.Now().UnixNano()))
 	if err != nil {
@@ -104,14 +101,14 @@ func reviewRun(args []string) error {
 	}
 	fmt.Println("run_id:", runID)
 
-	// 有发送额度时模型回复可能较慢，上行等待期限随之放宽。
+	// 配置了模型时回复可能较慢，上行等待期限随之放宽。
 	requestTimeout := 60 * time.Second
-	if *budget > 0 {
+	if service.LLM != nil {
 		requestTimeout = 300 * time.Second
 	}
 	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
 		"data/agent-work", *id, tools.Scope{Focus: *prompt},
-		30*time.Second, requestTimeout, runID, *budget)
+		30*time.Second, requestTimeout, runID)
 	if err != nil {
 		return err
 	}

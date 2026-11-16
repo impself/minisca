@@ -10,6 +10,7 @@ import (
 
 	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 )
@@ -49,7 +50,17 @@ func reviewRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// budget>0 必须配置模型，否则运行只会产生零额度拒绝。
+	llmCfg, llmErr := cfg.ResolveLLM()
+	if *budget > 0 && llmErr != nil {
+		return fmt.Errorf("--budget %d 需要模型配置：%w", *budget, llmErr)
+	}
+	// 预算模式按最坏情况（每轮 300s 上行等待）放宽会话超时。
+	sessionTimeout := 10 * time.Minute
+	if *budget > 0 {
+		sessionTimeout = 20 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
 	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
@@ -57,6 +68,9 @@ func reviewRun(args []string) error {
 	}
 	defer st.Close()
 	service := &app.Service{Store: st, DataDir: "data"}
+	if llmErr == nil {
+		service.LLM = llm.New(llmCfg)
+	}
 	// V1 单执行实例：review run 与 serve 共用同一 advisory lock。
 	lock, err := app.AcquireInstanceLock(ctx, service, fmt.Sprint(time.Now().UnixNano()))
 	if err != nil {
@@ -90,9 +104,14 @@ func reviewRun(args []string) error {
 	}
 	fmt.Println("run_id:", runID)
 
+	// 有发送额度时模型回复可能较慢，上行等待期限随之放宽。
+	requestTimeout := 60 * time.Second
+	if *budget > 0 {
+		requestTimeout = 300 * time.Second
+	}
 	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
 		"data/agent-work", *id, tools.Scope{Focus: *prompt},
-		30*time.Second, 60*time.Second, runID, *budget)
+		30*time.Second, requestTimeout, runID, *budget)
 	if err != nil {
 		return err
 	}

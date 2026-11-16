@@ -10,6 +10,7 @@ import (
 	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/httpapi"
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 )
 
@@ -17,6 +18,7 @@ import (
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
+	budget := fs.Int("budget", 0, "模型授权总额（累计口径；0 即无发送额度）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
@@ -35,6 +37,14 @@ func runServe(args []string) error {
 	}
 	defer st.Close()
 	svc := &app.Service{Store: st, DataDir: "data"}
+	// 配置了模型才具备真实发送资格；未配置时预算强制 0（零额度运行）。
+	llmCfg, llmErr := cfg.ResolveLLM()
+	if llmErr == nil {
+		svc.LLM = llm.New(llmCfg)
+		svc.RoundBudget = *budget
+	} else if *budget > 0 {
+		return fmt.Errorf("--budget %d 需要模型配置：%w", *budget, llmErr)
+	}
 	// V1 单执行实例：serve 持有 advisory lock；HTTP 后台执行与 CLI
 	// review run 共用同一锁语义。
 	lock, err := app.AcquireInstanceLock(ctx, svc, fmt.Sprint(time.Now().UnixNano()))
@@ -47,7 +57,7 @@ func runServe(args []string) error {
 	if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
 		return err
 	}
-	// 自动执行背景：上传导入成功后创建运行并启动 Python（无额度）。
+	// 自动执行背景：上传导入成功后创建运行并启动 Python。
 	svc.SetAutoRun(true)
 	server := &http.Server{
 		Addr:              *addr,

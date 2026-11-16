@@ -188,7 +188,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 	return func(msg map[string]json.RawMessage) map[string]any {
 		switch rawString(msg, "type") {
 		case "model.request":
-			return s.handleModelRequest(ctx, gate, scanID, msg)
+			return s.handleModelRequest(ctx, gate, scanID, runID, msg)
 		case "checkpoint.save":
 			return s.handleCheckpoint(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
@@ -199,21 +199,53 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 	}
 }
 
-// handleModelRequest 经统一准入处理模型请求；agent check 无发送额度，
-// 全部请求按拒绝记录返回（S18）。
-func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID string, msg map[string]json.RawMessage) map[string]any {
+// handleModelRequest 经统一准入处理模型请求。run 模式且平台持有发送
+// 客户端时真实调用供应商：成功结算用量，发送失败保留未知编号不重发；
+// check 诊断模式授权成功的请求同样按未知结果保留（S18/S25）。
+func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
 	// purpose/instruction/materials 由 Python 放在消息顶层。
 	decision, err := gate.Authorize(ctx, scanID, rawString(msg, "request_id"), rawString(msg, "purpose"))
 	if err != nil {
-		return map[string]any{"type": "model.result", "ok": false,
+		reason := "send_failed"
+		switch {
+		case errors.Is(err, modelgate.ErrNoQuota):
+			reason = "quota_exhausted"
+		case errors.Is(err, modelgate.ErrDuplicateRequest):
+			reason = "duplicate"
+		case errors.Is(err, modelgate.ErrBudgetNotSet):
+			reason = "budget_not_set"
+		}
+		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
 	}
-	// agent check 不携带发送授权；授权成功的请求按未知结果保留编号。
-	if err := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); err != nil {
+	if runID == "" || s.LLM == nil {
+		if err := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); err != nil {
+			return failResult(err.Error())
+		}
+		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
+			"error": "no send grant in check mode", "call_id": decision.CallID}
+	}
+	reply, err := s.LLM.Review(ctx, rawString(msg, "instruction"), rawString(msg, "materials"))
+	if err != nil {
+		// 发送失败/结果未知：V1 不自动重发，原编号保留（S18）。
+		if uerr := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); uerr != nil {
+			return failResult(uerr.Error())
+		}
+		return map[string]any{"type": "model.result", "ok": false, "reason": "send_failed",
+			"error": err.Error(), "call_id": decision.CallID}
+	}
+	var usage map[string]any
+	var promptTokens, completionTokens *int
+	if reply.Usage != nil {
+		promptTokens, completionTokens = &reply.Usage.PromptTokens, &reply.Usage.CompletionTokens
+		usage = map[string]any{"prompt_tokens": reply.Usage.PromptTokens,
+			"completion_tokens": reply.Usage.CompletionTokens}
+	}
+	if err := gate.Complete(ctx, decision.CallID, promptTokens, completionTokens); err != nil {
 		return failResult(err.Error())
 	}
-	return map[string]any{"type": "model.result", "ok": false,
-		"error": "no send grant in check mode", "call_id": decision.CallID}
+	return map[string]any{"type": "model.result", "ok": true,
+		"content": reply.Content, "call_id": decision.CallID, "usage": usage}
 }
 
 // handleCheckpoint 保存 Python 提交的版本化检查点（S19）：记录当前

@@ -84,7 +84,7 @@ class ScanPipeline:
         try:
             report = agent.run()
             protocol.log("report ready, saving checkpoint")
-            # S19：把实际调查状态（用户目标、已取证据、报告草稿）经
+            # S19：把实际调查状态（用户目标、调查过程、报告草稿）经
             # checkpoint.save 提交，Go 校验身份后保存确认。
             saved = self._channel.call(
                 "checkpoint.save",
@@ -92,6 +92,7 @@ class ScanPipeline:
                     "version": "1",
                     "state": {
                         "goal": self._start.get("goal", ""),
+                        "investigation": agent.snapshot(),
                         "report_draft": report,
                         "stop_reason": report.get("stop_reason", ""),
                     },

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workspace"
@@ -16,8 +17,12 @@ import (
 type Service struct {
 	Store   *store.Store
 	DataDir string
+	// LLM 非 nil 且运行绑定 run 时，模型请求经真实供应商发送（S25）。
+	LLM *llm.Client
+	// RoundBudget 是自动执行写入的模型授权总额（累计口径；0 即无发送额度）。
+	RoundBudget int
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
-	// Python Agent（V1 无额度：模型请求按拒绝登记，报告如实记录证据缺项）。
+	// Python Agent。
 	autoRun bool
 }
 
@@ -83,18 +88,27 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 }
 
 // autoExecute 在导入完成后自动创建运行并经 WorkerHost 执行 Python
-// Agent（预算 0：无发送额度，报告如实记录证据缺项）。失败不回滚导入，
-// 运行状态由终态事务记录为 failed。
+// Agent（RoundBudget 为 0 时无发送额度，报告如实记录证据缺项）。失败
+// 不回滚导入，运行状态由终态事务记录为 failed。
 func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
-	execCtx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	sessionTimeout := 15 * time.Minute
+	if s.RoundBudget > 0 {
+		sessionTimeout = 20 * time.Minute
+	}
+	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
 	runID, err := s.Store.StartReview(execCtx, taskID, digest, "auto-run")
 	if err != nil {
 		return
 	}
+	// 有发送额度时模型回复可能较慢，上行等待期限随之放宽。
+	requestTimeout := 60 * time.Second
+	if s.RoundBudget > 0 {
+		requestTimeout = 300 * time.Second
+	}
 	_, _ = s.RunAgentRun(execCtx, "agent/.venv/Scripts/python.exe",
 		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{},
-		30*time.Second, 60*time.Second, runID, 0)
+		30*time.Second, requestTimeout, runID, s.RoundBudget)
 }
 
 func (s *Service) TaskDetails(ctx context.Context, id string) (TaskDetails, error) {

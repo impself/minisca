@@ -12,7 +12,10 @@ class LLMClient:
     def call(self, purpose: str, instruction: str, materials: str) -> dict:
         if purpose not in ("investigate", "summarize", "format"):
             raise protocol.ProtocolError(f"unknown purpose {purpose!r}")
-        return self._channel.call("model.request", purpose=purpose,
+        # 真实发送时 Go 侧行上行等待（最长 300s）后才可能超时回错；
+        # 这里等得略宽，让 Go 的超时先发生，避免请求悬空到本侧超时。
+        return self._channel.call("model.request", timeout=360.0,
+                                  purpose=purpose,
                                   instruction=instruction, materials=materials)
 
     def ok(self, response: dict) -> bool:

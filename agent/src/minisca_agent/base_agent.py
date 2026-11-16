@@ -1,13 +1,54 @@
-"""BaseAgent：管理当前问题、对话历史与已取得证据的调查循环。
+"""BaseAgent：模型驱动的调查循环、行动执行与报告组织。
 
-V1 的运行模式：每轮经 LLMClient 请求模型（Go 统一准入）。请求被拒时
-（本轮验收无发送额度）组织"预算不足 + 证据缺项"的报告提交，不得把
-停止记录计作漏洞审查结论。
+V1 行动协议：模型每轮回复一个 JSON 对象——actions（继续调查）或
+report（最终结论）。候选引用必须完全落在已成功读取的区间内（区间
+以 Go 返回的实际读取结果为准）；请求被拒、回复不可解析或轮次用尽时
+如实组织停止报告，不虚构候选。
 """
+
+import json
 
 from . import protocol
 
 REPORT_FORMAT_VERSION = "1"
+MAX_MODEL_ROUNDS = 4  # 轮次上限与预算对齐；实际授权仍由 Go 准入强制
+MATERIALS_CHAR_LIMIT = 100_000  # 每轮材料字符上限（协议单消息 ≤1MiB）
+HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
+
+SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一个源码快照并给出可核对的结论。
+
+每一轮你必须只回复一个 JSON 对象（可以包裹在 markdown 代码块中），二选一：
+
+一、继续调查（发起工具行动）：
+{"actions": [
+  {"tool": "tree", "offset": 0, "limit": 100},
+  {"tool": "search", "needle": "要找的字符串", "limit": 50},
+  {"tool": "read", "path": "相对路径", "start": 1, "end": 120}
+], "note": "本轮调查目的（一句话）"}
+
+二、给出最终报告：
+{"report": {
+  "candidates": [
+    {"title": "问题标题", "path": "相对路径", "start": 10, "end": 25,
+     "description": "漏洞描述与触发条件", "poc": "验证思路或 PoC（未实际运行时如实说明）",
+     "impact": "影响范围", "trace": "可选：跨文件调用/数据流链路，含各文件行号"}
+  ],
+  "excluded": [
+    {"title": "已排除的疑点", "path": "相对路径", "start": 1, "end": 5, "reason": "排除理由（如已有保护）"}
+  ],
+  "open_items": [
+    {"kind": "open", "detail": "未能确认的问题与还需要的证据"}
+  ],
+  "coverage_note": "已读文件与未覆盖范围的说明"
+}}
+
+调查规则：
+- 先用 tree 了解文件布局，再按目标 search/read；read 建议每次不超过 200 行。
+- 候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行。
+- 跨文件问题把链路写进 trace（含各文件的行号）。
+- 证据不足的问题写进 open_items，不要虚构候选；没有发现时 candidates 为空数组。
+- 路径与代码标识符保持英文原文，说明用中文。
+"""
 
 
 class BaseAgent:
@@ -16,34 +57,236 @@ class BaseAgent:
         self._tools = tools
         self._llm = llm
         self._goal = goal or "通用漏洞审查：阅读源码，形成可核对原文的候选"
-        self.history: list[dict] = []
+        self._read_spans: list[dict] = []
+        self._log: list[str] = []
+        self._round = 0
 
     def run(self) -> dict:
         """执行调查循环并返回报告 dict。停止原因如实记录。"""
         protocol.log("base agent run entering")
-        try:
-            response = self._llm.call(
-                "investigate",
-                instruction="你是只读源码审查 Agent。根据 goal 与材料提出候选、排除或未决，"
-                            "引用只使用已读到的真实行。",
-                materials=self._materials(),
-            )
-            # 准入拒绝的响应 ok=false（error 带原因）——如实组织证据缺项报告，
-            # 不得把停止记录计作审查结论。
-            return self._denied_report(str(response.get("error") or "model request denied"))
-        except protocol.ProtocolError as exc:
-            # 传输/协议层失败同样保留证据缺项。
-            return self._denied_report(str(exc))
+        while self._round < MAX_MODEL_ROUNDS:
+            self._round += 1
+            response = self._llm.call("investigate", instruction=SYSTEM_INSTRUCTION,
+                                      materials=self._materials())
+            if not response.get("ok"):
+                return self._denied_report(response)
+            content = str(response.get("content") or "")
+            decision = parse_decision(content)
+            if decision is None:
+                return self._stopped_report("format_error",
+                                            f"第 {self._round} 轮模型回复无法解析为行动 JSON"
+                                            f"（前 300 字符：{content[:300]!r}）")
+            if isinstance(decision.get("report"), dict):
+                return self._final_report(decision["report"])
+            actions = decision.get("actions")
+            if not isinstance(actions, list) or not actions:
+                return self._stopped_report("format_error",
+                                            f"第 {self._round} 轮回复缺少 actions 或 report")
+            self._run_actions(actions)
+        return self._stopped_report("rounds_exhausted",
+                                    f"调查轮次用尽（{MAX_MODEL_ROUNDS} 轮），未取得模型最终报告")
 
-    def _denied_report(self, detail: str) -> dict:
+    def snapshot(self) -> dict:
+        """检查点保存的调查状态摘要。"""
+        return {"goal": self._goal, "rounds_used": self._round,
+                "read_spans": self._read_spans, "transcript_tail": self._log[-10:]}
+
+    # -- 行动执行 --
+
+    def _run_actions(self, actions: list) -> None:
+        for action in actions:
+            if not isinstance(action, dict):
+                self._log.append(f"跳过无效行动：{action!r}")
+                continue
+            self._log.append(self._act(action))
+
+    def _act(self, action: dict) -> str:
+        tool = action.get("tool")
+        try:
+            if tool == "tree":
+                return self._act_tree(action)
+            if tool == "search":
+                return self._act_search(action)
+            if tool == "read":
+                return self._act_read(action)
+        except protocol.ProtocolError as exc:
+            return f"[{tool} 失败] {exc}"
+        except (TypeError, ValueError):
+            return f"[{tool} 参数无效] {json.dumps(action, ensure_ascii=False)[:200]}"
+        return f"[不支持的工具] {tool!r}"
+
+    def _act_tree(self, action: dict) -> str:
+        result = self._tools.tree(prefix=str(action.get("prefix", "")),
+                                  offset=int(action.get("offset", 0)),
+                                  limit=int(action.get("limit", 50)))
+        if not self._tools.ok(result):
+            return f"[tree 失败] {result.get('error', '')}"
+        listing = "\n".join(str(item.get("path", "")) for item in (result.get("files") or []))
+        return f"tree（共 {result.get('total', '?')} 个文件，返回 {len(result.get('files') or [])} 条）:\n{listing}"
+
+    def _act_search(self, action: dict) -> str:
+        result = self._tools.search(str(action.get("needle", "")),
+                                    limit=int(action.get("limit", 50)))
+        if not self._tools.ok(result):
+            return f"[search 失败] {result.get('error', '')}"
+        hits = result.get("hits") or []
+        shown = hits[:HITS_LIMIT]
+        listing = "\n".join(
+            f"{hit.get('path', '')}:{hit.get('line', '?')}: {str(hit.get('text', ''))[:160]}"
+            for hit in shown)
+        more = f"\n（其余 {len(hits) - len(shown)} 条省略）" if len(hits) > len(shown) else ""
+        return f"search {str(action.get('needle', ''))!r}（{len(hits)} 处）:\n{listing}{more}"
+
+    def _act_read(self, action: dict) -> str:
+        result = self._tools.read(str(action.get("path", "")),
+                                  int(action.get("start", 1)), int(action.get("end", 0)))
+        if not self._tools.ok(result):
+            return f"[read {action.get('path', '')} 失败] {result.get('error', '')}"
+        # 记录实际授权区间（截断后可能与请求不同），报告引用以此为准。
+        span = {"path": str(result.get("path", "")),
+                "start": int(result.get("start", 0)),
+                "end": int(result.get("end", 0))}
+        self._read_spans.append(span)
+        lines = result.get("lines") or []
+        numbered = "\n".join(f"{span['start'] + i:>6}\t{text}"
+                             for i, text in enumerate(lines))
+        note = ""
+        if result.get("truncated"):
+            note = f"\n（结果被截断，续读起始行：{result.get('continue_line')}）"
+        return (f"read {span['path']} {span['start']}-{span['end']}"
+                f"（共 {result.get('total_lines', '?')} 行，evidence {result.get('evidence_id', '')}）:\n"
+                f"{numbered}{note}")
+
+    # -- 材料组装 --
+
+    def _materials(self) -> str:
+        head = [f"审查目标：{self._goal}",
+                f"剩余调查轮次（含本轮）：{MAX_MODEL_ROUNDS - self._round + 1}"]
+        if self._read_spans:
+            spans = "; ".join(f"{s['path']}:{s['start']}-{s['end']}"
+                              for s in self._read_spans)
+            head.append(f"已读取区间（候选引用只能使用这些行）：{spans}")
+        head.append("调查记录（时间序，较早记录可能被省略）：")
+        # 预算内从最新往回保留，更早的整条省略。
+        kept: list[str] = []
+        budget = MATERIALS_CHAR_LIMIT - sum(len(p) for p in head) - 200
+        for entry in reversed(self._log):
+            if budget - len(entry) < 0:
+                kept.append("（更早的记录已省略）")
+                break
+            kept.append(entry)
+            budget -= len(entry)
+        return "\n".join(head + list(reversed(kept)))
+
+    # -- 报告组织 --
+
+    def _denied_report(self, response: dict) -> dict:
+        reason = str(response.get("reason") or "unknown")
+        detail = (f"第 {self._round} 轮模型请求未执行（{reason}）："
+                  f"{response.get('error', '')}")
+        # 额度拒绝沿用 budget_exhausted（终态 failed）；其余按不可用记录。
+        stop = "budget_exhausted" if reason == "quota_exhausted" else "model_unavailable"
+        return self._stopped_report(stop, detail)
+
+    def _stopped_report(self, stop_reason: str, detail: str) -> dict:
         return {
             "format_version": REPORT_FORMAT_VERSION,
             "candidates": [],
             "excluded": [],
-            "open_items": [{"kind": "budget_exhausted", "detail": detail}],
-            "coverage": {"note": "无模型响应；工具读取记录见运行覆盖"},
-            "stop_reason": "budget_exhausted",
+            "open_items": [{"kind": "investigation_stopped", "detail": detail}],
+            "coverage": self._coverage("调查中止，未取得模型最终结论"),
+            "stop_reason": stop_reason,
         }
 
-    def _materials(self) -> str:
-        return f"goal: {self._goal}"
+    def _final_report(self, model_report: dict) -> dict:
+        candidates, demoted = self._collect_candidates(model_report.get("candidates"))
+        excluded = self._collect_excluded(model_report.get("excluded"))
+        open_items = []
+        for item in model_report.get("open_items") or []:
+            if isinstance(item, dict):
+                open_items.append({"kind": str(item.get("kind", "open")),
+                                   "detail": str(item.get("detail", item.get("note", "")))})
+            elif isinstance(item, str):
+                open_items.append({"kind": "open", "detail": item})
+        open_items.extend({"kind": "reference_out_of_read", "detail": d} for d in demoted)
+        return {
+            "format_version": REPORT_FORMAT_VERSION,
+            "candidates": candidates,
+            "excluded": excluded,
+            "open_items": open_items,
+            "coverage": self._coverage(str(model_report.get("coverage_note") or "")),
+            "stop_reason": "model_concluded",
+        }
+
+    def _collect_candidates(self, raw) -> tuple[list[dict], list[str]]:
+        out: list[dict] = []
+        demoted: list[str] = []
+        for item in raw or []:
+            if not isinstance(item, dict):
+                demoted.append(f"候选条目不是对象：{item!r}")
+                continue
+            title = str(item.get("title", ""))
+            path = str(item.get("path", ""))
+            try:
+                start, end = int(item.get("start", 0)), int(item.get("end", 0))
+            except (TypeError, ValueError):
+                demoted.append(f"候选「{title}」行号无效")
+                continue
+            if not self._in_read_span(path, start, end):
+                demoted.append(f"候选「{title}」引用 {path}:{start}-{end} 未落在已读取区间，降级为未决")
+                continue
+            entry = {
+                "title": title,
+                "location": {"path": path, "start": start, "end": end},
+                "description": str(item.get("description", "")),
+                "poc": str(item.get("poc", "")),
+                "verification": "未运行验证",
+                "impact": str(item.get("impact", "")),
+                "refs": [{"path": path, "start": start, "end": end}],
+            }
+            if item.get("trace"):
+                entry["trace"] = str(item["trace"])
+            out.append(entry)
+        return out, demoted
+
+    def _collect_excluded(self, raw) -> list[dict]:
+        out: list[dict] = []
+        for item in raw or []:
+            if not isinstance(item, dict):
+                continue
+            entry = {"title": str(item.get("title", "")),
+                     "reason": str(item.get("reason", ""))}
+            path = str(item.get("path", ""))
+            try:
+                start, end = int(item.get("start", 0)), int(item.get("end", 0))
+            except (TypeError, ValueError):
+                start = end = 0
+            if start and self._in_read_span(path, start, end):
+                entry["refs"] = [{"path": path, "start": start, "end": end}]
+            out.append(entry)
+        return out
+
+    def _in_read_span(self, path: str, start: int, end: int) -> bool:
+        return any(s["path"] == path and s["start"] <= start and end <= s["end"]
+                   for s in self._read_spans)
+
+    def _coverage(self, note: str) -> dict:
+        files = sorted({s["path"] for s in self._read_spans})
+        return {"files_read": files, "note": note}
+
+
+def parse_decision(content: str) -> dict | None:
+    """从模型回复提取 JSON 决策对象；无法提取合法对象时返回 None。"""
+    text = content.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text[:4].lower() == "json":
+            text = text[4:]
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        decision = json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+    return decision if isinstance(decision, dict) else None

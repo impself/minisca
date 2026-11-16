@@ -2,14 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import type { InputRef } from 'antd';
 import {
-  BulbOutlined,
-  FolderOpenOutlined,
+  FileZipOutlined,
   MenuFoldOutlined,
   MessageOutlined,
+  MoonOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   SettingOutlined,
+  SunOutlined,
 } from '@ant-design/icons';
 import type { ThemePref } from '../App';
 import type { ScanItem } from '../api';
@@ -36,6 +37,8 @@ interface HistorySidebarProps {
   themePref: ThemePref;
   onThemePref: (pref: ThemePref) => void;
   onOpenSettings: () => void;
+  /** false 时不注册全局快捷键（如设置窗口打开期间，避免焦点穿透到背景页面）。 */
+  searchShortcutEnabled: boolean;
   sidebarStyle: SidebarStyle;
   listError: string | null;
   onRetryList: () => void;
@@ -51,6 +54,7 @@ const statuses = {
 };
 
 const groupOrder: HistoryGroup[] = ['today', 'yesterday', 'week', 'earlier'];
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // 列表宽度有限，用短时间标签把空间让给会话标题；完整时间保留在 title 与辅助说明中。
 function sidebarTime(timestamp: number) {
@@ -74,6 +78,7 @@ export function HistorySidebar({
   themePref,
   onThemePref,
   onOpenSettings,
+  searchShortcutEnabled,
   sidebarStyle,
   listError,
   onRetryList,
@@ -82,8 +87,13 @@ export function HistorySidebar({
   onLoadMore,
 }: HistorySidebarProps) {
   const [query, setQuery] = useState('');
+  const [focusSearch, setFocusSearch] = useState(false);
   const searchRef = useRef<InputRef>(null);
   const timer = useRef<number>(0);
+  const collapsedRef = useRef(collapsed);
+  collapsedRef.current = collapsed;
+  const toggleRef = useRef(onToggle);
+  toggleRef.current = onToggle;
 
   useEffect(() => {
     window.clearTimeout(timer.current);
@@ -94,6 +104,27 @@ export function HistorySidebar({
     timer.current = window.setTimeout(() => onSearch(query), 300);
     return () => window.clearTimeout(timer.current);
   }, [query, onSearch]);
+
+  // Ctrl/⌘ + K：会话栏收起时先展开，渲染后再聚焦搜索框。
+  // 设置窗口打开期间不注册——全局监听会把焦点移到背景页面。
+  useEffect(() => {
+    if (!searchShortcutEnabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'k' || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      if (collapsedRef.current) toggleRef.current();
+      setFocusSearch(true);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [searchShortcutEnabled]);
+
+  useEffect(() => {
+    if (focusSearch && !collapsed) {
+      searchRef.current?.focus({ cursor: 'all' });
+      setFocusSearch(false);
+    }
+  }, [focusSearch, collapsed]);
 
   // 服务端已按创建时间倒序返回（最新会话在第一页），直接分组保持页内顺序。
   const grouped = useMemo(() => {
@@ -107,15 +138,10 @@ export function HistorySidebar({
     return map;
   }, [items]);
 
-  // 按当前实际显示模式翻转，跟随系统时也能切换到相反主题。
-  const cycleTheme = () => {
-    onThemePref(mode === 'light' ? 'dark' : 'light');
-  };
-
   return (
     <div className="ms-navigation">
       <aside className="ms-workspace-rail" aria-label="工作区工具栏">
-        <Tooltip title="MiniSCA 新审查" placement="right">
+        <Tooltip title="MiniSCA" placement="right">
           <button type="button" className="ms-rail-logo" onClick={onNewScan} aria-label="MiniSCA 新审查">
             M
           </button>
@@ -124,22 +150,34 @@ export function HistorySidebar({
           <Tooltip title="新建审查" placement="right">
             <Button type="text" icon={<PlusOutlined />} onClick={onNewScan} aria-label="新建审查" />
           </Tooltip>
-          <Tooltip title="会话列表" placement="right">
+          <Tooltip title={collapsed ? '展开会话列表' : '收起会话列表'} placement="right">
             <Button
               type="text"
               className="ms-rail-active"
               icon={<MessageOutlined />}
               onClick={onToggle}
               aria-label={collapsed ? '展开会话列表' : '收起会话列表'}
+              aria-pressed={!collapsed}
             />
           </Tooltip>
         </div>
         <div className="ms-rail-bottom">
+          {/* 按当前实际显示模式翻转，跟随系统时也能切换到相反主题。 */}
           <Tooltip title={`主题：${mode === 'light' ? '浅色' : '深色'}${themePref === 'system' ? '（跟随系统）' : ''}`} placement="right">
-            <Button type="text" icon={<BulbOutlined />} onClick={cycleTheme} aria-label="切换浅色深色主题" />
+            <Button
+              type="text"
+              icon={mode === 'light' ? <MoonOutlined /> : <SunOutlined />}
+              onClick={() => onThemePref(mode === 'light' ? 'dark' : 'light')}
+              aria-label="切换浅色深色主题"
+            />
           </Tooltip>
           <Tooltip title="设置" placement="right">
             <Button type="text" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置" />
+          </Tooltip>
+          <Tooltip title="本地工作区" placement="right">
+            <button type="button" className="ms-rail-avatar" onClick={onOpenSettings} aria-label="本地工作区设置">
+              M
+            </button>
           </Tooltip>
         </div>
       </aside>
@@ -147,29 +185,24 @@ export function HistorySidebar({
       {!collapsed && (
         <div className={`ms-sidebar ${sidebarStyle === 'compact' ? 'ms-sidebar--compact' : ''}`}>
           <div className="ms-sidebar-top">
-            <Button type="primary" icon={<MessageOutlined />} onClick={onNewScan} className="ms-new-chat">
+            <Button type="primary" icon={<PlusOutlined />} onClick={onNewScan} className="ms-new-chat">
               新建审查
             </Button>
             <Tooltip title="收起会话栏">
               <Button type="text" icon={<MenuFoldOutlined />} onClick={onToggle} aria-label="收起会话栏" />
             </Tooltip>
           </div>
-          <div className="ms-search-row">
-            <Input
-              ref={searchRef}
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索会话"
-              aria-label="搜索会话"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              className="ms-search"
-            />
-          </div>
-          <div className="ms-sidebar-section-title">
-            <span><FolderOpenOutlined /> 审查会话</span>
-            <span className="ms-sidebar-count">{items.length}</span>
-          </div>
+          <Input
+            ref={searchRef}
+            allowClear
+            prefix={<SearchOutlined />}
+            suffix={query ? null : <kbd className="ms-search-kbd">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
+            placeholder="按需求搜索会话"
+            aria-label="按需求搜索会话"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            className="ms-search"
+          />
           {listError && (
             <div className="ms-list-error">
               <span className="ms-list-error-text">{listError}</span>
@@ -200,30 +233,39 @@ export function HistorySidebar({
                         title={<>{item.label}<br />{status.label} · 创建于 {formatTime(item.timestamp)}</>}
                         trigger={['hover', 'focus']}
                         placement="right"
+                        mouseEnterDelay={0.6}
                       >
-                        <div className="ms-history-item" aria-current={selected ? 'page' : undefined}>
-                          <span
-                            className="ms-history-trigger"
-                            role="button"
-                            tabIndex={0}
-                            aria-label={`${item.label}，${status.label}，创建于 ${formatTime(item.timestamp)}`}
-                            onKeyDown={(event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault();
-                                onSelect(item.key);
-                              }
-                            }}
-                            onClick={() => onSelect(item.key)}
-                          >
+                        <div
+                          className="ms-history-item"
+                          role="button"
+                          tabIndex={0}
+                          aria-current={selected ? 'page' : undefined}
+                          aria-label={`${item.label}，${status.label}，创建于 ${formatTime(item.timestamp)}`}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              onSelect(item.key);
+                            }
+                          }}
+                          onClick={() => onSelect(item.key)}
+                        >
+                          <FileZipOutlined className="ms-history-icon" />
+                          <span className="ms-history-body">
                             <span className="ms-history-title">{item.label}</span>
                             <span className="ms-history-meta">
-                              <span className="ms-history-status" style={{ color: status.color }} title={status.label}>
+                              <span className="ms-history-status" style={{ color: status.color }}>
                                 <i className="ms-status-dot" style={{ background: status.color }} />
-                                <span className="ms-history-status-text">{status.label}</span>
+                                {status.label}
                               </span>
-                              <time dateTime={new Date(item.timestamp).toISOString()} title={formatTime(item.timestamp)}>{sidebarTime(item.timestamp)}</time>
                             </span>
                           </span>
+                          <time
+                            dateTime={new Date(item.timestamp).toISOString()}
+                            className="ms-history-time"
+                            aria-label={`创建于 ${formatTime(item.timestamp)}`}
+                          >
+                            {sidebarTime(item.timestamp)}
+                          </time>
                         </div>
                       </Tooltip>
                     );
@@ -251,11 +293,10 @@ export function HistorySidebar({
               </Button>
             )}
           </nav>
-          <button type="button" className="ms-sidebar-account" onClick={onOpenSettings}>
-            <span className="ms-sidebar-avatar">M</span>
-            <span><strong>本地工作区</strong><small>设置与界面偏好</small></span>
-            <SettingOutlined />
-          </button>
+          <div className="ms-sidebar-footer">
+            <span>已加载会话</span>
+            <span className="ms-mono">{items.length}</span>
+          </div>
         </div>
       )}
     </div>

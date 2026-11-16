@@ -208,6 +208,7 @@ export default function App() {
               themePref={themePref}
               onThemePref={setThemePref}
               onOpenSettings={() => setSettingsOpen(true)}
+              searchShortcutEnabled={!settingsOpen}
               sidebarStyle={sidebarStyle}
               listError={listError}
               onRetryList={() => void refreshScans(0)}
@@ -221,6 +222,8 @@ export default function App() {
               <ScanHeader
                 scan={detail}
                 loading={Boolean(selectedId && !detail && !detailError)}
+                sidebarCollapsed={collapsed}
+                onToggleSidebar={() => setCollapsed((value) => !value)}
                 onOpenSettings={() => setSettingsOpen(true)}
               />
             </Layout.Header>

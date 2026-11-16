@@ -159,8 +159,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
                   value={props.chatWidth}
                   onChange={props.onChatWidth}
                   options={[
-                    { value: 'standard', label: '标准 · 750 px' },
-                    { value: 'wide', label: '宽屏 · 900 px' },
+                    { value: 'standard', label: '标准 · 768 px' },
+                    { value: 'wide', label: '宽屏 · 896 px' },
                   ]}
                   aria-label="聊天内容宽度"
                 />

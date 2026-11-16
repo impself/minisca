@@ -1,8 +1,15 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { App as AntApp, Button, Tooltip, Typography } from 'antd';
-import { FileZipOutlined, LockOutlined, PaperClipOutlined, SendOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Dropdown, Tooltip, Typography } from 'antd';
+import {
+  ArrowUpOutlined,
+  FileZipOutlined,
+  LockOutlined,
+  PaperClipOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import { Attachments, Sender } from '@ant-design/x';
 import { ApiError, createScan } from '../api';
+import { starterPrompts } from '../prompts';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
@@ -115,9 +122,9 @@ export function Composer({
         onKeyDown={handleKeyDown}
         submitType={false}
         disabled={submitting}
-        autoSize={{ minRows: 1, maxRows: 6 }}
+        autoSize={{ minRows: 2, maxRows: 9 }}
         placeholder={allowAttachment
-          ? '描述这次审查的重点，或添加 ZIP 源码包…'
+          ? '输入审查需求，或将 ZIP 源码包拖拽到此处…'
           : '补充这条审查的备注或后续需求…'}
         className="ms-composer-input"
         classNames={{ input: 'ms-sender-input', footer: 'ms-sender-footer' }}
@@ -144,7 +151,7 @@ export function Composer({
                 <Tooltip title="添加 ZIP 源码包">
                   <label
                     aria-label="选择 ZIP 压缩包"
-                    className="ms-composer-attach"
+                    className="ms-tool-button"
                     tabIndex={0}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter' || event.key === ' ') {
@@ -167,34 +174,62 @@ export function Composer({
                   </label>
                 </Tooltip>
               )}
-              <span className="ms-composer-scope">
+              <Dropdown
+                disabled={submitting}
+                trigger={['click']}
+                placement="topLeft"
+                menu={{
+                  items: starterPrompts.map((item) => ({
+                    key: item.title,
+                    icon: item.icon,
+                    label: item.title,
+                  })),
+                  onClick: ({ key }) => {
+                    onPromptChange(starterPrompts.find((item) => item.title === key)!.prompt);
+                  },
+                }}
+              >
+                <button
+                  type="button"
+                  className="ms-tool-chip"
+                  aria-label="选择审查重点模板"
+                  disabled={submitting}
+                >
+                  <ThunderboltOutlined />审查重点
+                </button>
+              </Dropdown>
+              <span className="ms-tool-chip ms-tool-chip--static">
                 {allowAttachment ? <LockOutlined /> : <FileZipOutlined />}
                 {allowAttachment ? '整个源码快照' : '快照已固定'}
               </span>
             </div>
-            <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : '发送'}>
-              <Button
-                type="primary"
-                className="ms-composer-send"
-                icon={<SendOutlined />}
-                disabled={sendDisabled}
-                loading={submitting}
-                aria-label="发送"
-                onClick={() => void submit()}
-              />
-            </Tooltip>
+            <div className="ms-composer-send-area">
+              <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
+              <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : '发送'}>
+                <Button
+                  type="primary"
+                  className="ms-composer-send"
+                  icon={<ArrowUpOutlined />}
+                  disabled={sendDisabled}
+                  loading={submitting}
+                  aria-label="发送"
+                  onClick={() => void submit()}
+                />
+              </Tooltip>
+            </div>
           </div>
         }
       />
-      <div className="ms-composer-bottom">
-        <span>{sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}</span>
-        <span>{allowAttachment ? 'ZIP 最大 100 MiB' : '补充内容仅作为当前页面草稿'}</span>
-      </div>
       {(localIssue || error) && (
         <Typography.Text type="danger" className="ms-composer-error" role="alert">
           {error ?? localIssue}
         </Typography.Text>
       )}
+      <div className="ms-composer-bottom">
+        {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
+        {' · '}
+        {allowAttachment ? 'ZIP 最大 100 MiB，分析范围为整个快照' : '补充内容仅作为当前页面草稿'}
+      </div>
     </div>
   );
 }

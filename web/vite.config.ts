@@ -5,6 +5,9 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => ({
   plugins: [react()],
   server: {
+    // 只监听本机回环：Go API 无身份校验，开发端口对局域网开放会把
+    // 会话与报告暴露给同网段设备。
+    host: '127.0.0.1',
     port: 5173,
     proxy: {
       '/api': loadEnv(mode, '.', 'MINISCA_').MINISCA_DEV_API || 'http://127.0.0.1:8080',

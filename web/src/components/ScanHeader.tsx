@@ -1,5 +1,12 @@
 import { Button, Tooltip, Typography } from 'antd';
-import { LoadingOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import {
+  DatabaseOutlined,
+  LoadingOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  SafetyCertificateOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import type { ScanDetail } from '../api';
 
 const importStatus = {
@@ -11,37 +18,56 @@ const importStatus = {
 interface ScanHeaderProps {
   scan: ScanDetail | null;
   loading: boolean;
+  sidebarCollapsed: boolean;
+  onToggleSidebar: () => void;
   onOpenSettings: () => void;
 }
 
-export function ScanHeader({ scan, loading, onOpenSettings }: ScanHeaderProps) {
+export function ScanHeader({ scan, loading, sidebarCollapsed, onToggleSidebar, onOpenSettings }: ScanHeaderProps) {
   const status = scan ? importStatus[scan.import_status] : null;
+  const title = loading ? '正在打开会话…' : scan?.goal || (scan ? '未填写需求的审查' : '新审查');
   return (
     <div className="ms-scan-header">
       <div className="ms-scan-heading">
-        <span className="ms-header-mark"><SafetyCertificateOutlined /></span>
-        <Tooltip title={scan?.goal || (loading ? '正在打开会话' : '新审查')} trigger={['hover', 'focus']}>
+        <Tooltip title={sidebarCollapsed ? '展开会话栏' : '收起会话栏'}>
+          <Button
+            type="text"
+            className="ms-header-icon"
+            icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            onClick={onToggleSidebar}
+            aria-label={sidebarCollapsed ? '展开会话栏' : '收起会话栏'}
+          />
+        </Tooltip>
+        <Tooltip title={title} trigger={['hover', 'focus']}>
           <Typography.Text strong className="ms-scan-title" ellipsis tabIndex={0}>
-            {loading ? '正在打开会话…' : scan?.goal || '新审查'}
+            {title}
           </Typography.Text>
         </Tooltip>
         {loading && <LoadingOutlined className="ms-header-loading" />}
+        <span className="ms-agent-badge">
+          <SafetyCertificateOutlined />
+          MiniSCA 审查 Agent
+        </span>
+        {scan?.snapshot_digest && (
+          <Tooltip title={<>快照摘要<br /><span className="ms-mono">{scan.snapshot_digest}</span></>}>
+            <span className="ms-model-pill" tabIndex={0}>
+              <DatabaseOutlined />
+              <span className="ms-mono">{scan.snapshot_digest.slice(0, 8)}</span>
+              {scan.file_count !== undefined && <span className="ms-model-pill-meta ms-mono">{scan.file_count} 文件</span>}
+            </span>
+          </Tooltip>
+        )}
+      </div>
+      <div className="ms-header-actions">
         {status && (
           <span className="ms-header-status" style={{ color: status.color }}>
             <i className="ms-status-dot" style={{ background: status.color }} />
             {status.text}
           </span>
         )}
-        {scan && scan.runs.length > 0 && <span className="ms-header-run">{scan.runs[0].status}</span>}
-      </div>
-      <div className="ms-header-actions">
-        <span className="ms-header-badge"><i className="ms-status-dot" />本地工作区</span>
-        <span className="ms-header-divider" />
-        <Button type="text" className="ms-agent-button" icon={<SafetyCertificateOutlined />} onClick={onOpenSettings}>
-          MiniSCA Agent
-        </Button>
+        {scan && scan.runs.length > 0 && <span className="ms-header-run ms-mono">运行 {scan.runs[0].status}</span>}
         <Tooltip title="设置">
-          <Button type="text" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置" />
+          <Button type="text" className="ms-header-icon" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置" />
         </Tooltip>
       </div>
     </div>

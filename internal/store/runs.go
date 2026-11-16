@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // RunReportResult 是 FinishRunReport 终态事务的输出。
@@ -127,8 +130,11 @@ func (s *Store) RunReportForScan(ctx context.Context, scanID, runID string) (str
 	err := s.pool.QueryRow(ctx,
 		`SELECT jsonb_pretty(to_jsonb(r)) FROM review_runs r
 		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`, runID, scanID).Scan(&out)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("run report %s in scan %s: %w", runID, scanID, ErrEvidenceNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("run report %s in scan %s: %w", runID, scanID, err)
 	}
 	return out, nil
 }

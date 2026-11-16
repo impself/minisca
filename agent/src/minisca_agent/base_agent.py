@@ -167,7 +167,8 @@ class BaseAgent:
         # 记录实际授权区间（截断后可能与请求不同），报告引用以此为准。
         span = {"path": str(result.get("path", "")),
                 "start": int(result.get("start", 0)),
-                "end": int(result.get("end", 0))}
+                "end": int(result.get("end", 0)),
+                "evidence_id": str(result.get("evidence_id", ""))}
         self._read_spans.append(span)
         lines = result.get("lines") or []
         numbered = "\n".join(f"{span['start'] + i:>6}\t{text}"
@@ -262,7 +263,7 @@ class BaseAgent:
                 "poc": str(item.get("poc", "")),
                 "verification": "未运行验证",
                 "impact": str(item.get("impact", "")),
-                "refs": [{"path": path, "start": start, "end": end}],
+                "refs": self._refs_for(path, start, end),
             }
             if item.get("trace"):
                 entry["trace"] = str(item["trace"])
@@ -282,13 +283,22 @@ class BaseAgent:
             except (TypeError, ValueError):
                 start = end = 0
             if start and self._in_read_span(path, start, end):
-                entry["refs"] = [{"path": path, "start": start, "end": end}]
+                entry["refs"] = self._refs_for(path, start, end)
             out.append(entry)
         return out
 
     def _in_read_span(self, path: str, start: int, end: int) -> bool:
         return any(s["path"] == path and s["start"] <= start and end <= s["end"]
                    for s in self._read_spans)
+
+    def _refs_for(self, path: str, start: int, end: int) -> list[dict]:
+        """构造引用并附带读取凭证（evidence_id）：引用可回查的根据。"""
+        ref = {"path": path, "start": start, "end": end}
+        for s in self._read_spans:
+            if s["path"] == path and s["start"] <= start and end <= s["end"] and s.get("evidence_id"):
+                ref["evidence_id"] = s["evidence_id"]
+                break
+        return [ref]
 
     def _coverage(self, note: str) -> dict:
         files = sorted({s["path"] for s in self._read_spans})

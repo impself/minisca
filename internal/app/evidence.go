@@ -32,7 +32,8 @@ func (s *Service) EvidenceDetail(ctx context.Context, taskID, evidenceID string)
 		return store.Evidence{}, nil, 0, err
 	}
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil || details.Task.SourceDigest == nil {
-		return store.Evidence{}, nil, 0, fmt.Errorf("任务 %s 的源码尚未就绪", taskID)
+		// 导入中/失败的会话没有快照，证据一律按不可查处理（404）。
+		return store.Evidence{}, nil, 0, ErrEvidenceUnavailable
 	}
 	ev, err := s.Store.GetEvidence(ctx, evidenceID)
 	if err != nil || ev.SnapshotDigest != *details.Task.SourceDigest {
@@ -60,9 +61,12 @@ func (s *Service) EvidenceDetail(ctx context.Context, taskID, evidenceID string)
 		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s 不是文本", ErrEvidenceDrift, ev.Path)
 	}
 	text := strings.TrimSuffix(string(raw), "\n")
-	all := strings.Split(text, "\n")
-	for i, line := range all {
-		all[i] = strings.TrimSuffix(line, "\r")
+	var all []string
+	if text != "" {
+		all = strings.Split(text, "\n")
+		for i, line := range all {
+			all[i] = strings.TrimSuffix(line, "\r")
+		}
 	}
 	if ev.StartLine < 1 || ev.EndLine > len(all) {
 		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s 行区间失效", ErrEvidenceDrift, ev.Path)

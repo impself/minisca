@@ -13,7 +13,8 @@ import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime, runStatusView } from '../format';
 import { presetIcon, usePresets } from '../presets';
-import { ApiError, createSampleScan, type ScanDetail } from '../api';
+import { ApiError, createSampleScan, type EvidenceDetail, type ScanDetail } from '../api';
+import { EvidencePanel, ReportView } from './ReportView';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import type { SendKey } from './SettingsPanel';
 
@@ -91,7 +92,7 @@ function roundSummary(payload: Record<string, unknown>): string {
 const clock = (value: string | number) =>
   new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
-function CopyButton({ text, label, showLabel = false }: { text: string; label: string; showLabel?: boolean }) {
+export function CopyButton({ text, label, showLabel = false }: { text: string; label: string; showLabel?: boolean }) {
   const { message } = AntApp.useApp();
   const [copied, setCopied] = useState(false);
 
@@ -201,6 +202,7 @@ export function ChatWorkspace({
     { name: 'tokenvault', label: 'tokenvault', lang: 'Java', desc: '令牌保险箱' },
   ];
   const [sampleLoading, setSampleLoading] = useState<string | null>(null);
+  const [evidenceDetail, setEvidenceDetail] = useState<EvidenceDetail | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
@@ -430,6 +432,13 @@ export function ChatWorkspace({
                           })}
                         </div>
                       )}
+                      {detail.runs
+                        .filter((run) => run.status === 'completed')
+                        .slice(0, 1)
+                        .map((run) => (
+                          <ReportView key={run.id} scanId={detail.id} runId={run.id} onOpenRef={setEvidenceDetail} />
+                        ))}
+                      <EvidencePanel detail={evidenceDetail} onClose={() => setEvidenceDetail(null)} />
                       <div className="ms-events">
                         <div className="ms-events-head">
                           <span>执行记录</span>

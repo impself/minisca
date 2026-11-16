@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Evidence 是一次原文读取的可回查记录。
@@ -42,8 +44,11 @@ func (s *Store) GetEvidence(ctx context.Context, evidenceID string) (Evidence, e
 	)
 	var e Evidence
 	err := row.Scan(&e.ID, &e.SnapshotDigest, &e.Path, &e.StartLine, &e.EndLine, &e.ContentSHA256)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return Evidence{}, fmt.Errorf("get evidence %s: %w", evidenceID, ErrEvidenceNotFound)
+	}
+	if err != nil {
+		return Evidence{}, fmt.Errorf("get evidence %s: %w", evidenceID, err)
 	}
 	return e, nil
 }

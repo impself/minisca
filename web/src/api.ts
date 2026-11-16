@@ -152,6 +152,94 @@ export async function createScan(
   };
 }
 
+// RunReport 是一次运行的持久原始报告（run 行含 report 字段）。
+export interface RunReport {
+  run: {
+    id: string;
+    status: string;
+    model: string;
+    started_at: string;
+    finished_at?: string;
+    report: ScanReportBody | null;
+  };
+  model_calls: Array<{
+    call_id: string;
+    status: string;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+  }>;
+}
+
+export interface ScanReportBody {
+  format_version: string;
+  stop_reason: string;
+  candidates: ReportCandidate[];
+  excluded: Array<{ title: string; reason: string; refs?: ReportRef[] }>;
+  open_items: Array<{ kind: string; detail: string }>;
+  coverage: { files_read?: string[]; note?: string };
+}
+
+export interface ReportCandidate {
+  title: string;
+  location: { path: string; start: number; end: number };
+  description?: string;
+  poc?: string;
+  verification?: string;
+  impact?: string;
+  trace?: string;
+  refs?: ReportRef[];
+}
+
+export interface ReportRef {
+  path: string;
+  start: number;
+  end: number;
+  evidence_id?: string;
+}
+
+export interface EvidenceDetail {
+  evidence_id: string;
+  path: string;
+  start: number;
+  end: number;
+  total_lines: number;
+  sha256: string;
+  lines: string[];
+}
+
+// getReport 读取一次运行的持久报告（只查询，不触发执行）。
+export async function getReport(scanId: string, runId: string): Promise<RunReport> {
+  const data = await getJSON(
+    `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`,
+    (data) => {
+      if (!isObject(data)) throw new ApiError('invalid_response', '报告响应无效', 0);
+      return data;
+    },
+  );
+  return data as unknown as RunReport;
+}
+
+// getEvidence 按证据编号回查授权原文与行号。
+export async function getEvidence(scanId: string, evidenceId: string): Promise<EvidenceDetail> {
+  return getJSON(
+    `/api/scans/${encodeURIComponent(scanId)}/evidence/${encodeURIComponent(evidenceId)}`,
+    (data) => {
+      if (!isObject(data) || typeof data.path !== 'string' || !Array.isArray(data.lines)) {
+        throw new ApiError('invalid_response', '证据响应无效', 0);
+      }
+      return {
+        evidence_id: requireString(data, 'evidence_id'),
+        path: requireString(data, 'path'),
+        start: typeof data.start === 'number' ? data.start : 0,
+        end: typeof data.end === 'number' ? data.end : 0,
+        total_lines: typeof data.total_lines === 'number' ? data.total_lines : 0,
+        sha256: requireString(data, 'sha256'),
+        lines: data.lines.map(String),
+      };
+    },
+  );
+}
+
 // createSampleScan 从服务端公开样例一键导入（重复请求返回原任务）。
 export async function createSampleScan(sample: string, goal = ''): Promise<CreateScanResult> {
   const resp = await fetch('/api/scans/sample', {

@@ -50,6 +50,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans/:id", a.scanDetails)
 	r.GET("/api/scans/:id/events", a.scanEvents)
 	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
+	r.GET("/api/scans/:id/evidence/:evidence_id", a.scanEvidence)
 	serveStatic(r)
 	return r
 }

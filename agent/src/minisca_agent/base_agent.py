@@ -12,7 +12,7 @@ from . import protocol
 
 REPORT_FORMAT_VERSION = "1"
 MAX_MODEL_ROUNDS = 4  # 防止调查失控的轮次上限；调用登记与用量结算在 Go
-MATERIALS_CHAR_LIMIT = 100_000  # 每轮材料字符上限（协议单消息 ≤1MiB）
+MATERIALS_BYTE_LIMIT = 150_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
 SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一个源码快照并给出可核对的结论。
@@ -22,7 +22,7 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 一、继续调查（发起工具行动）：
 {"actions": [
   {"tool": "tree", "offset": 0, "limit": 100},
-  {"tool": "search", "needle": "要找的字符串", "limit": 50},
+  {"tool": "search", "needle": "要找的字符串", "from_path": "", "from_line": 1, "limit": 50},
   {"tool": "read", "path": "相对路径", "start": 1, "end": 120}
 ], "note": "本轮调查目的（一句话）"}
 
@@ -44,7 +44,8 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 
 调查规则：
 - 先用 tree 了解文件布局，再按目标 search/read；read 建议每次不超过 200 行。
-- 候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行。
+- search 结果超过一页时，返回的 from_path/from_line 是继续位置；下一次 search 带上这两个参数即可看到后续命中。
+- 候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行；排除项必须引用读到的保护措施。
 - 跨文件问题把链路写进 trace（含各文件的行号）。
 - 证据不足的问题写进 open_items，不要虚构候选；没有发现时 candidates 为空数组。
 - 路径与代码标识符保持英文原文，说明用中文。
@@ -72,9 +73,6 @@ class BaseAgent:
                 self._report_round(status="denied", error=str(response.get("reason") or "unknown"))
                 return self._denied_report(response)
             content = str(response.get("content") or "")
-            reasoning = str(response.get("reasoning") or "")
-            if reasoning:
-                self._log.append(f"[模型思考] {reasoning[:600]}")
             decision = parse_decision(content)
             if decision is None:
                 if self._round < MAX_MODEL_ROUNDS:
@@ -87,7 +85,7 @@ class BaseAgent:
                 return self._stopped_report("format_error",
                                             f"第 {self._round} 轮模型回复无法解析为行动 JSON"
                                             f"（前 300 字符：{content[:300]!r}）")
-            note = str(decision.get("note", ""))
+            note = str(decision.get("note") or "")
             if isinstance(decision.get("report"), dict):
                 self._report_round(status="concluded", note=note)
                 return self._final_report(decision["report"])
@@ -105,8 +103,7 @@ class BaseAgent:
             self._log.append(f"—— 第 {self._round} 轮：{note or '（模型未注明目的）'}")
             self._run_actions(actions)
             self._report_round(status="ok", note=note, actions=actions,
-                               usage=response.get("usage"),
-                               reasoning_excerpt=reasoning[:600] or None)
+                               usage=response.get("usage"))
         self._report_round(status="rounds_exhausted", error="轮次用尽")
         return self._stopped_report("rounds_exhausted",
                                     f"调查轮次用尽（{MAX_MODEL_ROUNDS} 轮），未取得模型最终报告")
@@ -159,16 +156,23 @@ class BaseAgent:
 
     def _act_search(self, action: dict) -> str:
         result = self._tools.search(str(action.get("needle", "")),
+                                    from_path=str(action.get("from_path", "")),
+                                    from_line=int(action.get("from_line", 1)),
                                     limit=int(action.get("limit", 50)))
         if not self._tools.ok(result):
             return f"[search 失败] {result.get('error', '')}"
         hits = result.get("hits") or []
         shown = hits[:HITS_LIMIT]
         listing = "\n".join(
-            f"{hit.get('path', '')}:{hit.get('line', '?')}: {str(hit.get('text', ''))[:160]}"
+            f"{hit.get('path', '')}:{hit.get('line', '?')}: {str(hit.get('snippet', ''))}"
             for hit in shown)
-        more = f"\n（其余 {len(hits) - len(shown)} 条省略）" if len(hits) > len(shown) else ""
-        return f"search {str(action.get('needle', ''))!r}（{len(hits)} 处）:\n{listing}{more}"
+        tail = ""
+        if len(hits) > len(shown):
+            tail += f"\n（其余 {len(hits) - len(shown)} 条省略）"
+        if result.get("has_more"):
+            tail += (f"\n（结果未完，续查：from_path={result.get('next_path', '')}、"
+                     f"from_line={result.get('next_line', 1)}）")
+        return f"search {str(action.get('needle', ''))!r}（{len(hits)} 处）:\n{listing}{tail}"
 
     def _act_read(self, action: dict) -> str:
         result = self._tools.read(str(action.get("path", "")),
@@ -201,15 +205,16 @@ class BaseAgent:
                               for s in self._read_spans)
             head.append(f"已读取区间（候选引用只能使用这些行）：{spans}")
         head.append("调查记录（时间序，较早记录可能被省略）：")
-        # 限额内从最新往回保留，更早的整条省略。
+        # 字节限额内从最新往回保留，更早的整条省略（UTF-8 计字节，中文
+        # 等多字节字符按实际编码长度计）。
         kept: list[str] = []
-        remaining = MATERIALS_CHAR_LIMIT - sum(len(p) for p in head) - 200
+        remaining = MATERIALS_BYTE_LIMIT - sum(len(p.encode("utf-8")) for p in head) - 200
         for entry in reversed(self._log):
-            if remaining - len(entry) < 0:
+            if remaining - len(entry.encode("utf-8")) < 0:
                 kept.append("（更早的记录已省略）")
                 break
             kept.append(entry)
-            remaining -= len(entry)
+            remaining -= len(entry.encode("utf-8"))
         return "\n".join(head + list(reversed(kept)))
 
     # -- 报告组织 --
@@ -232,7 +237,7 @@ class BaseAgent:
 
     def _final_report(self, model_report: dict) -> dict:
         candidates, demoted = self._collect_candidates(model_report.get("candidates"))
-        excluded = self._collect_excluded(model_report.get("excluded"))
+        excluded, unverified = self._collect_excluded(model_report.get("excluded"))
         open_items = []
         for item in model_report.get("open_items") or []:
             if isinstance(item, dict):
@@ -241,6 +246,7 @@ class BaseAgent:
             elif isinstance(item, str):
                 open_items.append({"kind": "open", "detail": item})
         open_items.extend({"kind": "reference_out_of_read", "detail": d} for d in demoted)
+        open_items.extend(unverified)
         return {
             "format_version": REPORT_FORMAT_VERSION,
             "candidates": candidates,
@@ -281,22 +287,27 @@ class BaseAgent:
             out.append(entry)
         return out, demoted
 
-    def _collect_excluded(self, raw) -> list[dict]:
+    def _collect_excluded(self, raw) -> tuple[list[dict], list[dict]]:
+        """排除项必须有可核对的已读引用；缺依据的降级为未决事项。"""
         out: list[dict] = []
+        unverified: list[dict] = []
         for item in raw or []:
             if not isinstance(item, dict):
                 continue
-            entry = {"title": str(item.get("title", "")),
-                     "reason": str(item.get("reason", ""))}
+            title = str(item.get("title", ""))
             path = str(item.get("path", ""))
             try:
                 start, end = int(item.get("start", 0)), int(item.get("end", 0))
             except (TypeError, ValueError):
                 start = end = 0
-            if start and self._in_read_span(path, start, end):
-                entry["refs"] = self._refs_for(path, start, end)
-            out.append(entry)
-        return out
+            if not start or not self._in_read_span(path, start, end):
+                unverified.append({"kind": "missing_evidence",
+                                   "detail": f"排除项「{title}」缺少可核对的已读源码引用，待核查"})
+                continue
+            out.append({"title": title,
+                        "reason": str(item.get("reason", "")),
+                        "refs": self._refs_for(path, start, end)})
+        return out, unverified
 
     def _in_read_span(self, path: str, start: int, end: int) -> bool:
         return any(s["path"] == path and s["start"] <= start and end <= s["end"]

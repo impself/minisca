@@ -27,7 +27,7 @@ class Channel:
     def __init__(self, on_message) -> None:
         self._on_message = on_message
         self._identity: dict[str, str] = {}
-        self._pending: dict[str, queue_slot] = {}
+        self._pending: dict[str, QueueSlot] = {}
         self._lock = threading.Lock()
         self._closed = False
 
@@ -41,7 +41,7 @@ class Channel:
     def call(self, type_: str, timeout: float = 60.0, **fields) -> dict:
         """发出一条请求并等待同 request_id 的应答。"""
         request_id = uuid.uuid4().hex
-        slot = queue_slot()
+        slot = QueueSlot()
         with self._lock:
             if self._closed:
                 raise ProtocolError("channel closed")
@@ -126,7 +126,7 @@ def read_message(line: str) -> dict | None:
     return message
 
 
-class queue_slot:
+class QueueSlot:
     """一次请求的等待槽；wait/deliver 跨线程交接。"""
 
     def __init__(self) -> None:

@@ -53,7 +53,7 @@ def main() -> int:
     reader.start()
 
     # check 模式的探针线程结束时整个进程随之退出；run 模式由 run.finish
-    # 或 cancel 决定（S20）。stdin 关闭同样结束。
+    # 或 cancel 决定。stdin 关闭同样结束。
     while reader.is_alive():
         reader.join(timeout=0.5)
         if pipeline_holder and pipeline_holder[0].done():

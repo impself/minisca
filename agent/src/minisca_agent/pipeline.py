@@ -10,7 +10,7 @@ from .llm_client import LLMClient
 
 
 class ScanPipeline:
-    """组装阶段：check 模式跑工具与环境探针；run 模式跑调查循环（S20）。"""
+    """组装阶段：check 模式跑工具与环境探针；run 模式跑调查循环。"""
 
     def __init__(self, channel: protocol.Channel, start_message: dict) -> None:
         self._channel = channel
@@ -19,7 +19,7 @@ class ScanPipeline:
         self._llm = LLMClient(channel)
         self._finished = False
 
-    # -- check 模式（S15/S16）：工具探针与环境自检 --
+    # -- check 模式：工具探针与环境自检 --
 
     def run_check_probes(self) -> dict:
         results = {}
@@ -84,7 +84,7 @@ class ScanPipeline:
         try:
             report = agent.run()
             protocol.log("report ready, saving checkpoint")
-            # S19：把实际调查状态（用户目标、调查过程、报告草稿）经
+            # 把实际调查状态（用户目标、调查过程、报告草稿）经
             # checkpoint.save 提交，Go 校验身份后保存确认。
             saved = self._channel.call(
                 "checkpoint.save",
@@ -108,20 +108,12 @@ class ScanPipeline:
         finally:
             self._finished = True
 
-    def save_checkpoint(self, request: dict) -> None:
-        self._channel.reply(request, "error", code="not_ready", message="S19 检查点探针在 check 模式")
-
-    def submit_report(self, request: dict) -> None:
-        self._channel.reply(request, "error", code="not_ready",
-                            message="报告提交由 run 循环发起")
-
-    def finish(self, request: dict) -> None:
         self._channel.reply(request, "error", code="not_ready",
                             message="结束申请由 run 循环发起")
 
 
 def env_probe() -> dict:
-    """S16 环境变量自检：密钥、数据库凭据类变量不得进入本进程。"""
+    """环境变量自检：密钥、数据库凭据类变量不得进入本进程。"""
     forbidden_prefixes = ("MINISCA_API", "MINISCA_PG", "PGPASSWORD", "AWS_", "OPENAI_", "ANTHROPIC_")
     leaked = [key for key in os.environ if key.upper().startswith(forbidden_prefixes)]
     return {"ok": not leaked, "leaked": leaked}

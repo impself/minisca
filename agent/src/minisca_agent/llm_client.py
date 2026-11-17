@@ -18,5 +18,4 @@ class LLMClient:
                                   purpose=purpose,
                                   instruction=instruction, materials=materials)
 
-    def ok(self, response: dict) -> bool:
         return bool(response.get("ok"))

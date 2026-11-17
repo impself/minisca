@@ -95,8 +95,15 @@ export function HistorySidebar({
   const toggleRef = useRef(onToggle);
   toggleRef.current = onToggle;
 
+  // 首屏列表由 App 统一拉取；这里只响应用户输入的变化，空查询清空时
+  // 才触发一次刷新，避免挂载时重复请求。
+  const mounted = useRef(false);
   useEffect(() => {
     window.clearTimeout(timer.current);
+    if (!mounted.current) {
+      mounted.current = true;
+      return;
+    }
     if (query === '') {
       onSearch('');
       return;
@@ -272,7 +279,7 @@ export function HistorySidebar({
                   })}
                 </section>
               ))}
-            {items.length === 0 && !loading && (
+            {items.length === 0 && !loading && !listError && (
               <div className="ms-history-empty">
                 <MessageOutlined />
                 <p>{query ? `没有匹配“${query}”的会话` : '还没有审查会话'}</p>

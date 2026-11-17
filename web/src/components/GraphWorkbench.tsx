@@ -1,0 +1,151 @@
+import { useMemo, useState } from 'react';
+import { Button, Empty, Tooltip } from 'antd';
+import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import type { ReportRef, RunReport } from '../api';
+import { GraphCanvas, type GraphEdgeSpec } from './GraphCanvas';
+import { GraphFileTree, type GraphFileSpec } from './GraphFileTree';
+import { GraphDetail } from './GraphDetail';
+
+// GraphWorkbench 图谱模式：同一份持久报告的并列视图。候选在右列、
+// 文件在左列，连边表达"候选引用了哪些文件的哪些区间"。所有交互只读
+// 已保存数据；证据原文按需懒加载（唯一网络请求）。
+export function GraphWorkbench({ scanId, report }: { scanId: string; report: RunReport }) {
+  const rep = report.run.report!;
+  const [selectedCandidate, setSelectedCandidate] = useState<number | null>(null);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [activeRef, setActiveRef] = useState<ReportRef | null>(null);
+  const [focusFile, setFocusFile] = useState<{ path: string; nonce: number } | null>(null);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+
+  // coverage.files → 文件规格；旧报告（只有 files_read 概要）回退为
+  // 无行数、无读取状态的文件名清单。
+  const files = useMemo<GraphFileSpec[]>(() => {
+    if (rep.coverage.files && rep.coverage.files.length > 0) {
+      return rep.coverage.files.map((file) => ({
+        path: file.path,
+        state: file.role === 'denied'
+          ? 'denied'
+          : file.unread_reason ? 'unread' : file.partial ? 'partial' : 'full',
+        readLines: file.read_lines,
+        totalLines: file.total_lines,
+        candidateCount: 0,
+        ranges: file.ranges,
+      }));
+    }
+    return (rep.coverage.files_read ?? []).map((path) => ({
+      path,
+      state: 'unknown' as const,
+      readLines: 0,
+      totalLines: 0,
+      candidateCount: 0,
+      ranges: [],
+    }));
+  }, [rep]);
+
+  // 候选 → 引用文件的连边；refs 缺失时回退到候选主位置。
+  const edges = useMemo<GraphEdgeSpec[]>(() => {
+    const list: GraphEdgeSpec[] = [];
+    rep.candidates.forEach((candidate, index) => {
+      const refs: ReportRef[] = candidate.refs?.length
+        ? candidate.refs
+        : [{ path: candidate.location.path, start: candidate.location.start, end: candidate.location.end }];
+      for (const ref of refs) {
+        list.push({ candIndex: index, filePath: ref.path, hasEvidence: Boolean(ref.evidence_id) });
+      }
+    });
+    return list;
+  }, [rep]);
+
+  const { countedFiles, relatedPaths } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const related = new Set<string>();
+    for (const edge of edges) {
+      counts.set(edge.filePath, (counts.get(edge.filePath) ?? 0) + 1);
+      related.add(edge.filePath);
+    }
+    return {
+      countedFiles: files.map((file) => ({ ...file, candidateCount: counts.get(file.path) ?? 0 })),
+      relatedPaths: related,
+    };
+  }, [files, edges]);
+
+  const candidate = selectedCandidate != null ? rep.candidates[selectedCandidate] : null;
+
+  const handleSelectCandidate = (index: number | null) => {
+    setSelectedCandidate(index);
+    setSelectedFile(null);
+    setActiveRef(null);
+  };
+
+  const handleSelectFile = (path: string | null) => {
+    setSelectedFile(path);
+    setSelectedCandidate(null);
+  };
+
+  const handleTreeSelect = (path: string) => {
+    setSelectedFile(path);
+    setSelectedCandidate(null);
+    setFocusFile((current) => ({ path, nonce: (current?.nonce ?? 0) + 1 }));
+  };
+
+  return (
+    <div className="ms-graph">
+      <div className={`ms-graph-side ms-graph-side--left${leftOpen ? '' : ' ms-graph-side--closed'}`}>
+        <GraphFileTree
+          files={countedFiles}
+          relatedPaths={relatedPaths}
+          selectedFile={selectedFile}
+          onSelect={handleTreeSelect}
+        />
+      </div>
+      <div className="ms-graph-main">
+        {rep.candidates.length === 0 ? (
+          <div className="ms-graph-empty">
+            <Empty description="本次运行没有产出候选，图谱没有可展示的节点。" />
+            <p className="ms-chat-meta">切换上方「清单」查看覆盖明细与未决项。</p>
+          </div>
+        ) : (
+          <GraphCanvas
+            files={countedFiles}
+            candidates={rep.candidates}
+            edges={edges}
+            selectedCandidate={selectedCandidate}
+            selectedFile={selectedFile}
+            focusFile={focusFile}
+            onSelectCandidate={handleSelectCandidate}
+            onSelectFile={handleSelectFile}
+          />
+        )}
+        <div className="ms-graph-toggles">
+          <Tooltip title={leftOpen ? '收起文件面板' : '展开文件面板'} placement="right">
+            <Button
+              type="text"
+              size="small"
+              icon={leftOpen ? <LeftOutlined /> : <RightOutlined />}
+              onClick={() => setLeftOpen((open) => !open)}
+              aria-label={leftOpen ? '收起文件面板' : '展开文件面板'}
+            />
+          </Tooltip>
+          <Tooltip title={rightOpen ? '收起详情面板' : '展开详情面板'} placement="right">
+            <Button
+              type="text"
+              size="small"
+              icon={rightOpen ? <RightOutlined /> : <LeftOutlined />}
+              onClick={() => setRightOpen((open) => !open)}
+              aria-label={rightOpen ? '收起详情面板' : '展开详情面板'}
+            />
+          </Tooltip>
+        </div>
+      </div>
+      <div className={`ms-graph-side ms-graph-side--right${rightOpen ? '' : ' ms-graph-side--closed'}`}>
+        <GraphDetail
+          scanId={scanId}
+          candidate={candidate}
+          activeRef={activeRef}
+          onRefSelect={setActiveRef}
+        />
+      </div>
+    </div>
+  );
+}

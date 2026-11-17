@@ -7,7 +7,7 @@ import {
   StarOutlined,
 } from '@ant-design/icons';
 
-// E04 审查预设：仅为用户可见的默认需求文本，选择即填入主输入框；
+// 审查预设：仅为用户可见的默认需求文本，选择即填入主输入框；
 // 预置四项，支持新建、编辑与删除（浏览器本地保存）。预设不改变读取
 // 权限与调查行为，也不与服务端状态耦合。
 
@@ -56,18 +56,24 @@ export const defaultPresets: ReviewPreset[] = [
   {
     iconKey: 'secret',
     title: '敏感信息',
-    description: '硬编码密钥、日志泄露与敏感数据落盘',
-    prompt: '请审阅敏感信息处理：硬编码密钥与凭据、日志中的敏感字段、敏感数据落盘与传输保护，逐条列出证据。',
+    description: '硬编码密钥、日志泄露与敏感数据保存',
+    prompt: '请审阅敏感信息处理：硬编码密钥与凭据、日志中的敏感字段、敏感数据保存与传输保护，逐条列出证据。',
   },
 ];
 
-function isPreset(value: unknown): value is ReviewPreset {
-  if (typeof value !== 'object' || value === null) return false;
+function parsePreset(value: unknown): ReviewPreset | null {
+  if (typeof value !== 'object' || value === null) return null;
   const item = value as Record<string, unknown>;
-  return typeof item.title === 'string' && item.title !== ''
-    && typeof item.prompt === 'string' && item.prompt !== ''
-    && typeof item.description === 'string'
-    && typeof item.iconKey === 'string';
+  if (typeof item.title !== 'string' || item.title === ''
+    || typeof item.prompt !== 'string' || item.prompt === ''
+    || (item.description !== undefined && typeof item.description !== 'string')
+    || typeof item.iconKey !== 'string' || !Object.hasOwn(iconMap, item.iconKey)) return null;
+  return {
+    iconKey: item.iconKey as PresetIconKey,
+    title: item.title,
+    description: item.description ?? '',
+    prompt: item.prompt,
+  };
 }
 
 function readPresets(): ReviewPreset[] {
@@ -75,7 +81,10 @@ function readPresets(): ReviewPreset[] {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return defaultPresets;
     const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.every(isPreset)) return parsed;
+    if (Array.isArray(parsed)) {
+      const presets = parsed.map(parsePreset);
+      if (presets.every((item) => item !== null)) return presets;
+    }
     return defaultPresets;
   } catch {
     return defaultPresets;

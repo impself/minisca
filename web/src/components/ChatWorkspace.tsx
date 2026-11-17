@@ -11,9 +11,10 @@ import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime, runStatusView } from '../format';
 import { presetIcon, usePresets } from '../presets';
-import { ApiError, createSampleScan, type EvidenceDetail, type ScanDetail } from '../api';
+import { ApiError, createSampleScan, startRun, type ScanDetail } from '../api';
 import { CopyButton } from './CopyButton';
-import { EvidencePanel, ReportView } from './ReportView';
+import { EvidencePanel, type EvidenceSelection } from './ReportView';
+import { ReportSwitcher } from './ReportSwitcher';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import type { SendKey } from './SettingsPanel';
 
@@ -25,12 +26,6 @@ interface ChatWorkspaceProps {
   onSubmitted: (scanId: string) => void;
   onNewScan: () => void;
   onRefreshDetail: () => void;
-}
-
-interface DraftMessage {
-  id: string;
-  content: string;
-  createdAt: number;
 }
 
 const importStatusText = {
@@ -48,8 +43,7 @@ const eventLabels: Record<string, string> = {
   'run.failed': '运行中断',
 };
 
-// roundSummary 把 run.round 事件的 payload 摘成一行：轮次·状态 + 行动
-// 与 token 用量；思考链（reasoning_excerpt）放悬浮提示。
+// roundSummary 把已保存的轮次状态、行动和 token 用量整理为一行。
 const roundStatusLabels: Record<string, string> = {
   ok: '调查',
   denied: '请求被拒',
@@ -100,7 +94,6 @@ export function ChatWorkspace({
   onNewScan,
   onRefreshDetail,
 }: ChatWorkspaceProps) {
-  const [messages, setMessages] = useState<DraftMessage[]>([]);
   const [prompt, setPrompt] = useState('');
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
@@ -108,7 +101,7 @@ export function ChatWorkspace({
   const stickToBottom = useRef(true);
   const refreshRef = useRef(onRefreshDetail);
   refreshRef.current = onRefreshDetail;
-  const hasThread = Boolean(detail || messages.length);
+  const hasThread = Boolean(detail);
 
   // 仅当阅读位置原本接近底部时跟随新消息，避免打断对历史内容的查看。
   const handleScroll = () => {
@@ -121,17 +114,14 @@ export function ChatWorkspace({
   useEffect(() => {
     const element = scrollRef.current;
     if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
-  }, [detail, messages.length, importEvents.length]);
+  }, [detail, importEvents.length]);
 
-  // 订阅当前会话的持久事件：按 seq 去重（重连重放安全），终态事件
-  // 每个会话只触发一次详情刷新——重放再次到达时不再刷新，否则会形成
-  // "刷新→重订阅→重放→再刷新"的自激循环。回调经 ref 引用，订阅生命周期
-  // 只跟随会话编号。
+  // 终态事件按序号去重，每个导入或运行终态各触发一次详情刷新。
   const scanId = detail?.id;
-  const terminalSeen = useRef<string | null>(null);
+  const terminalSeen = useRef(new Set<number>());
   useEffect(() => {
     if (!scanId) return;
-    terminalSeen.current = null;
+    terminalSeen.current.clear();
     setImportEvents([]);
     setConn(null);
     const close = subscribeScanEvents(
@@ -143,10 +133,10 @@ export function ChatWorkspace({
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
         if (
-          (event.type === 'import.completed' || event.type === 'import.failed') &&
-          terminalSeen.current !== scanId
+          ['import.completed', 'import.failed', 'scan.failed', 'run.finished', 'run.failed'].includes(event.type) &&
+          !terminalSeen.current.has(event.seq)
         ) {
-          terminalSeen.current = scanId;
+          terminalSeen.current.add(event.seq);
           refreshRef.current();
         }
       },
@@ -155,8 +145,13 @@ export function ChatWorkspace({
     return close;
   }, [scanId]);
 
-  const addDraft = (content: string) => {
-    setMessages((current) => [...current, { id: crypto.randomUUID(), content, createdAt: Date.now() }]);
+  // 会话内的后续提交：以输入文本为补充重点，在既有快照上发起一次新的
+  // 审查；成功后刷新详情，新运行与补充重点随即出现在会话中。
+  const submitFollowUp = async (focus: string) => {
+    if (!detail) return;
+    await startRun(detail.id, focus);
+    setSelectedRunId(null);
+    onRefreshDetail();
   };
 
   const fillStarter = (text: string) => {
@@ -173,8 +168,10 @@ export function ChatWorkspace({
     { name: 'tokenvault', label: 'tokenvault', lang: 'Java', desc: '令牌保险箱' },
   ];
   const [sampleLoading, setSampleLoading] = useState<string | null>(null);
-  const [evidenceDetail, setEvidenceDetail] = useState<EvidenceDetail | null>(null);
+  const [evidenceSelection, setEvidenceSelection] = useState<EvidenceSelection | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
+  const [hasAttachment, setHasAttachment] = useState(false);
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
     setSampleLoading(name);
@@ -189,6 +186,18 @@ export function ChatWorkspace({
     }
   };
   const presets = usePresets();
+  // 草稿或已选 ZIP 未处理时禁用样例入口：样例会切换工作区，当前输入随
+  // 组件卸载丢失；样例请求期间同样锁定草稿编辑。
+  const hasDraft = Boolean(prompt.trim()) || hasAttachment;
+  const sampleDisabled = hasDraft || sampleLoading !== null;
+  const runInProgress = Boolean(detail?.runs.some((run) => run.status === 'running'));
+  const composerBlocked = !detail
+    ? undefined
+    : detail.import_status !== 'ready'
+      ? '源码尚未就绪，暂不能补充重点'
+      : runInProgress
+        ? '审查进行中，完成后再补充新的重点'
+        : undefined;
 
   if (loading || detailError) {
     return (
@@ -206,7 +215,8 @@ export function ChatWorkspace({
     );
   }
 
-  const goalText = detail?.goal || '未填写额外需求';
+  const goalText = detail?.goal.trim() ? detail.goal : '未填写额外需求';
+  const selectedRun = detail?.runs.find((run) => run.id === selectedRunId) ?? detail?.runs[0];
   const statusSummary = detail
     ? [
         importStatusText[detail.import_status],
@@ -255,10 +265,11 @@ export function ChatWorkspace({
                     type="button"
                     key={item.name}
                     className="ms-sample-chip"
-                    disabled={sampleLoading !== null}
+                    disabled={sampleDisabled}
+                    title={hasDraft ? '请先处理当前草稿和已选文件' : undefined}
                     onClick={() => void submitSample(item.name)}
                   >
-                    {sampleLoading === item.name ? '导入中…' : `${item.label}`}
+                    {sampleLoading === item.name ? '导入中…' : item.label}
                     <span className="ms-sample-lang ms-mono">{item.lang}</span>
                   </button>
                 ))}
@@ -287,6 +298,22 @@ export function ChatWorkspace({
                   classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
                 />
               </div>
+              {[...detail.runs].reverse().filter((run) => run.focus?.trim()).map((run) => (
+                <div className="ms-message ms-message-user" key={`focus-${run.id}`}>
+                  <Bubble
+                    placement="end"
+                    header={
+                      <span className="ms-message-head">
+                        <span>补充重点</span>
+                        <time className="ms-mono">{clock(run.started_at)}</time>
+                        <span className="ms-user-avatar">你</span>
+                      </span>
+                    }
+                    content={<div className="ms-message-text">{run.focus}</div>}
+                    classNames={{ content: 'ms-user-bubble' }}
+                  />
+                </div>
+              ))}
               {detail.import_status === 'ready' && (
                 <div className="ms-message ms-message-agent">
                   <Bubble
@@ -294,7 +321,7 @@ export function ChatWorkspace({
                     header={
                       <span className="ms-message-head">
                         <strong>MiniSCA Agent</strong>
-                        <span className="ms-mono">边界契约</span>
+                        <span>审查信息</span>
                       </span>
                     }
                     variant="borderless"
@@ -302,25 +329,31 @@ export function ChatWorkspace({
                       <div className="ms-boundary">
                         <ul className="ms-boundary-list">
                           <li>
-                            <span className="ms-boundary-key">只读快照</span>
+                            <span className="ms-boundary-key">源码快照</span>
                             <span className="ms-boundary-value">
                               {(detail.snapshot_digest ?? '').slice(0, 8) || '—'}
                               {detail.file_count !== undefined && ` · ${detail.file_count} 个文件`}
-                              ；审查过程不执行被审代码的任何构建或测试。
+                              ；源码由工具按快照读取。
                             </span>
                           </li>
                           <li>
-                            <span className="ms-boundary-key">硬隔离</span>
+                            <span className="ms-boundary-key">访问限制</span>
                             <span className="ms-boundary-value">
-                              供应商密钥、人工标签与数据库凭据对 Agent 不可见；快照外路径一律拒绝。
+                              工具读取检查快照与授权范围；Python 进程使用环境变量白名单，操作系统权限限制仍待验证。
                             </span>
                           </li>
                           <li>
                             <span className="ms-boundary-key">分析范围</span>
                             <span className="ms-boundary-value">
-                              {goalText.trim() ? `用户重点：${goalText.trim()}` : '整个快照（默认全量）'}
+                              整个快照（默认全量）
                             </span>
                           </li>
+                          {detail.goal.trim() && (
+                            <li>
+                              <span className="ms-boundary-key">用户重点</span>
+                              <span className="ms-boundary-value">{detail.goal}</span>
+                            </li>
+                          )}
                           <li>
                             <span className="ms-boundary-key">证据要求</span>
                             <span className="ms-boundary-value">
@@ -389,7 +422,17 @@ export function ChatWorkspace({
                           {detail.runs.map((run) => {
                             const status = runStatusView(run.status);
                             return (
-                              <div key={run.id}>
+                              <button
+                                type="button"
+                                key={run.id}
+                                className="ms-run-item"
+                                aria-pressed={selectedRun?.id === run.id}
+                                title={run.focus?.trim() ? `重点：${run.focus}` : undefined}
+                                onClick={() => {
+                                  setSelectedRunId(run.id);
+                                  setEvidenceSelection(null);
+                                }}
+                              >
                                 <span className="ms-mono">run {run.id.slice(0, 8)}</span>
                                 <span
                                   className="ms-run-status"
@@ -398,18 +441,23 @@ export function ChatWorkspace({
                                   {status.label}
                                 </span>
                                 <time className="ms-mono">{formatTime(run.started_at)}</time>
-                              </div>
+                              </button>
                             );
                           })}
                         </div>
                       )}
-                      {detail.runs
-                        .filter((run) => run.status === 'completed')
-                        .slice(0, 1)
-                        .map((run) => (
-                          <ReportView key={run.id} scanId={detail.id} runId={run.id} onOpenRef={setEvidenceDetail} />
-                        ))}
-                      <EvidencePanel detail={evidenceDetail} onClose={() => setEvidenceDetail(null)} />
+                      {selectedRun && (selectedRun.status === 'running' ? (
+                        <p className="ms-chat-meta">审查进行中，报告尚未保存</p>
+                      ) : (
+                        <ReportSwitcher
+                          key={selectedRun.id}
+                          scanId={detail.id}
+                          runId={selectedRun.id}
+                          goal={detail.goal}
+                          onOpenRef={setEvidenceSelection}
+                        />
+                      ))}
+                      <EvidencePanel selection={evidenceSelection} onClose={() => setEvidenceSelection(null)} />
                       <div className="ms-events">
                         <div className="ms-events-head">
                           <span>执行记录</span>
@@ -425,19 +473,12 @@ export function ChatWorkspace({
                           </p>
                         ) : (
                           <ol className="ms-events-list">
-                            {importEvents.map((event) => {
-                              const reasoning = event.type === 'run.round'
-                                && typeof event.payload.reasoning_excerpt === 'string'
-                                ? event.payload.reasoning_excerpt : '';
-                              return (
+                            {importEvents.map((event) => (
                               <li key={event.seq}>
-                                <span
-                                  title={reasoning || undefined}
-                                ><span className="ms-mono ms-event-seq">#{event.seq}</span>{event.type === 'run.round' ? roundSummary(event.payload) : (eventLabels[event.type] ?? event.type)}</span>
+                                <span><span className="ms-mono ms-event-seq">#{event.seq}</span>{event.type === 'run.round' ? roundSummary(event.payload) : (eventLabels[event.type] ?? event.type)}</span>
                                 <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
                               </li>
-                              );
-                            })}
+                            ))}
                           </ol>
                         )}
                       </div>
@@ -450,37 +491,20 @@ export function ChatWorkspace({
             </>
           )}
 
-          {messages.map((item) => (
-            <div className="ms-message ms-message-user" key={item.id}>
-              <Bubble
-                placement="end"
-                header={
-                  <span className="ms-message-head">
-                    <span className="ms-draft-label">页面草稿</span>
-                    <time className="ms-mono">{clock(item.createdAt)}</time>
-                    <span className="ms-user-avatar">你</span>
-                  </span>
-                }
-                content={<div className="ms-message-text">{item.content}</div>}
-                footer={<CopyButton text={item.content} label="复制消息" />}
-                classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
-              />
-            </div>
-          ))}
         </div>
       </div>
 
       <div className="ms-chat-input-area">
         <div className="ms-chat-column">
-          {messages.length > 0 && (
-            <div className="ms-draft-notice">纯文本仅作为当前页面草稿展示，不会创建运行或触发模型调用。</div>
-          )}
           <Composer
             prompt={prompt}
             onPromptChange={setPrompt}
             onSubmitted={onSubmitted}
-            onMessage={addDraft}
+            onFollowUp={detail && detail.import_status === 'ready' ? submitFollowUp : undefined}
+            onAttachmentChange={setHasAttachment}
             allowAttachment={!detail}
+            blockedReason={composerBlocked}
+            locked={sampleLoading !== null}
             sendKey={sendKey}
           />
         </div>

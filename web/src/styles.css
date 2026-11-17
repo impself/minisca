@@ -101,7 +101,7 @@ textarea {
   justify-content: center;
   border: 0;
   cursor: pointer;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .ms-rail-logo {
@@ -110,7 +110,7 @@ textarea {
   margin-bottom: 16px;
   border-radius: 10px;
   color: #fff;
-  background: #2563EB;
+  background: var(--ms-accent);
   font-size: 16px;
 }
 
@@ -119,7 +119,7 @@ textarea {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ms-rail-bottom {
@@ -133,7 +133,7 @@ textarea {
   height: 40px;
   border-radius: 10px;
   color: var(--ant-color-text-tertiary);
-  font-size: 18px;
+  font-size: 16px;
   transition: color 150ms ease, background-color 150ms ease;
 }
 
@@ -167,8 +167,8 @@ textarea {
   width: var(--ms-sidebar-width);
   min-width: 0;
   height: 100%;
-  padding: 12px 10px 8px;
-  gap: 10px;
+  padding: 12px 12px 8px;
+  gap: 8px;
   background: var(--ms-sidebar-bg);
 }
 
@@ -176,12 +176,12 @@ textarea {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ms-sidebar-top .ms-new-chat {
   flex: 1;
-  height: 38px;
+  height: 36px;
   justify-content: flex-start;
   border-radius: 8px;
   box-shadow: none;
@@ -197,8 +197,8 @@ textarea {
 
 .ms-search.ant-input-affix-wrapper {
   flex: none;
-  height: 34px;
-  padding: 0 8px 0 10px;
+  height: 36px;
+  padding: 0 8px;
   border-color: var(--ms-border);
   border-radius: 8px;
   background: var(--ms-surface);
@@ -206,7 +206,7 @@ textarea {
 }
 
 .ms-search.ant-input-affix-wrapper:focus-within {
-  border-color: #2563EB;
+  border-color: var(--ms-accent);
   box-shadow: 0 0 0 2px var(--ms-ring-soft);
 }
 
@@ -227,7 +227,7 @@ kbd {
   color: var(--ant-color-text-tertiary);
   background: var(--ms-surface-muted);
   font-family: var(--ms-code-font);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 16px;
 }
 
@@ -257,7 +257,7 @@ kbd {
   display: flex;
   align-items: center;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 8px;
   gap: 8px;
   border-radius: 8px;
   cursor: pointer;
@@ -314,7 +314,7 @@ kbd {
 .ms-history-status {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .ms-history-time {
@@ -322,7 +322,7 @@ kbd {
   align-self: flex-start;
   color: var(--ant-color-text-tertiary);
   font-family: var(--ms-code-font);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 20px;
 }
 
@@ -344,7 +344,7 @@ kbd {
 }
 
 .ms-history-empty {
-  margin: 36px 10px;
+  margin: 36px 12px;
   color: var(--ant-color-text-tertiary);
   text-align: center;
   font-size: 12px;
@@ -431,9 +431,9 @@ kbd {
 
 .ms-header-icon.ant-btn {
   flex: none;
-  width: 34px;
-  min-width: 34px;
-  height: 34px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
   border-radius: 8px;
   color: var(--ant-color-text-secondary);
 }
@@ -446,7 +446,7 @@ kbd {
 }
 
 .ms-header-loading {
-  color: #2563EB;
+  color: var(--ms-accent);
 }
 
 .ms-agent-badge,
@@ -455,11 +455,11 @@ kbd {
   display: inline-flex;
   flex: none;
   align-items: center;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
   gap: 6px;
   border: 1px solid var(--ms-border);
-  border-radius: 999px;
+  border-radius: 8px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -540,6 +540,10 @@ kbd {
 .ms-chat--welcome .ms-chat-messages {
   display: flex;
   align-items: center;
+  /* 欢迎态的品牌材质：极淡点阵纹理，随主题取色；工作态保持干净底色 */
+  background-image: radial-gradient(var(--ms-dot-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: center;
 }
 
 /* 空状态：Agent 卡片 + 2×2 快捷卡片 */
@@ -562,19 +566,19 @@ kbd {
   height: 48px;
   border-radius: 50%;
   color: #fff;
-  background: #2563EB;
+  background: var(--ms-accent);
   font-size: 22px;
 }
 
 .ms-agent-card-name {
-  margin-top: 10px;
+  margin-top: 12px;
   color: var(--ant-color-text-tertiary);
   font-size: 12px;
   font-weight: 500;
 }
 
 .ms-agent-card h1 {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   color: var(--ant-color-text);
   font-size: 28px;
   font-weight: 600;
@@ -590,9 +594,9 @@ kbd {
 .ms-welcome-steps {
   display: flex;
   justify-content: center;
-  margin: 14px 0 0;
+  margin: 16px 0 0;
   padding: 0;
-  gap: 18px;
+  gap: 16px;
   color: var(--ant-color-text-secondary);
   list-style: none;
   font-size: 12px;
@@ -612,21 +616,21 @@ kbd {
   height: 18px;
   border: 1px solid var(--ms-border-strong);
   border-radius: 50%;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .ms-starter-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ms-starter {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 12px 14px;
+  padding: 12px 16px;
   gap: 4px;
   border: 1px solid var(--ms-border);
   border-radius: 12px;
@@ -634,12 +638,14 @@ kbd {
   background: var(--ms-surface);
   cursor: pointer;
   text-align: left;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
 }
 
 .ms-starter:hover {
   border-color: var(--ms-border-strong);
   background: var(--ms-hover-bg);
+  box-shadow: var(--ms-shadow-sm);
+  transform: translateY(-1px);
 }
 
 .ms-starter-title {
@@ -651,7 +657,7 @@ kbd {
 }
 
 .ms-starter-title .anticon {
-  color: #2563EB;
+  color: var(--ant-color-text-secondary);
 }
 
 .ms-starter-desc {
@@ -681,10 +687,10 @@ kbd {
 .ms-sample-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
+  gap: 8px;
+  padding: 4px 8px;
   border: 1px solid var(--ms-border);
-  border-radius: 999px;
+  border-radius: 8px;
   color: var(--ant-color-text);
   background: var(--ms-surface);
   cursor: pointer;
@@ -693,7 +699,7 @@ kbd {
 }
 
 .ms-sample-chip:hover:not(:disabled) {
-  border-color: #2563EB;
+  border-color: var(--ms-accent);
 }
 
 .ms-sample-chip:disabled {
@@ -702,9 +708,6 @@ kbd {
 }
 
 .ms-sample-lang {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--ant-color-fill-tertiary);
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
 }
@@ -714,8 +717,6 @@ kbd {
   font-size: 12px;
   margin: 4px 0 0;
 }
-
-/* ── 审计边界契约卡片 ────────────────────────── */
 
 .ms-boundary-list {
   display: flex;
@@ -728,19 +729,15 @@ kbd {
 
 .ms-boundary-list li {
   display: flex;
-  align-items: baseline;
-  gap: 10px;
+  align-items: flex-start;
+  gap: 12px;
   font-size: 13px;
   line-height: 1.6;
 }
 
 .ms-boundary-key {
-  flex: none;
-  padding: 1px 8px;
-  border: 1px solid var(--ms-border);
-  border-radius: 6px;
-  background: var(--ant-color-fill-tertiary);
-  font-size: 12px;
+  flex: 0 0 4em;
+  color: var(--ant-color-text-secondary);
   white-space: nowrap;
 }
 
@@ -750,7 +747,7 @@ kbd {
   word-break: break-word;
 }
 
-/* ── 预设管理（E04）──────────────────────────── */
+/* ── 预设管理 ──────────────────────────────── */
 
 .ms-preset-list {
   display: flex;
@@ -764,8 +761,8 @@ kbd {
 .ms-preset-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
+  gap: 8px;
+  padding: 8px 12px;
   border: 1px solid var(--ms-border);
   border-radius: 10px;
 }
@@ -778,7 +775,7 @@ kbd {
 
 .ms-preset-row-icon {
   flex: none;
-  color: #2563EB;
+  color: var(--ant-color-text-secondary);
 }
 
 .ms-preset-row-main {
@@ -832,10 +829,24 @@ kbd {
 
 /* ── 消息 ─────────────────────────────────────── */
 
+/* 消息入场：短促上浮淡入（一条 160ms，一次性；reduced-motion 全局关闭） */
+@keyframes ms-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .ms-message {
   display: flex;
   min-width: 0;
   margin-bottom: 24px;
+  animation: ms-rise-in 160ms ease-out;
 }
 
 .ms-message-user {
@@ -878,12 +889,12 @@ kbd {
   border-radius: 50%;
   color: var(--ant-color-text-secondary);
   background: var(--ms-surface-muted);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 
 .ms-user-bubble {
-  padding: 10px 14px !important;
+  padding: 12px 16px !important;
   border-radius: 12px !important;
   color: var(--ant-color-text) !important;
   background: var(--ms-user-message-bg) !important;
@@ -893,7 +904,7 @@ kbd {
 .ms-message-file {
   display: inline-flex;
   align-items: center;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   padding: 2px 8px;
   gap: 6px;
   border: 1px solid var(--ms-border);
@@ -930,19 +941,15 @@ kbd {
 }
 
 .ms-message-actions .ant-btn {
-  min-width: 26px;
-  height: 26px;
+  min-width: 24px;
+  height: 24px;
   color: var(--ant-color-text-tertiary);
 }
 
-.ms-draft-label {
-  color: var(--ant-color-text-tertiary);
-  font-size: 10px;
-}
 
 .ms-agent-avatar {
   color: #fff !important;
-  background: #2563EB !important;
+  background: var(--ms-accent) !important;
 }
 
 .ms-agent-bubble {
@@ -985,15 +992,15 @@ kbd {
   align-items: center;
   justify-content: space-between;
   height: 34px;
-  padding: 0 6px 0 12px;
-  color: #A1A1AA;
+  padding: 0 8px 0 12px;
+  color: var(--ms-code-bar-text);
   background: var(--ms-code-bar-bg);
   font-size: 12px;
 }
 
 .ms-code-bar .ant-btn {
-  height: 26px;
-  color: #D4D4D8;
+  height: 24px;
+  color: var(--ms-code-text);
   font-size: 12px;
 }
 
@@ -1024,7 +1031,7 @@ kbd {
 
 .ms-snapshot-card > div {
   min-width: 0;
-  padding: 10px 14px;
+  padding: 12px;
   border-bottom: 1px solid var(--ms-border);
 }
 
@@ -1057,8 +1064,8 @@ kbd {
 }
 
 .ms-digest .ant-btn {
-  min-width: 22px;
-  height: 22px;
+  min-width: 24px;
+  height: 24px;
   color: var(--ant-color-text-tertiary);
 }
 
@@ -1067,14 +1074,30 @@ kbd {
   font-size: 12px;
 }
 
-.ms-run-list > div {
+.ms-run-item {
   display: flex;
   align-items: center;
-  padding: 6px 0;
+  width: 100%;
+  padding: 8px;
   gap: 8px;
+  border: 0;
   border-top: 1px solid var(--ms-border);
+  border-radius: 8px;
   color: var(--ant-color-text-secondary);
+  background: transparent;
+  cursor: pointer;
   font-size: 12px;
+  text-align: left;
+}
+
+.ms-run-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-run-item[aria-pressed='true'] {
+  color: var(--ant-color-text);
+  background: var(--ms-active-bg);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
 }
 
 .ms-run-status {
@@ -1091,10 +1114,9 @@ kbd {
 }
 
 .ms-events {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  margin-top: 16px;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--ms-border);
 }
 
 .ms-events-head {
@@ -1102,7 +1124,7 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   color: var(--ant-color-text-secondary);
   font-size: 12px;
   font-weight: 600;
@@ -1111,7 +1133,7 @@ kbd {
 .ms-conn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
   font-weight: 400;
@@ -1128,8 +1150,22 @@ kbd {
   color: var(--ms-success-text);
 }
 
+/* 实时连接点的活性指示：仅透明度呼吸（live 元素），不动布局 */
 .ms-conn--on i {
   background: var(--ms-success-text);
+  animation: ms-live-pulse 2s ease-in-out infinite;
+}
+
+@keyframes ms-live-pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .ms-events-empty {
@@ -1150,8 +1186,13 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 3px 0;
+  padding: 4px 0;
   color: var(--ant-color-text-secondary);
+}
+
+.ms-events-list li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ms-event-seq {
@@ -1169,16 +1210,10 @@ kbd {
 
 .ms-chat-input-area {
   flex: none;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
   background: var(--ms-app-bg);
 }
 
-.ms-draft-notice {
-  margin: 0 0 8px;
-  color: var(--ant-color-text-tertiary);
-  text-align: center;
-  font-size: 11px;
-}
 
 .ms-composer {
   position: relative;
@@ -1196,7 +1231,7 @@ kbd {
 
 .ms-composer-input:focus-within,
 .ms-composer--dragging .ms-composer-input {
-  border-color: #2563EB !important;
+  border-color: var(--ms-accent) !important;
   box-shadow: 0 0 0 2px var(--ms-ring-soft), var(--ms-shadow-sm) !important;
 }
 
@@ -1218,7 +1253,7 @@ kbd {
 }
 
 .ms-composer-attachment {
-  padding: 10px 12px 0;
+  padding: 12px 12px 0;
 }
 
 .ms-composer-toolbar,
@@ -1258,7 +1293,7 @@ kbd {
   padding: 0 10px;
   gap: 6px;
   border: 1px solid var(--ms-border);
-  border-radius: 999px;
+  border-radius: 8px;
   color: var(--ant-color-text-secondary);
   background: transparent;
   cursor: pointer;
@@ -1280,7 +1315,7 @@ button.ms-tool-chip:hover {
 
 .ms-composer-send-area {
   flex: none;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ms-char-count {
@@ -1289,9 +1324,9 @@ button.ms-tool-chip:hover {
 }
 
 .ms-composer-toolbar .ant-btn-primary.ms-composer-send {
-  width: 34px;
-  min-width: 34px;
-  height: 34px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
   border-radius: 10px;
   box-shadow: none;
 }
@@ -1306,7 +1341,7 @@ button.ms-tool-chip:hover {
 
 .ms-composer-error {
   display: block;
-  margin-top: 6px;
+  margin-top: 8px;
   font-size: 12px;
 }
 
@@ -1352,7 +1387,7 @@ button.ms-tool-chip:hover {
   display: flex;
   flex: 0 0 196px;
   flex-direction: column;
-  padding: 20px 10px 14px;
+  padding: 20px 12px 16px;
   border-right: 1px solid var(--ms-border);
   background: var(--ms-sidebar-bg);
 }
@@ -1360,15 +1395,15 @@ button.ms-tool-chip:hover {
 .ms-settings-brand {
   display: flex;
   align-items: center;
-  margin: 0 8px 22px;
-  gap: 9px;
+  margin: 0 8px 24px;
+  gap: 8px;
   color: var(--ant-color-text);
   font-size: 16px;
   font-weight: 600;
 }
 
 .ms-settings-nav-label {
-  margin: 0 10px 8px;
+  margin: 0 12px 8px;
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
   font-weight: 600;
@@ -1380,8 +1415,8 @@ button.ms-tool-chip:hover {
   width: 100%;
   height: 36px;
   margin-bottom: 2px;
-  padding: 0 10px;
-  gap: 10px;
+  padding: 0 12px;
+  gap: 8px;
   border: 0;
   border-radius: 8px;
   color: var(--ant-color-text-secondary);
@@ -1420,7 +1455,7 @@ button.ms-tool-chip:hover {
   height: 26px;
   border-radius: 50%;
   color: #fff;
-  background: #2563EB;
+  background: var(--ms-accent);
   font-size: 12px;
   font-weight: 600;
 }
@@ -1428,7 +1463,7 @@ button.ms-tool-chip:hover {
 .ms-settings-content {
   flex: 1;
   min-width: 0;
-  padding: 26px 30px;
+  padding: 24px 32px;
 }
 
 .ms-settings-header {
@@ -1495,7 +1530,7 @@ button.ms-tool-chip:hover {
 
 .ms-settings-callout {
   margin-top: 20px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border: 1px solid var(--ms-border);
   border-radius: 8px;
   color: var(--ant-color-text-secondary);
@@ -1512,7 +1547,7 @@ button.ms-tool-chip:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 0;
+  padding: 12px 0;
   color: var(--ant-color-text-secondary);
   font-size: 12px;
 }
@@ -1588,7 +1623,7 @@ button.ms-tool-chip:hover {
   }
 }
 
-/* ── 报告展示（S27/S29/S30）──────────────────── */
+/* ── 报告展示（清单模式正文）────────────────── */
 
 .ms-report {
   display: flex;
@@ -1597,29 +1632,22 @@ button.ms-tool-chip:hover {
   margin-top: 12px;
 }
 
-.ms-report-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-}
 
 .ms-candidate-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .ms-candidate {
-  padding: 12px 14px;
+  padding: 12px 16px;
   border: 1px solid var(--ms-border);
   border-radius: 12px;
   background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
 }
 
 .ms-candidate-head {
@@ -1627,6 +1655,18 @@ button.ms-tool-chip:hover {
   align-items: baseline;
   gap: 8px;
   font-size: 14px;
+}
+
+.ms-candidate-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-candidate-status {
+  flex: none;
+  margin-left: auto;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
 }
 
 .ms-candidate-refs {
@@ -1639,6 +1679,7 @@ button.ms-tool-chip:hover {
 .ms-ref-link {
   display: inline-flex;
   align-items: center;
+  max-width: 100%;
   gap: 4px;
   padding: 2px 8px;
   border: 1px solid var(--ms-border);
@@ -1647,11 +1688,12 @@ button.ms-tool-chip:hover {
   color: var(--ant-color-text);
   cursor: pointer;
   font-size: 12px;
+  overflow-wrap: anywhere;
   transition: border-color 150ms ease;
 }
 
 .ms-ref-link:hover:not(:disabled) {
-  border-color: #2563EB;
+  border-color: var(--ms-accent);
 }
 
 .ms-ref-plain {
@@ -1705,7 +1747,7 @@ button.ms-tool-chip:hover {
   top: 0.6em;
   width: 8px;
   height: 8px;
-  border: 2px solid #2563EB;
+  border: 2px solid var(--ms-accent);
   border-radius: 50%;
   background: var(--ms-surface);
 }
@@ -1729,16 +1771,94 @@ button.ms-tool-chip:hover {
   line-height: 1.7;
 }
 
+.ms-excluded-entry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ms-coverage {
   border: 1px solid var(--ms-border);
   border-radius: 10px;
   overflow: hidden;
 }
 
+/* 覆盖分布迷你图：颜色编码读取状态，缝隙用背景色描边形成 */
+.ms-coverage-map-wrap {
+  padding: 12px 12px 8px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-coverage-map {
+  display: block;
+  width: 100%;
+  height: 128px;
+}
+
+.ms-coverage-map rect {
+  stroke: var(--ms-app-bg);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.ms-coverage-map .ms-cov-full {
+  fill: color-mix(in srgb, var(--ms-accent) 55%, transparent);
+}
+
+.ms-coverage-map .ms-cov-partial {
+  fill: color-mix(in srgb, var(--ms-accent) 26%, transparent);
+}
+
+.ms-coverage-map .ms-cov-unread {
+  fill: var(--ant-color-fill-tertiary);
+}
+
+.ms-coverage-map .ms-cov-denied {
+  fill: var(--ant-color-fill-quaternary);
+  stroke-dasharray: 3 2;
+}
+
+.ms-coverage-map .ms-cov-candidate {
+  fill: var(--ms-error-text);
+}
+
+.ms-coverage-legend {
+  display: flex;
+  gap: 12px;
+  padding-top: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-coverage-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.ms-coverage-legend .ms-cov-full {
+  background: color-mix(in srgb, var(--ms-accent) 55%, transparent);
+}
+
+.ms-coverage-legend .ms-cov-partial {
+  background: color-mix(in srgb, var(--ms-accent) 26%, transparent);
+}
+
+.ms-coverage-legend .ms-cov-unread {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.ms-coverage-legend .ms-cov-candidate-dot {
+  border-radius: 50%;
+  background: var(--ms-error-text);
+}
+
 .ms-coverage-body {
   max-height: 200px;
   margin: 0;
-  padding: 10px 12px;
+  padding: 12px;
   overflow: auto;
   font-size: 12px;
   line-height: 1.6;
@@ -1747,7 +1867,7 @@ button.ms-tool-chip:hover {
 .ms-evidence {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .ms-evidence-code {
@@ -1756,8 +1876,522 @@ button.ms-tool-chip:hover {
   padding: 12px;
   border-radius: 10px;
   overflow: auto;
-  background: var(--ms-code-body-bg, #18181B);
-  color: #E4E4E7;
+  background: var(--ms-code-body-bg);
+  color: var(--ms-code-text);
   font-size: 13px;
   line-height: 1.65;
+}
+
+.ms-evidence-line {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 8px;
+}
+
+.ms-evidence-line--selected {
+  background: color-mix(in srgb, var(--ms-focus-ring) 20%, transparent);
+  box-shadow: inset 2px 0 var(--ms-focus-ring);
+}
+
+/* ── 报告视图切换（清单／图谱）────────────────── */
+
+.ms-report-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 图谱三栏工作台超出聊天阅读列宽度，以近全屏浮层承载；Esc 返回清单 */
+.ms-report-switcher--overlay {
+  position: fixed;
+  inset: 12px;
+  z-index: 950;
+  padding: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-app-bg);
+  box-shadow: var(--ms-panel-shadow);
+}
+
+.ms-report-topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-report-topbar-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-report-goal {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ms-report-id {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-report-topbar-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.ms-badge--error {
+  color: var(--ms-error-text);
+}
+
+.ms-badge--success {
+  color: var(--ms-success-text);
+}
+
+.ms-badge--warning {
+  color: var(--ms-warning-text);
+}
+
+@media (max-width: 1440px) {
+  .ms-report-goal {
+    max-width: 200px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .ms-report-topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .ms-report-topbar-main {
+    flex-basis: 100%;
+  }
+}
+
+/* ── 图谱工作台 ───────────────────────────────── */
+
+.ms-graph {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-graph-side {
+  flex: none;
+  width: 260px;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--ms-border);
+  transition: width 200ms ease;
+}
+
+.ms-graph-side--right {
+  width: 360px;
+  border-right: 0;
+  border-left: 1px solid var(--ms-border);
+}
+
+.ms-graph-side--closed {
+  width: 0;
+  border-right: 0;
+  border-left: 0;
+}
+
+.ms-graph-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-graph-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 8px;
+}
+
+.ms-graph-toggles {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+/* 文件面板 */
+.ms-ft {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ms-ft-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-ft-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-tertiary);
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.ms-ft-body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+
+.ms-ft-row {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px;
+  gap: 6px;
+  border-radius: 6px;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ms-ft-row:hover {
+  background: var(--ms-hover-bg);
+}
+
+button.ms-ft-row--dir {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  text-align: left;
+}
+
+.ms-ft-row--active {
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+.ms-ft-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-ft-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ant-color-fill-quaternary);
+}
+
+.ms-ft-dot--full {
+  background: var(--ms-accent);
+}
+
+.ms-ft-dot--partial {
+  background: color-mix(in srgb, var(--ms-accent) 45%, transparent);
+}
+
+.ms-ft-dot--unread {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.ms-ft-dot--denied {
+  background: transparent;
+  border: 1px solid var(--ant-color-text-quaternary);
+}
+
+.ms-ft-dot--unknown {
+  background: transparent;
+  border: 1px dashed var(--ant-color-text-quaternary);
+}
+
+.ms-ft-lines {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-ft-flag {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ms-error-text);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.ms-ft-empty {
+  margin: 24px 8px;
+  color: var(--ant-color-text-tertiary);
+  text-align: center;
+  font-size: 12px;
+}
+
+/* 画布 */
+.ms-gc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ms-gc-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.ms-gc-svg:active {
+  cursor: grabbing;
+}
+
+.ms-gc-bg {
+  fill: var(--ms-surface);
+}
+
+.ms-gc-node {
+  cursor: pointer;
+}
+
+.ms-gc-node rect {
+  fill: var(--ms-surface);
+  stroke: var(--ms-border);
+  stroke-width: 1;
+}
+
+.ms-gc-node:hover rect,
+.ms-gc-node--sel rect {
+  stroke: var(--ms-accent);
+}
+
+.ms-gc-node--sel rect {
+  stroke-width: 1.5;
+}
+
+.ms-gc-dim {
+  opacity: var(--ms-graph-dim);
+}
+
+.ms-gc-strip--full {
+  fill: var(--ms-accent);
+}
+
+.ms-gc-strip--partial {
+  fill: color-mix(in srgb, var(--ms-accent) 50%, transparent);
+}
+
+.ms-gc-strip--unread,
+.ms-gc-strip--denied,
+.ms-gc-strip--unknown {
+  fill: var(--ant-color-text-quaternary);
+}
+
+.ms-gc-strip--cand {
+  fill: var(--ms-error-text);
+}
+
+.ms-gc-path {
+  fill: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+.ms-gc-ranges {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-gc-title {
+  fill: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-gc-status {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-gc-flag {
+  fill: var(--ms-error-text);
+  font-weight: 600;
+  text-anchor: end;
+}
+
+.ms-gc-edge {
+  fill: none;
+  stroke: var(--ms-graph-edge);
+  stroke-width: 1.2;
+}
+
+.ms-gc-edge--plain {
+  stroke-dasharray: 4 3;
+}
+
+.ms-gc-edge--hot {
+  stroke: var(--ms-accent);
+  stroke-width: 2;
+}
+
+.ms-gc-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-gc-minimap {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  width: 152px;
+  height: 96px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  opacity: 0.95;
+  cursor: pointer;
+}
+
+.ms-gc-mm-view {
+  fill: color-mix(in srgb, var(--ms-accent) 12%, transparent);
+  stroke: var(--ms-accent);
+  stroke-width: 1;
+}
+
+.ms-gc-mm-file {
+  fill: color-mix(in srgb, var(--ms-accent) 22%, transparent);
+}
+
+.ms-gc-mm-cand {
+  fill: color-mix(in srgb, var(--ms-error-text) 35%, transparent);
+}
+
+.ms-gc-mm--hot {
+  fill: var(--ms-error-text);
+}
+
+/* 详情面板 */
+.ms-gd {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 4px 8px 8px;
+}
+
+.ms-gd .ant-tabs-nav {
+  margin-bottom: 8px;
+}
+
+.ms-gd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ms-gd-body .ms-evidence-code {
+  max-height: 46vh;
+}
+
+.ms-gd-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ms-gd-field {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.ms-gd-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ms-gd-empty {
+  margin: 16px 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
 }

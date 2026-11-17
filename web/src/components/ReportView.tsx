@@ -1,33 +1,134 @@
-import { useEffect, useState } from 'react';
-import { App as AntApp, Alert, Button, Collapse, Drawer, Empty, Skeleton, Tooltip } from 'antd';
+import { useState } from 'react';
+import { App as AntApp, Collapse, Drawer, Tooltip } from 'antd';
 import {
-  CheckCircleOutlined,
-  DownloadOutlined,
   ExclamationCircleOutlined,
-  FileTextOutlined,
   MinusCircleOutlined,
   QuestionCircleOutlined,
   RightOutlined,
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
-import { getEvidence, getReport, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
+import { EvidenceCode } from './EvidenceCode';
+import { traceNodes } from '../format';
+import { ApiError, getEvidence, type CoverageFile, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
 
-const stopReasonLabels: Record<string, string> = {
-  model_concluded: '模型给出结论',
-  rounds_exhausted: '调查轮次用尽',
-  model_unavailable: '模型不可用',
-  format_error: '回复格式错误',
+export interface EvidenceSelection {
+  detail: EvidenceDetail;
+  reference: ReportRef;
+}
+
+const roleLabels: Record<string, string> = {
+  primary: '分析对象',
+  auxiliary: '辅助取证',
+  denied: '禁止读取',
 };
 
-// traceNodes 把模型的自由文本 trace（"A → B → C"）按箭头切成链路节点；
-// 没有箭头的整段作为单节点。
-function traceNodes(trace: string): string[] {
-  return trace.split('→').map((part) => part.trim()).filter(Boolean);
+// coverageLine 渲染单文件覆盖：未读给原因，已读给区间与行数。
+function coverageLine(file: CoverageFile): string {
+  const role = roleLabels[file.role] ?? file.role;
+  if (file.unread_reason) return `${file.path}（${role}）：${file.unread_reason}`;
+  const ranges = file.ranges.map(([start, end]) => `${start}-${end}`).join('、');
+  const total = file.total_lines > 0
+    ? `（${file.read_lines}/${file.total_lines} 行${file.partial ? '，部分读取' : ''}）`
+    : '';
+  return `${file.path}（${role}）：已读 ${ranges}${total}`;
+}
+
+// -- 覆盖分布迷你图（的图形概览）--
+
+// 面积=文件总行数（未读且行数未知时给固定小面积）；半面积二分递归切分，
+// 沿长边切，得到近似 squarified 的稳定布局。
+interface CoverageTile {
+  file: CoverageFile;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const MAP_W = 640;
+const MAP_H = 128;
+
+function coverageTiles(files: CoverageFile[]): CoverageTile[] {
+  const items = files
+    .map((file) => ({ file, area: Math.max(file.total_lines || file.read_lines || 12, 12) }))
+    .sort((a, b) => b.area - a.area);
+  const tiles: CoverageTile[] = [];
+  const place = (list: typeof items, x: number, y: number, w: number, h: number) => {
+    if (list.length === 0 || w < 1 || h < 1) return;
+    if (list.length === 1) {
+      tiles.push({ file: list[0].file, x, y, w, h });
+      return;
+    }
+    const total = list.reduce((sum, item) => sum + item.area, 0);
+    let acc = 0;
+    let split = 1;
+    for (let i = 0; i < list.length - 1; i++) {
+      acc += list[i].area;
+      if (acc >= total / 2) {
+        split = i + 1;
+        break;
+      }
+    }
+    const frac = list.slice(0, split).reduce((sum, item) => sum + item.area, 0) / total;
+    if (w >= h) {
+      const head = w * frac;
+      place(list.slice(0, split), x, y, head, h);
+      place(list.slice(split), x + head, y, w - head, h);
+    } else {
+      const head = h * frac;
+      place(list.slice(0, split), x, y, w, head);
+      place(list.slice(split), x, y + head, w, h - head);
+    }
+  };
+  place(items, 0, 0, MAP_W, MAP_H);
+  return tiles;
+}
+
+function tileClass(file: CoverageFile): string {
+  if (file.role === 'denied') return 'ms-cov-denied';
+  if (file.unread_reason) return 'ms-cov-unread';
+  return file.partial ? 'ms-cov-partial' : 'ms-cov-full';
+}
+
+// CoverageMap：面积=行数、蓝深浅=已读程度、红点=存在候选；悬浮显示
+// 单文件覆盖明细（与下方文字清单同源，图形仅为概览，不承担精确读数）。
+function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candidatePaths: Set<string> }) {
+  const tiles = coverageTiles(files);
+  const readCount = files.filter((f) => !f.unread_reason).length;
+  return (
+    <svg
+      className="ms-coverage-map"
+      viewBox={`0 0 ${MAP_W} ${MAP_H}`}
+      role="img"
+      aria-label={`覆盖分布概览：共 ${files.length} 个文件，已读 ${readCount} 个`}
+    >
+      {tiles.map((tile) => (
+        <g key={tile.file.path}>
+          <rect
+            className={tileClass(tile.file)}
+            x={tile.x}
+            y={tile.y}
+            width={tile.w}
+            height={tile.h}
+          />
+          {candidatePaths.has(tile.file.path) && tile.w >= 10 && tile.h >= 10 && (
+            <circle
+              className="ms-cov-candidate"
+              cx={tile.x + tile.w - 5}
+              cy={tile.y + 5}
+              r={2.5}
+            />
+          )}
+          <title>{`${tile.file.path} — ${coverageLine(tile.file)}${candidatePaths.has(tile.file.path) ? '；存在候选' : ''}`}</title>
+        </g>
+      ))}
+    </svg>
+  );
 }
 
 // RefLink 是候选位置的引用链接：有 evidence_id 时点击经证据接口回查
-// 原文（S29），否则展示为不可回查的纯文本。
-function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef; onOpen: (detail: EvidenceDetail) => void }) {
+// 原文，否则展示为不可回查的纯文本。
+function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef; onOpen: (selection: EvidenceSelection) => void }) {
   const { message } = AntApp.useApp();
   const [loading, setLoading] = useState(false);
   if (!item.evidence_id) {
@@ -46,9 +147,9 @@ function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef
         onClick={async () => {
           setLoading(true);
           try {
-            onOpen(await getEvidence(scanId, item.evidence_id!));
-          } catch {
-            message.error('证据回查失败');
+            onOpen({ detail: await getEvidence(scanId, item.evidence_id!), reference: item });
+          } catch (err) {
+            message.error(err instanceof ApiError ? `证据回查失败：${err.message}` : '证据回查失败，请重试');
           } finally {
             setLoading(false);
           }
@@ -60,13 +161,14 @@ function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef
   );
 }
 
-function CandidateCard({ scanId, item, onOpenRef }: { scanId: string; item: ReportCandidate; onOpenRef: (d: EvidenceDetail) => void }) {
+function CandidateCard({ scanId, item, onOpenRef }: { scanId: string; item: ReportCandidate; onOpenRef: (selection: EvidenceSelection) => void }) {
   const primary = item.refs?.[0];
   return (
     <li className="ms-candidate">
       <div className="ms-candidate-head">
-        <ExclamationCircleOutlined style={{ color: 'var(--ms-error-text)' }} />
+        <ExclamationCircleOutlined />
         <strong>{item.title}</strong>
+        <span className="ms-candidate-status">待人工核查</span>
       </div>
       {primary && (
         <div className="ms-candidate-refs">
@@ -105,25 +207,28 @@ function CandidateCard({ scanId, item, onOpenRef }: { scanId: string; item: Repo
   );
 }
 
-// EvidencePanel 是引用点击后的源码详情（S29）：展示快照原文与行号。
-export function EvidencePanel({ detail, onClose }: { detail: EvidenceDetail | null; onClose: () => void }) {
+// EvidencePanel 是引用点击后的源码详情：展示快照原文与行号。
+export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelection | null; onClose: () => void }) {
+  const detail = selection?.detail;
+  const reference = selection?.reference;
+
   return (
     <Drawer
-      open={detail !== null}
+      open={selection !== null}
       onClose={onClose}
       placement="right"
       width={560}
-      title={detail ? (
-        <span className="ms-mono">{detail.path} · {detail.start}-{detail.end} / {detail.total_lines} 行</span>
+      title={detail && reference ? (
+        <span className="ms-mono">{detail.path} · 引用 {reference.start}-{reference.end} / {detail.total_lines} 行</span>
       ) : null}
-      bodyStyle={{ padding: 16 }}
-      destroyOnClose
+      styles={{ body: { padding: 16 } }}
+      destroyOnHidden
     >
-      {detail && (
+      {detail && reference && (
         <div className="ms-evidence">
-          <pre className="ms-mono ms-evidence-code">{detail.lines.join('\n')}</pre>
+          <EvidenceCode detail={detail} reference={reference} />
           <p className="ms-chat-meta">
-            摘要 <span className="ms-mono">{detail.sha256.slice(0, 16)}…</span>
+            已读取 {detail.start}-{detail.end} 行；摘要 <span className="ms-mono">{detail.sha256.slice(0, 16)}…</span>
             ；原文与取证登记一致，由证据接口回查。
           </p>
         </div>
@@ -132,60 +237,19 @@ export function EvidencePanel({ detail, onClose }: { detail: EvidenceDetail | nu
   );
 }
 
-// ReportView 渲染一次运行的持久原始报告（S27）：候选、排除、未决、
-// 覆盖、调用数与停止原因；提供 JSON 与 Markdown 下载（S30）。
-export function ReportView({ scanId, runId, onOpenRef }: { scanId: string; runId: string; onOpenRef: (d: EvidenceDetail) => void }) {
-  const [report, setReport] = useState<RunReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    getReport(scanId, runId)
-      .then((data) => {
-        if (!cancelled) setReport(data);
-      })
-      .catch((err: Error) => {
-        if (!cancelled) setError(err.message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [scanId, runId]);
-
-  if (error) {
-    return <Alert type="warning" showIcon message="报告暂不可读" description={error} />;
-  }
-  if (!report) {
-    return <Skeleton active paragraph={{ rows: 4 }} />;
-  }
-  const rep = report.run.report;
-  if (!rep) {
-    return (
-      <Empty
-        description={report.run.status === 'running' ? '审查进行中，报告尚未保存' : '该运行没有已保存的报告'}
-      />
-    );
-  }
-  const calls = report.model_calls.length;
-  const tokens = report.model_calls.reduce(
-    (sum, call) => sum + (call.prompt_tokens ?? 0) + (call.completion_tokens ?? 0),
-    0,
-  );
-  const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
+// ReportView 渲染一次运行的持久报告清单视图：候选、排除、未决、
+// 覆盖。数据与顶栏（状态徽章、下载、视图切换）由 ReportSwitcher 提供。
+export function ReportView({ report, scanId, onOpenRef }: { report: RunReport; scanId: string; onOpenRef: (selection: EvidenceSelection) => void }) {
+  const rep = report.run.report!;
+  const coverageLines = rep.coverage.files && rep.coverage.files.length > 0
+    ? rep.coverage.files.map(coverageLine)
+    : rep.coverage.files_read ?? [];
+  const candidatePaths = new Set(rep.candidates.flatMap((item) => [
+    item.location.path,
+    ...(item.refs?.map((ref) => ref.path) ?? []),
+  ]));
   return (
     <div className="ms-report">
-      <div className="ms-report-meta">
-        <span className="ms-mono">{report.run.model}</span>
-        <span className="ms-mono">{calls} 次调用 · {tokens} tok</span>
-        <span className="ms-run-status">{stopReasonLabels[rep.stop_reason] ?? rep.stop_reason}</span>
-        <a href={`${downloadBase}.json`} download>
-          <Button type="text" size="small" icon={<DownloadOutlined />}>JSON</Button>
-        </a>
-        <a href={`${downloadBase}.md`} download>
-          <Button type="text" size="small" icon={<FileTextOutlined />}>Markdown</Button>
-        </a>
-      </div>
-
       {rep.candidates.length > 0 ? (
         <ul className="ms-candidate-list">
           {rep.candidates.map((item, i) => (
@@ -207,8 +271,17 @@ export function ReportView({ scanId, runId, onOpenRef }: { scanId: string; runId
                 {rep.excluded.map((item, i) => (
                   <li key={i}>
                     <MinusCircleOutlined style={{ color: 'var(--ms-success-text)' }} />
-                    <strong>{item.title}</strong>
-                    <span>{item.reason}</span>
+                    <div className="ms-excluded-entry">
+                      <strong>{item.title}</strong>
+                      <div>{item.reason}</div>
+                      {item.refs && item.refs.length > 0 && (
+                        <div className="ms-candidate-refs">
+                          {item.refs.map((ref, index) => (
+                            <RefLink key={index} scanId={scanId} ref={ref} onOpen={onOpenRef} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -231,20 +304,28 @@ export function ReportView({ scanId, runId, onOpenRef }: { scanId: string; runId
 
       <div className="ms-coverage">
         <div className="ms-code-bar">
-          <span className="ms-mono">coverage</span>
+          <span>覆盖明细</span>
           <CopyButton
-            text={(rep.coverage.files_read ?? []).join('\n')}
-            label="复制已读文件"
+            text={coverageLines.join('\n')}
+            label="复制覆盖明细"
           />
         </div>
+        {rep.coverage.files && rep.coverage.files.length > 0 && (
+          <div className="ms-coverage-map-wrap">
+            <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
+            <div className="ms-coverage-legend" aria-hidden="true">
+              <span><i className="ms-cov-full" />已读</span>
+              <span><i className="ms-cov-partial" />部分读取</span>
+              <span><i className="ms-cov-unread" />未读取</span>
+              <span><i className="ms-cov-candidate-dot" />存在候选</span>
+            </div>
+          </div>
+        )}
         <pre className="ms-mono ms-coverage-body">
-          {(rep.coverage.files_read ?? []).join('\n') || '（无已读文件记录）'}
+          {coverageLines.join('\n') || '（无覆盖记录）'}
           {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
         </pre>
       </div>
-      <p className="ms-chat-meta">
-        <CheckCircleOutlined /> 候选引用均已通过读取校验；查看操作不产生新的模型调用。
-      </p>
     </div>
   );
 }

@@ -65,3 +65,17 @@ export const groupLabels: Record<HistoryGroup, string> = {
   week: '近 7 天',
   earlier: '更早',
 };
+
+// stopReasonLabels 报告停止原因的中文标签（清单顶栏与图谱视图共用）。
+export const stopReasonLabels: Record<string, string> = {
+  model_concluded: '模型给出结论',
+  rounds_exhausted: '调查轮次用尽',
+  model_unavailable: '模型不可用',
+  format_error: '回复格式错误',
+};
+
+// traceNodes 把模型的自由文本 trace（"A → B → C"）按箭头切成链路步骤；
+// 没有箭头的整段作为单步骤。步骤是文字描述，不映射为代码位置。
+export function traceNodes(trace: string): string[] {
+  return trace.split('→').map((part) => part.trim()).filter(Boolean);
+}

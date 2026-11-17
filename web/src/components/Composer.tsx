@@ -20,8 +20,13 @@ interface ComposerProps {
   prompt: string;
   onPromptChange: (value: string) => void;
   onSubmitted: (scanId: string) => void;
-  onMessage: (content: string) => void;
+  /** 会话内的后续提交：以文本为补充重点发起一次新的审查。 */
+  onFollowUp?: (focus: string) => Promise<void>;
+  onAttachmentChange?: (hasFile: boolean) => void;
   allowAttachment?: boolean;
+  /** 非空时禁用发送并展示原因（如审查进行中）。 */
+  blockedReason?: string;
+  locked?: boolean;
   sendKey: SendKey;
 }
 
@@ -29,8 +34,11 @@ export function Composer({
   prompt,
   onPromptChange,
   onSubmitted,
-  onMessage,
+  onFollowUp,
+  onAttachmentChange,
   allowAttachment = true,
+  blockedReason,
+  locked = false,
   sendKey,
 }: ComposerProps) {
   const { message } = AntApp.useApp();
@@ -49,32 +57,48 @@ export function Composer({
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
   const localIssue = invalidType ? '只支持 ZIP 压缩包' : oversize ? '文件超过 100 MiB 上限' : null;
-  const sendDisabled = submitting || localIssue !== null || (!file && !prompt.trim());
+  const blocked = Boolean(blockedReason) || locked;
+  const sendDisabled = submitting || localIssue !== null || blocked
+    || (allowAttachment ? !file : !prompt.trim());
+  const bottomHint = blockedReason ?? (allowAttachment ? 'ZIP 最大 100 MiB，分析范围为整个快照' : '');
 
   const chooseFile = (selected: File | null) => {
     setFile(selected);
+    onAttachmentChange?.(selected !== null);
     setError(null);
   };
 
   const submit = async () => {
     if (sendDisabled) return;
-    if (!file) {
-      onMessage(prompt.trim());
-      onPromptChange('');
+    if (!allowAttachment) {
+      const focus = prompt.trim();
+      if (!focus || !onFollowUp) return;
+      setSubmitting(true);
       setError(null);
+      try {
+        await onFollowUp(focus);
+        onPromptChange('');
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
+      } finally {
+        setSubmitting(false);
+      }
       return;
     }
+    const zip = file;
+    if (!zip) return;
     setSubmitting(true);
     setError(null);
-    const signature = `${file.name}:${file.size}:${file.lastModified}:${prompt}`;
+    const signature = `${zip.name}:${zip.size}:${zip.lastModified}:${prompt}`;
     if (lastSignature.current !== signature) {
       idemKey.current = crypto.randomUUID();
       lastSignature.current = signature;
     }
     try {
-      const result = await createScan(file, prompt, idemKey.current);
+      const result = await createScan(zip, prompt, idemKey.current);
       message.success('已提交，源码导入中');
       setFile(null);
+      onAttachmentChange?.(false);
       onPromptChange('');
       lastSignature.current = null;
       onSubmitted(result.scanId);
@@ -125,11 +149,11 @@ export function Composer({
         onSubmit={() => void submit()}
         onKeyDown={handleKeyDown}
         submitType={false}
-        disabled={submitting}
+        disabled={submitting || blocked}
         autoSize={{ minRows: 2, maxRows: 9 }}
         placeholder={allowAttachment
           ? '输入审查需求，或将 ZIP 源码包拖拽到此处…'
-          : '补充这条审查的备注或后续需求…'}
+          : '补充审查重点，发送后基于同一快照再次审查'}
         className="ms-composer-input"
         classNames={{ input: 'ms-sender-input', footer: 'ms-sender-footer' }}
         actions={false}
@@ -144,7 +168,7 @@ export function Composer({
                 status: 'done',
                 description: localIssue ?? undefined,
               }]}
-              onRemove={() => setFile(null)}
+              onRemove={() => chooseFile(null)}
             />
           )
         }
@@ -179,7 +203,7 @@ export function Composer({
                 </Tooltip>
               )}
               <Dropdown
-                disabled={submitting}
+                disabled={submitting || blocked}
                 trigger={['click']}
                 placement="topLeft"
                 menu={{
@@ -242,8 +266,7 @@ export function Composer({
       <PresetManager open={presetManagerOpen} onClose={() => setPresetManagerOpen(false)} />
       <div className="ms-composer-bottom">
         {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
-        {' · '}
-        {allowAttachment ? 'ZIP 最大 100 MiB，分析范围为整个快照' : '补充内容仅作为当前页面草稿'}
+        {bottomHint ? ` · ${bottomHint}` : ''}
       </div>
     </div>
   );

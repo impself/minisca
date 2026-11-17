@@ -9,13 +9,13 @@ import {
   type PresetIconKey,
 } from '../presets';
 
-// PresetManager 管理浏览器本地保存的审查预设（E04）：预置四项，
+// PresetManager 管理浏览器本地保存的审查预设：预置四项，
 // 支持新建、编辑、删除与恢复默认；不与服务端状态耦合。
 
 interface FormValues {
   iconKey: PresetIconKey;
   title: string;
-  description: string;
+  description?: string;
   prompt: string;
 }
 
@@ -48,11 +48,12 @@ export function PresetManager({ open, onClose }: { open: boolean; onClose: () =>
 
   const apply = async () => {
     const values = await form.validateFields();
+    const preset = { ...values, description: values.description ?? '' };
     const next = presets.slice();
     if (isEditing) {
-      next[editing] = values;
+      next[editing] = preset;
     } else {
-      next.push(values);
+      next.push(preset);
     }
     updatePresets(next);
     message.success(isEditing ? '预设已更新' : '预设已新增');

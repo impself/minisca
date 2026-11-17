@@ -11,6 +11,7 @@ export interface ScanItem {
 export interface ScanRun {
   id: string;
   status: string;
+  focus?: string;
   started_at: string;
   finished_at?: string;
 }
@@ -47,7 +48,7 @@ async function getJSON<T>(path: string, validate: (data: unknown) => T): Promise
 }
 
 const isObject = (data: unknown): data is Record<string, unknown> =>
-  typeof data === 'object' && data !== null;
+  typeof data === 'object' && data !== null && !Array.isArray(data);
 
 function requireString(data: Record<string, unknown>, field: string): string {
   const value = data[field];
@@ -104,6 +105,7 @@ export function getScan(id: string): Promise<ScanDetail> {
         return {
           id: requireString(run, 'id'),
           status: requireString(run, 'status'),
+          focus: optionalString(run, 'focus'),
           started_at: requireString(run, 'started_at'),
           finished_at: optionalString(run, 'finished_at'),
         };
@@ -160,13 +162,14 @@ export interface RunReport {
     model: string;
     started_at: string;
     finished_at?: string;
+    failure?: string | null;
     report: ScanReportBody | null;
   };
   model_calls: Array<{
     call_id: string;
     status: string;
-    prompt_tokens?: number;
-    completion_tokens?: number;
+    prompt_tokens?: number | null;
+    completion_tokens?: number | null;
   }>;
 }
 
@@ -176,7 +179,25 @@ export interface ScanReportBody {
   candidates: ReportCandidate[];
   excluded: Array<{ title: string; reason: string; refs?: ReportRef[] }>;
   open_items: Array<{ kind: string; detail: string }>;
-  coverage: { files_read?: string[]; note?: string };
+  coverage: CoverageBody;
+}
+
+// CoverageFile 是单文件的覆盖状态：已读区间、行数与未读原因。
+// 旧报告只有 files_read 概要，新报告带逐文件 files 清单。
+export interface CoverageFile {
+  path: string;
+  role: string;
+  ranges: [number, number][];
+  read_lines: number;
+  total_lines: number;
+  partial: boolean;
+  unread_reason?: string;
+}
+
+export interface CoverageBody {
+  files?: CoverageFile[];
+  files_read?: string[];
+  note?: string;
 }
 
 export interface ReportCandidate {
@@ -207,19 +228,36 @@ export interface EvidenceDetail {
   lines: string[];
 }
 
-// getReport 读取一次运行的持久报告与调用账本（走 S30 的 JSON 导出，
-// 与下载同一份持久记录；/report 端点是 S21 验收的扁平 run 行，形状不同）。
+// getReport 读取一次运行的持久报告与调用账本（与下载同一份 JSON 导出；
+// /report 端点是扁平 run 行，形状不同）。coverage.files 的 ranges 在
+// Go 端未读取时序列化为 null，这里归一化为空数组，内部组件不再判空。
 export async function getReport(scanId: string, runId: string): Promise<RunReport> {
-  const data = await getJSON(
+  return getJSON(
     `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report.json`,
     (data) => {
-      if (!isObject(data) || !isObject(data.run)) {
+      if (!isObject(data) || !isObject(data.run) || !Array.isArray(data.model_calls)) {
         throw new ApiError('invalid_response', '报告响应无效', 0);
       }
-      return data;
+      const report = data.run.report;
+      if (report === null || (isObject(report) && Object.keys(report).length === 0)) {
+        return { ...data, run: { ...data.run, report: null } } as unknown as RunReport;
+      }
+      if (!isObject(report) || typeof report.format_version !== 'string'
+        || typeof report.stop_reason !== 'string' || !Array.isArray(report.candidates)
+        || !Array.isArray(report.excluded) || !Array.isArray(report.open_items)
+        || !isObject(report.coverage)) {
+        throw new ApiError('invalid_response', '报告内容无效', 0);
+      }
+      if (Array.isArray(report.coverage.files)) {
+        for (const file of report.coverage.files) {
+          if (isObject(file) && !Array.isArray(file.ranges)) {
+            file.ranges = [];
+          }
+        }
+      }
+      return data as unknown as RunReport;
     },
   );
-  return data as unknown as RunReport;
 }
 
 // getEvidence 按证据编号回查授权原文与行号。
@@ -266,4 +304,27 @@ export async function createSampleScan(sample: string, goal = ''): Promise<Creat
     scanId: body.scan_id,
     importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
   };
+}
+
+// startRun 在既有会话上按补充重点发起一次新的审查。这是一次明确的提交，
+// 会产生新的模型调用；已有进行中的运行会被服务端拒绝。
+export async function startRun(scanId: string, focus: string): Promise<string> {
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ focus }),
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `发起审查失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  if (!isObject(body) || typeof body.run_id !== 'string') {
+    throw new ApiError('invalid_response', '发起审查响应无效', 0);
+  }
+  return body.run_id;
 }

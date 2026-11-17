@@ -15,9 +15,15 @@ import {
 import { HistorySidebar } from './components/HistorySidebar';
 import { ScanHeader } from './components/ScanHeader';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { CodeManager } from './components/CodeManager';
+import { SkillManager } from './components/SkillManager';
+import { ToolsPanel } from './components/ToolsPanel';
 import { SettingsPanel, type SendKey, type SidebarStyle } from './components/SettingsPanel';
 
 export type ThemePref = 'system' | ThemeMode;
+
+// 平台视图：审查（聊天工作台）、代码（快照库）、技能、工具。
+export type WorkspaceView = 'chat' | 'code' | 'skills' | 'tools';
 
 function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
   if (pref === 'system') return systemDark ? 'dark' : 'light';
@@ -36,6 +42,7 @@ export default function App() {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
+  const [view, setView] = useState<WorkspaceView>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newChatId, setNewChatId] = useState(0);
   const [themePref, setThemePref] = useState<ThemePref>(() => {
@@ -197,7 +204,9 @@ export default function App() {
             className="ms-sider"
           >
             <HistorySidebar
-              collapsed={collapsed}
+              view={view}
+              onViewChange={setView}
+              collapsed={collapsed || view !== 'chat'}
               onToggle={() => setCollapsed((value) => !value)}
               items={conversationItems}
               selectedKey={selectedId ?? undefined}
@@ -218,29 +227,39 @@ export default function App() {
             />
           </Layout.Sider>
           <Layout className="ms-workspace">
-            <Layout.Header className="ms-header">
-              <ScanHeader
-                scan={detail}
-                loading={Boolean(selectedId && !detail && !detailError)}
-                sidebarCollapsed={collapsed}
-                onToggleSidebar={() => setCollapsed((value) => !value)}
-                onOpenSettings={() => setSettingsOpen(true)}
-              />
+            <Layout.Header className={`ms-header${view === 'chat' ? '' : ' ms-header--hidden'}`}>
+              {view === 'chat' ? (
+                <ScanHeader
+                  scan={detail}
+                  loading={Boolean(selectedId && !detail && !detailError)}
+                  sidebarCollapsed={collapsed}
+                  onToggleSidebar={() => setCollapsed((value) => !value)}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
+              ) : <span />}
             </Layout.Header>
             <Layout.Content className="ms-content">
-              <ChatWorkspace
-                key={`${selectedId ?? 'new'}-${newChatId}`}
-                detail={selectedId ? detail : null}
-                detailError={selectedId ? detailError : null}
-                loading={Boolean(selectedId && !detail && !detailError)}
-                sendKey={sendKey}
-                onSubmitted={(scanId) => {
-                  void refreshScans();
-                  selectScan(scanId);
-                }}
-                onNewScan={startNewScan}
-                onRefreshDetail={refreshDetail}
-              />
+              {view === 'chat' && (
+                <ChatWorkspace
+                  key={`${selectedId ?? 'new'}-${newChatId}`}
+                  detail={selectedId ? detail : null}
+                  detailError={selectedId ? detailError : null}
+                  loading={Boolean(selectedId && !detail && !detailError)}
+                  sendKey={sendKey}
+                  onSubmitted={(scanId) => {
+                    void refreshScans();
+                    selectScan(scanId);
+                  }}
+                  onNewScan={() => {
+                    setView('chat');
+                    startNewScan();
+                  }}
+                  onRefreshDetail={refreshDetail}
+                />
+              )}
+              {view === 'code' && <CodeManager />}
+              {view === 'skills' && <SkillManager />}
+              {view === 'tools' && <ToolsPanel />}
             </Layout.Content>
           </Layout>
         </Layout>

@@ -357,3 +357,103 @@ export async function startRun(scanId: string, focus: string): Promise<string> {
   }
   return body.run_id;
 }
+
+// ── 平台工作台：技能库、快照浏览、工具注册表 ──
+
+export interface Skill {
+  id: string;
+  title: string;
+  description: string;
+  prompt: string;
+  icon_key: string;
+}
+
+export interface SnapshotFile {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface ToolInfo {
+  name: string;
+  status: string;
+  summary: string;
+  limits: Record<string, unknown>;
+}
+
+export async function listSkills(): Promise<Skill[]> {
+  return getJSON('/api/skills', (data) => {
+    if (!isObject(data) || !Array.isArray(data.skills)) {
+      throw new ApiError('invalid_response', '技能响应无效', 0);
+    }
+    return data.skills.map((item: unknown) => {
+      if (!isObject(item) || typeof item.id !== 'string' || typeof item.title !== 'string'
+        || typeof item.prompt !== 'string') {
+        throw new ApiError('invalid_response', '技能字段无效', 0);
+      }
+      return {
+        id: item.id,
+        title: item.title,
+        description: typeof item.description === 'string' ? item.description : '',
+        prompt: item.prompt,
+        icon_key: typeof item.icon_key === 'string' ? item.icon_key : 'custom',
+      };
+    });
+  });
+}
+
+async function mutateSkill(method: string, path: string, body?: unknown): Promise<void> {
+  const resp = await fetch(path, {
+    method,
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!resp.ok) {
+    const errBody = await resp.json().catch(() => null);
+    const err = errBody as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `操作失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+}
+
+export function createSkill(skill: Omit<Skill, 'id'>): Promise<void> {
+  return mutateSkill('POST', '/api/skills', skill);
+}
+
+export function updateSkill(id: string, skill: Omit<Skill, 'id'>): Promise<void> {
+  return mutateSkill('PUT', `/api/skills/${encodeURIComponent(id)}`, skill);
+}
+
+export function deleteSkill(id: string): Promise<void> {
+  return mutateSkill('DELETE', `/api/skills/${encodeURIComponent(id)}`);
+}
+
+export function listSnapshotFiles(scanId: string): Promise<SnapshotFile[]> {
+  return getJSON(`/api/scans/${encodeURIComponent(scanId)}/files`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.files)) {
+      throw new ApiError('invalid_response', '快照清单响应无效', 0);
+    }
+    return data.files;
+  });
+}
+
+export function browseSnapshotFile(scanId: string, path: string): Promise<string[]> {
+  return getJSON(`/api/scans/${encodeURIComponent(scanId)}/file?path=${encodeURIComponent(path)}`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.lines)) {
+      throw new ApiError('invalid_response', '文件内容响应无效', 0);
+    }
+    return data.lines.map(String);
+  });
+}
+
+export function listTools(): Promise<ToolInfo[]> {
+  return getJSON('/api/tools', (data) => {
+    if (!isObject(data) || !Array.isArray(data.tools)) {
+      throw new ApiError('invalid_response', '工具注册表响应无效', 0);
+    }
+    return data.tools;
+  });
+}

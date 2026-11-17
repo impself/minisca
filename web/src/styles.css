@@ -2441,3 +2441,308 @@ button.ms-ft-row--dir {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* ── 平台工作台页面（代码／技能／工具）────────── */
+
+.ms-header--hidden {
+  display: none;
+}
+
+.ms-workpage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 20px 24px;
+  gap: 16px;
+}
+
+.ms-workpage-head h2 {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.ms-workpage-head p {
+  margin: 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+/* 代码管理：快照列表 + 文件树 + 内容 */
+.ms-code-manager {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 280px 300px 1fr;
+  min-height: 0;
+  gap: 12px;
+}
+
+.ms-code-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: auto;
+}
+
+.ms-code-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.ms-code-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-code-item--active {
+  border-color: var(--ms-border);
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+.ms-code-item-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ms-code-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.ms-code-item-meta {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-code-tree-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ms-code-dir {
+  margin-bottom: 10px;
+}
+
+.ms-code-dir-name {
+  margin-bottom: 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 8px;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ms-code-file:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-code-file--active {
+  background: var(--ms-active-bg);
+  color: var(--ms-active-text);
+}
+
+.ms-code-file-size {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-code-body {
+  flex: 1;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  background: var(--ms-code-body-bg);
+  color: var(--ms-code-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ms-code-line {
+  display: block;
+  white-space: pre;
+}
+
+/* 技能管理 */
+.ms-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-skill-row {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-skill-icon {
+  flex: none;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-skill-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ms-skill-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-skill-desc {
+  overflow: hidden;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-skill-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+}
+
+.ms-skill-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.ms-skill-form {
+  max-width: 560px;
+  padding: 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-skill-form-row {
+  display: flex;
+  gap: 12px;
+}
+
+.ms-skill-form-icon {
+  flex: none;
+  min-width: 104px;
+}
+
+.ms-skill-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 工具管理 */
+.ms-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  max-width: 640px;
+  list-style: none;
+}
+
+.ms-tool-row {
+  padding: 12px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-tool-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-tool-summary {
+  margin: 6px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-tool-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 6px 0 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}

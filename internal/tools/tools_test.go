@@ -253,7 +253,7 @@ func TestReadLimitsAndLargeFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !w.Truncated || w.Bytes > readMaxBytes || len(w.Lines) != 3 || w.ContinueLine != 4 {
+	if !w.Truncated || w.Bytes > ReadMaxBytes || len(w.Lines) != 3 || w.ContinueLine != 4 {
 		t.Fatalf("12KB 上限不符: bytes=%d lines=%d continue=%d", w.Bytes, len(w.Lines), w.ContinueLine)
 	}
 

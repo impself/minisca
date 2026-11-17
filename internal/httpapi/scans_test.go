@@ -440,3 +440,73 @@ func digestOf(t *testing.T, svc *app.Service, scanID string) string {
 	}
 	return *details.Task.SourceDigest
 }
+
+// TestWorkspaceAPIsIntegration 验证工作台三组接口：技能 CRUD 与默认种子、
+// 快照清单与只读文件浏览（浏览后无新增覆盖/证据记录）。
+func TestWorkspaceAPIsIntegration(t *testing.T) {
+	r, svc := newTestRouter(t)
+	// 技能：种子四项 + CRUD。
+	body := getJSON(t, r, "/api/skills", http.StatusOK)
+	if !strings.Contains(body, `"全面审计"`) {
+		t.Fatalf("默认技能未种子: %s", body)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/skills",
+		strings.NewReader(`{"title":"测试技能","prompt":"按测试技能审查","icon_key":"custom","description":"临时"}`)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("新增技能失败: %d %s", w.Code, w.Body.String())
+	}
+	skillID := jsonField(t, w.Body.String(), "id")
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/skills/"+skillID,
+		strings.NewReader(`{"title":"测试技能2","prompt":"改后","icon_key":"audit","description":""}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("更新技能失败: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/skills/"+skillID, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("删除技能失败: %d %s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/skills/"+skillID, nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("重复删除应 404: %d", w.Code)
+	}
+
+	// 快照浏览：清单 + 文件内容，浏览不写覆盖与证据。
+	archive := writeSourceZip(t, "main.go", "package main\n\nfunc main() {}\n")
+	code, uploadBody := postUpload(t, r, "ws.zip", readFile(t, archive), "工作台浏览", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", code, uploadBody)
+	}
+	scanID := jsonField(t, uploadBody, "scan_id")
+	filesBody := getJSON(t, r, "/api/scans/"+scanID+"/files", http.StatusOK)
+	if !strings.Contains(filesBody, `"main.go"`) {
+		t.Fatalf("快照清单缺少文件: %s", filesBody)
+	}
+	fileBody := getJSON(t, r, "/api/scans/"+scanID+"/file?path=main.go", http.StatusOK)
+	if !strings.Contains(fileBody, "func main()") {
+		t.Fatalf("文件内容不符: %s", fileBody)
+	}
+	missing := httptest.NewRecorder()
+	r.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/scans/"+scanID+"/file?path=../secret.txt", nil))
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("非规范路径应 400: %d", missing.Code)
+	}
+	var evidences int
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM evidence_reads WHERE snapshot_digest =
+		 (SELECT source_digest FROM tasks WHERE id=$1::uuid)`, scanID).Scan(&evidences); err != nil {
+		t.Fatal(err)
+	}
+	if evidences != 0 {
+		t.Fatalf("浏览不应登记证据: %d", evidences)
+	}
+	toolsBody := getJSON(t, r, "/api/tools", http.StatusOK)
+	for _, name := range []string{"tree", "search", "read"} {
+		if !strings.Contains(toolsBody, `"name":"`+name+`"`) {
+			t.Fatalf("工具注册表缺少 %s: %s", name, toolsBody)
+		}
+	}
+}

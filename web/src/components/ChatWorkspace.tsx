@@ -10,7 +10,8 @@ import {
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { formatTime, runStatusView } from '../format';
-import { presetIcon, usePresets } from '../presets';
+import { presetIcon } from '../presets';
+import { listSkills, type Skill } from '../api';
 import { ApiError, createSampleScan, startRun, type ScanDetail } from '../api';
 import { CopyButton } from './CopyButton';
 import { EvidencePanel, type EvidenceSelection } from './ReportView';
@@ -185,7 +186,21 @@ export function ChatWorkspace({
       setSampleLoading(null);
     }
   };
-  const presets = usePresets();
+  // 欢迎页快捷卡片来自服务端技能库（技能管理页维护）。
+  const [skills, setSkills] = useState<Skill[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    listSkills()
+      .then((list) => {
+        if (!cancelled) setSkills(list);
+      })
+      .catch(() => {
+        // 技能库加载失败只影响快捷卡片，输入区仍可手写需求。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // 草稿或已选 ZIP 未处理时禁用样例入口：样例会切换工作区，当前输入随
   // 组件卸载丢失；样例请求期间同样锁定草稿编辑。
   const hasDraft = Boolean(prompt.trim()) || hasAttachment;
@@ -246,14 +261,14 @@ export function ChatWorkspace({
                 </ol>
               </div>
               <div className="ms-starter-grid">
-                {presets.map((item, index) => (
+                {skills.map((item) => (
                   <button
                     type="button"
                     className="ms-starter"
-                    key={`${item.title}:${index}`}
+                    key={item.id}
                     onClick={() => fillStarter(item.prompt)}
                   >
-                    <span className="ms-starter-title">{presetIcon(item.iconKey)}{item.title}</span>
+                    <span className="ms-starter-title">{presetIcon(item.icon_key)}{item.title}</span>
                     <span className="ms-starter-desc">{item.description}</span>
                   </button>
                 ))}
@@ -497,6 +512,7 @@ export function ChatWorkspace({
       <div className="ms-chat-input-area">
         <div className="ms-chat-column">
           <Composer
+            skills={skills}
             prompt={prompt}
             onPromptChange={setPrompt}
             onSubmitted={onSubmitted}

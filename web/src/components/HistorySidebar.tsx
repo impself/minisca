@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import type { InputRef } from 'antd';
 import {
+  CodeOutlined,
   FileZipOutlined,
   MenuFoldOutlined,
   MessageOutlined,
@@ -11,7 +12,11 @@ import {
   SearchOutlined,
   SettingOutlined,
   SunOutlined,
+  ThunderboltOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
+import type { WorkspaceView } from '../App';
+import type { ReactNode } from 'react';
 import type { ThemePref } from '../App';
 import type { ScanItem } from '../api';
 import type { ThemeMode } from '../theme';
@@ -26,6 +31,8 @@ export interface SidebarItem {
 }
 
 interface HistorySidebarProps {
+  view: WorkspaceView;
+  onViewChange: (view: WorkspaceView) => void;
   collapsed: boolean;
   onToggle: () => void;
   items: SidebarItem[];
@@ -66,7 +73,17 @@ function sidebarTime(timestamp: number) {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+// 视图导航：审查（聊天工作台）之外的平台页面入口。
+const viewNav: Array<{ key: WorkspaceView; label: string; icon: ReactNode }> = [
+  { key: 'chat', label: '审查工作台', icon: <MessageOutlined /> },
+  { key: 'code', label: '代码管理', icon: <CodeOutlined /> },
+  { key: 'skills', label: '技能管理', icon: <ThunderboltOutlined /> },
+  { key: 'tools', label: '工具管理', icon: <ToolOutlined /> },
+];
+
 export function HistorySidebar({
+  view,
+  onViewChange,
   collapsed,
   onToggle,
   items,
@@ -157,16 +174,18 @@ export function HistorySidebar({
           <Tooltip title="新建审查" placement="right">
             <Button type="text" icon={<PlusOutlined />} onClick={onNewScan} aria-label="新建审查" />
           </Tooltip>
-          <Tooltip title={collapsed ? '展开会话列表' : '收起会话列表'} placement="right">
-            <Button
-              type="text"
-              className="ms-rail-active"
-              icon={<MessageOutlined />}
-              onClick={onToggle}
-              aria-label={collapsed ? '展开会话列表' : '收起会话列表'}
-              aria-pressed={!collapsed}
-            />
-          </Tooltip>
+          {viewNav.map((item) => (
+            <Tooltip key={item.key} title={item.label} placement="right">
+              <Button
+                type="text"
+                className="ms-rail-active"
+                icon={item.icon}
+                onClick={() => onViewChange(item.key)}
+                aria-label={item.label}
+                aria-pressed={view === item.key}
+              />
+            </Tooltip>
+          ))}
         </div>
         <div className="ms-rail-bottom">
           {/* 按当前实际显示模式翻转，跟随系统时也能切换到相反主题。 */}

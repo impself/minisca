@@ -17,8 +17,8 @@ import (
 // 单次读取与单行检索的上限：与 Agent 工具协议共用同一组边界。
 const (
 	MaxReadLines    = 80
-	readMaxBytes    = 12000
-	searchLineWidth = 200 // 命中片段单行最长字符数，超出截断标示
+	ReadMaxBytes    = 12000
+	SearchLineWidth = 200 // 命中片段单行最长字符数，超出截断标示
 )
 
 // 工具层哨兵错误：CLI 与 HTTP 层据此给出稳定提示，不回传文件内容。
@@ -199,7 +199,7 @@ func (s *Service) Search(needle, fromPath string, fromLine, limit int) (SearchRe
 // clipLine 截取命中附近片段：定位首个命中，保留前后文不超过单行宽度。
 func clipLine(line, needle string) (string, bool) {
 	runes := []rune(line)
-	if len(runes) <= searchLineWidth {
+	if len(runes) <= SearchLineWidth {
 		return strings.TrimSpace(line), false
 	}
 	at := strings.Index(line, needle)
@@ -207,9 +207,9 @@ func clipLine(line, needle string) (string, bool) {
 		at = 0
 	}
 	center := utf8.RuneCountInString(line[:at]) + len([]rune(needle))/2
-	lo := max(0, center-searchLineWidth/2)
-	hi := min(len(runes), lo+searchLineWidth)
-	lo = max(0, hi-searchLineWidth)
+	lo := max(0, center-SearchLineWidth/2)
+	hi := min(len(runes), lo+SearchLineWidth)
+	lo = max(0, hi-SearchLineWidth)
 	return strings.TrimSpace(string(runes[lo:hi])), true
 }
 
@@ -270,10 +270,10 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 	}
 	for i := start; i <= end && len(out.Lines) < MaxReadLines; i++ {
 		numbered := fmt.Sprintf("%d: %s", i, lines[i-1])
-		if out.Bytes+len(numbered) > readMaxBytes {
+		if out.Bytes+len(numbered) > ReadMaxBytes {
 			if len(out.Lines) == 0 {
 				return ReadResult{}, fmt.Errorf("%w: %s:%d exceeds %d bytes per read",
-					ErrLineTooLong, path, i, readMaxBytes)
+					ErrLineTooLong, path, i, ReadMaxBytes)
 			}
 			break
 		}

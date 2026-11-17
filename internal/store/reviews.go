@@ -66,10 +66,10 @@ func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, par
 	return id, err
 }
 
-// ReviewExportJSON 导出一次运行的完整记录：run 行与本运行归属的模型调用
-// 账本（按 run_id 过滤；迁移前的历史调用无归属，不出现在任何运行导出中），
-// 供 CLI 复导出与跨记录核对。运行不存在时返回 ErrTaskNotFound（与
-// GetTask 同一口径，避免驱动错误类型泄漏到上层）。
+// ReviewExportJSON 导出一次运行的完整记录：run 行、本运行归属的模型调用
+// 账本（按 run_id 过滤；迁移前的历史调用无归属，不出现在任何运行导出中）
+// 与人工标注，供 CLI 复导出与跨记录核对。运行不存在时返回 ErrTaskNotFound
+// （与 GetTask 同一口径，避免驱动错误类型泄漏到上层）。
 func (s *Store) ReviewExportJSON(ctx context.Context, id string) (string, error) {
 	var out string
 	err := s.pool.QueryRow(ctx, `
@@ -78,6 +78,12 @@ func (s *Store) ReviewExportJSON(ctx context.Context, id string) (string, error)
 			'model_calls', COALESCE(
 				(SELECT jsonb_agg(m ORDER BY m.created_at, m.call_id)
 				 FROM model_calls m WHERE m.run_id = r.id),
+				'[]'::jsonb),
+			'annotations', COALESCE(
+				(SELECT jsonb_agg(jsonb_build_object(
+					'kind', a.kind, 'item_index', a.item_index,
+					'verdict', a.verdict, 'note', a.note) ORDER BY a.kind, a.item_index)
+				 FROM candidate_annotations a WHERE a.run_id = r.id),
 				'[]'::jsonb)
 		)) FROM review_runs r WHERE id=$1`, id).Scan(&out)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -105,7 +105,7 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
         </div>
       </div>
       {mode === 'list' ? (
-        <ReportView report={report} scanId={scanId} onOpenRef={onOpenRef} />
+        <ReportView report={report} scanId={scanId} runId={runId} onOpenRef={onOpenRef} />
       ) : (
         <GraphWorkbench scanId={scanId} report={report} />
       )}

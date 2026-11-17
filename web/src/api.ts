@@ -171,6 +171,34 @@ export interface RunReport {
     prompt_tokens?: number | null;
     completion_tokens?: number | null;
   }>;
+  annotations: CandidateAnnotation[];
+}
+
+// CandidateAnnotation 是用户对候选（确认／误报）或排除项（排除正确／
+// 有误）的人工判定；同一键重复提交覆盖。
+export interface CandidateAnnotation {
+  kind: 'candidate' | 'excluded';
+  item_index: number;
+  verdict: 'confirmed' | 'false_positive' | 'correct' | 'incorrect';
+  note: string;
+}
+
+// annotateRunItem 保存一条人工判定（kind 与 verdict 的合法组合由服务端校验）。
+export async function annotateRunItem(scanId: string, runId: string, annotation: CandidateAnnotation): Promise<void> {
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/annotations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(annotation),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null);
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `标注失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
 }
 
 export interface ScanReportBody {
@@ -235,7 +263,8 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
   return getJSON(
     `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report.json`,
     (data) => {
-      if (!isObject(data) || !isObject(data.run) || !Array.isArray(data.model_calls)) {
+      if (!isObject(data) || !isObject(data.run) || !Array.isArray(data.model_calls)
+        || !Array.isArray(data.annotations)) {
         throw new ApiError('invalid_response', '报告响应无效', 0);
       }
       const report = data.run.report;

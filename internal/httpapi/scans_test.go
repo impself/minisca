@@ -368,3 +368,75 @@ func TestConcurrentStartReviewSingleRunning(t *testing.T) {
 		t.Fatalf("并发 StartReview 应恰有一个成功: %v / %v", first, second)
 	}
 }
+
+// TestAnnotateRunItemIntegration 验证人工标注：合法组合落库并可覆盖、
+// 运行导出并入标注、非法组合与越界下标 400、归属不符 404。
+func TestAnnotateRunItemIntegration(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, body := postUpload(t, r, "anno.zip", readFile(t, archive), "标注测试", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", code, body)
+	}
+	scanID := jsonField(t, body, "scan_id")
+	report := []byte(`{"format_version":"1","stop_reason":"model_concluded",
+		"candidates":[{"title":"候选一","location":{"path":"main.go","start":1,"end":1}}],
+		"excluded":[{"title":"排除一","reason":"有保护"}],
+		"open_items":[],"coverage":{}}`)
+	runID, err := svc.Store.StartReview(t.Context(), scanID, digestOf(t, svc, scanID), "anno", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Store.FinishRunReport(t.Context(), runID, "completed", report, nil); err != nil {
+		t.Fatal(err)
+	}
+	post := func(payload string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs/"+runID+"/annotations", strings.NewReader(payload)))
+		return w
+	}
+	if w := post(`{"kind":"candidate","item_index":0,"verdict":"confirmed","note":"成立"}`); w.Code != http.StatusOK {
+		t.Fatalf("标注失败: %d %s", w.Code, w.Body.String())
+	}
+	if w := post(`{"kind":"candidate","item_index":0,"verdict":"false_positive","note":"复核后误报"}`); w.Code != http.StatusOK {
+		t.Fatalf("覆盖标注失败: %d %s", w.Code, w.Body.String())
+	}
+	var verdict, note string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT verdict, note FROM candidate_annotations WHERE run_id=$1::uuid`, runID).Scan(&verdict, &note); err != nil {
+		t.Fatal(err)
+	}
+	if verdict != "false_positive" || note != "复核后误报" {
+		t.Fatalf("覆盖未生效: %s / %s", verdict, note)
+	}
+	out, err := svc.Store.ReviewExportJSON(t.Context(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"false_positive"`) || !strings.Contains(out, `"复核后误报"`) {
+		t.Fatalf("导出应含标注: %s", out)
+	}
+	if w := post(`{"kind":"candidate","item_index":0,"verdict":"correct"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("非法组合应 400: %d", w.Code)
+	}
+	if w := post(`{"kind":"candidate","item_index":5,"verdict":"confirmed"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("越界下标应 400: %d", w.Code)
+	}
+	missing := httptest.NewRecorder()
+	r.ServeHTTP(missing, httptest.NewRequest(http.MethodPost,
+		"/api/scans/00000000-0000-0000-0000-000000000000/runs/"+runID+"/annotations",
+		strings.NewReader(`{"kind":"candidate","item_index":0,"verdict":"confirmed"}`)))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("归属不符应 404: %d", missing.Code)
+	}
+}
+
+func digestOf(t *testing.T, svc *app.Service, scanID string) string {
+	t.Helper()
+	details, err := svc.TaskDetails(t.Context(), scanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *details.Task.SourceDigest
+}

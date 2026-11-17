@@ -2395,3 +2395,49 @@ button.ms-ft-row--dir {
   color: var(--ant-color-text-tertiary);
   font-size: 12px;
 }
+
+/* 人工判定操作组与状态徽章 */
+.ms-anno-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 0 8px;
+  height: 22px;
+  border-radius: 11px;
+  border: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-anno-badge--pending {
+  color: var(--ms-warning-text);
+}
+
+.ms-anno-badge:focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-anno-note {
+  overflow: hidden;
+  max-width: 260px;
+  color: var(--ant-color-text-tertiary);
+  text-overflow: ellipsis;
+}
+
+.ms-anno-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+}
+
+.ms-anno-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

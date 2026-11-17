@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { App as AntApp, Collapse, Drawer, Tooltip } from 'antd';
+import { App as AntApp, Button, Collapse, Drawer, Input, Popover, Tooltip } from 'antd';
 import {
+  CheckCircleOutlined,
   ExclamationCircleOutlined,
   MinusCircleOutlined,
   QuestionCircleOutlined,
@@ -9,7 +10,7 @@ import {
 import { CopyButton } from './CopyButton';
 import { EvidenceCode } from './EvidenceCode';
 import { traceNodes } from '../format';
-import { ApiError, getEvidence, type CoverageFile, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
+import { ApiError, annotateRunItem, getEvidence, type CandidateAnnotation, type CoverageFile, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
 
 export interface EvidenceSelection {
   detail: EvidenceDetail;
@@ -161,14 +162,111 @@ function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef
   );
 }
 
-function CandidateCard({ scanId, item, onOpenRef }: { scanId: string; item: ReportCandidate; onOpenRef: (selection: EvidenceSelection) => void }) {
+// verdictMeta 人工判定的显示文案与语义色（候选与排除项各自的取值集）。
+const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotation['verdict'], { label: string; color: string }>> = {
+  candidate: {
+    confirmed: { label: '已确认', color: 'var(--ms-error-text)' },
+    false_positive: { label: '误报', color: 'var(--ant-color-text-tertiary)' },
+    correct: { label: '', color: '' },
+    incorrect: { label: '', color: '' },
+  },
+  excluded: {
+    confirmed: { label: '', color: '' },
+    false_positive: { label: '', color: '' },
+    correct: { label: '排除正确', color: 'var(--ms-success-text)' },
+    incorrect: { label: '排除有误', color: 'var(--ms-warning-text)' },
+  },
+};
+
+// AnnotateControls 是条目级人工判定操作组：Popover 内填可选理由后提交；
+// 已标注显示状态徽章与理由，可重判。
+function AnnotateControls({ scanId, runId, kind, index, annotation, onDone }: {
+  scanId: string;
+  runId: string;
+  kind: CandidateAnnotation['kind'];
+  index: number;
+  annotation: CandidateAnnotation | undefined;
+  onDone: (annotation: CandidateAnnotation) => void;
+}) {
+  const { message } = AntApp.useApp();
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const options = Object.entries(verdictMeta[kind]).filter(([, meta]) => meta.label !== '');
+  const submit = async (verdict: CandidateAnnotation['verdict']) => {
+    setBusy(true);
+    try {
+      const next = { kind, item_index: index, verdict, note };
+      await annotateRunItem(scanId, runId, next);
+      onDone(next);
+      setNote('');
+    } catch (err) {
+      message.error(err instanceof ApiError ? `标注失败：${err.message}` : '标注失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Popover
+      trigger="click"
+      title="人工判定"
+      content={
+        <div className="ms-anno-pop">
+          <Input.TextArea
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="理由（可选，500 字内）"
+            rows={2}
+            maxLength={500}
+            aria-label="标注理由"
+          />
+          <div className="ms-anno-pop-actions">
+            {options.map(([value, meta]) => (
+              <Button key={value} size="small" disabled={busy} onClick={() => void submit(value as CandidateAnnotation['verdict'])}>
+                {meta.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      }
+    >
+      {annotation ? (
+        <span className="ms-anno-badge" style={{ color: verdictMeta[kind][annotation.verdict].color }} role="button" tabIndex={0}>
+          <CheckCircleOutlined />
+          {verdictMeta[kind][annotation.verdict].label}
+          {annotation.note ? <span className="ms-anno-note">：{annotation.note}</span> : null}
+        </span>
+      ) : (
+        <span className="ms-anno-badge ms-anno-badge--pending" role="button" tabIndex={0}>
+          待人工核查
+        </span>
+      )}
+    </Popover>
+  );
+}
+
+function CandidateCard({ scanId, runId, item, index, annotation, onAnnotate, onOpenRef }: {
+  scanId: string;
+  runId: string;
+  item: ReportCandidate;
+  index: number;
+  annotation: CandidateAnnotation | undefined;
+  onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
+  onOpenRef: (selection: EvidenceSelection) => void;
+}) {
   const primary = item.refs?.[0];
   return (
     <li className="ms-candidate">
       <div className="ms-candidate-head">
         <ExclamationCircleOutlined />
         <strong>{item.title}</strong>
-        <span className="ms-candidate-status">待人工核查</span>
+        <AnnotateControls
+          scanId={scanId}
+          runId={runId}
+          kind="candidate"
+          index={index}
+          annotation={annotation}
+          onDone={(next) => onAnnotate(index, next)}
+        />
       </div>
       {primary && (
         <div className="ms-candidate-refs">
@@ -238,9 +336,16 @@ export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelec
 }
 
 // ReportView 渲染一次运行的持久报告清单视图：候选、排除、未决、
-// 覆盖。数据与顶栏（状态徽章、下载、视图切换）由 ReportSwitcher 提供。
-export function ReportView({ report, scanId, onOpenRef }: { report: RunReport; scanId: string; onOpenRef: (selection: EvidenceSelection) => void }) {
+// 覆盖。数据与顶栏（状态徽章、下载、视图切换）由 ReportSwitcher 提供；
+// 人工标注本地维护，标注后即时更新（导出与刷新时从持久记录重读）。
+export function ReportView({ report, scanId, runId, onOpenRef }: { report: RunReport; scanId: string; runId: string; onOpenRef: (selection: EvidenceSelection) => void }) {
   const rep = report.run.report!;
+  const [annotations, setAnnotations] = useState<Record<string, CandidateAnnotation>>(
+    () => Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])),
+  );
+  const upsert = (kind: 'candidate' | 'excluded', index: number, next: CandidateAnnotation) => {
+    setAnnotations((current) => ({ ...current, [`${kind}:${index}`]: next }));
+  };
   const coverageLines = rep.coverage.files && rep.coverage.files.length > 0
     ? rep.coverage.files.map(coverageLine)
     : rep.coverage.files_read ?? [];
@@ -253,7 +358,16 @@ export function ReportView({ report, scanId, onOpenRef }: { report: RunReport; s
       {rep.candidates.length > 0 ? (
         <ul className="ms-candidate-list">
           {rep.candidates.map((item, i) => (
-            <CandidateCard key={i} scanId={scanId} item={item} onOpenRef={onOpenRef} />
+            <CandidateCard
+              key={i}
+              scanId={scanId}
+              runId={runId}
+              item={item}
+              index={i}
+              annotation={annotations[`candidate:${i}`]}
+              onAnnotate={(index, next) => upsert('candidate', index, next)}
+              onOpenRef={onOpenRef}
+            />
           ))}
         </ul>
       ) : (
@@ -273,6 +387,14 @@ export function ReportView({ report, scanId, onOpenRef }: { report: RunReport; s
                     <MinusCircleOutlined style={{ color: 'var(--ms-success-text)' }} />
                     <div className="ms-excluded-entry">
                       <strong>{item.title}</strong>
+                      <AnnotateControls
+                        scanId={scanId}
+                        runId={runId}
+                        kind="excluded"
+                        index={i}
+                        annotation={annotations[`excluded:${i}`]}
+                        onDone={(next) => upsert('excluded', i, next)}
+                      />
                       <div>{item.reason}</div>
                       {item.refs && item.refs.length > 0 && (
                         <div className="ms-candidate-refs">

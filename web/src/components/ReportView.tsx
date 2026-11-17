@@ -9,7 +9,7 @@ import {
   QuestionCircleOutlined,
   RightOutlined,
 } from '@ant-design/icons';
-import { CopyButton } from './ChatWorkspace';
+import { CopyButton } from './CopyButton';
 import { getEvidence, getReport, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
 
 const stopReasonLabels: Record<string, string> = {
@@ -113,18 +113,14 @@ export function EvidencePanel({ detail, onClose }: { detail: EvidenceDetail | nu
       onClose={onClose}
       placement="right"
       width={560}
-      headerStyle={{ display: 'none' }}
+      title={detail ? (
+        <span className="ms-mono">{detail.path} · {detail.start}-{detail.end} / {detail.total_lines} 行</span>
+      ) : null}
       bodyStyle={{ padding: 16 }}
       destroyOnClose
     >
       {detail && (
         <div className="ms-evidence">
-          <div className="ms-code-bar">
-            <span className="ms-mono">{detail.path}</span>
-            <span className="ms-mono">
-              {detail.start}-{detail.end} / {detail.total_lines} 行
-            </span>
-          </div>
           <pre className="ms-mono ms-evidence-code">{detail.lines.join('\n')}</pre>
           <p className="ms-chat-meta">
             摘要 <span className="ms-mono">{detail.sha256.slice(0, 16)}…</span>

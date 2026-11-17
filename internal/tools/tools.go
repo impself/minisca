@@ -119,10 +119,10 @@ func (s *Service) Tree(prefix string, offset, limit int) (TreeResult, error) {
 
 // SearchHit 是一处文本命中；Snippet 超过单行宽度时截断并标示。
 type SearchHit struct {
-	Path      string
-	Line      int
-	Snippet   string
-	Truncated bool
+	Path      string `json:"path"`
+	Line      int    `json:"line"`
+	Snippet   string `json:"snippet"`
+	Truncated bool   `json:"truncated"`
 }
 
 // SearchResult 是一页命中；NextPath/NextLine 是继续查询的游标（从该行

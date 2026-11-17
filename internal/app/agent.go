@@ -137,7 +137,9 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executorID, runID string) (*AgentCheckResult, error) {
 	if runID != "" {
 		// run 模式：Python 在终态事务后自然退出。异常退出（协议/崩溃）
-		// 由上层补写 failed 终态，保留已取得的材料与原因。
+		// 由上层补写 failed 终态，保留已取得的材料与原因。等待期限即
+		// 会话上下文 deadline（预算模式约 20 分钟）；不设额外的固定
+		// 超时——慢模型回复会先耗尽单轮 LLM 上限而不是这里。
 		select {
 		case exitErr := <-host.Done():
 			failure := "python exited"
@@ -149,8 +151,6 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 			}
 			return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(120 * time.Second):
 			return nil, fmt.Errorf("workerhost: run timeout; stderr: %q", host.Stderr())
 		}
 	}

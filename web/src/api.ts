@@ -207,12 +207,15 @@ export interface EvidenceDetail {
   lines: string[];
 }
 
-// getReport 读取一次运行的持久报告（只查询，不触发执行）。
+// getReport 读取一次运行的持久报告与调用账本（走 S30 的 JSON 导出，
+// 与下载同一份持久记录；/report 端点是 S21 验收的扁平 run 行，形状不同）。
 export async function getReport(scanId: string, runId: string): Promise<RunReport> {
   const data = await getJSON(
-    `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`,
+    `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report.json`,
     (data) => {
-      if (!isObject(data)) throw new ApiError('invalid_response', '报告响应无效', 0);
+      if (!isObject(data) || !isObject(data.run)) {
+        throw new ApiError('invalid_response', '报告响应无效', 0);
+      }
       return data;
     },
   );

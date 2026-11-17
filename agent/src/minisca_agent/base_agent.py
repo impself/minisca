@@ -77,6 +77,12 @@ class BaseAgent:
                 self._log.append(f"[模型思考] {reasoning[:600]}")
             decision = parse_decision(content)
             if decision is None:
+                if self._round < MAX_MODEL_ROUNDS:
+                    # 模型退化为自由文本时消耗一轮做协议纠偏，不立即放弃调查。
+                    self._log.append(
+                        "（系统：上一轮回复不是 JSON 行动对象，已忽略；每轮必须只输出一个"
+                        " JSON 对象——actions 或 report，不要输出工具结果模拟或散文。）")
+                    continue
                 self._report_round(status="format_error", error="回复无法解析为行动 JSON")
                 return self._stopped_report("format_error",
                                             f"第 {self._round} 轮模型回复无法解析为行动 JSON"
@@ -87,6 +93,11 @@ class BaseAgent:
                 return self._final_report(decision["report"])
             actions = decision.get("actions")
             if not isinstance(actions, list) or not actions:
+                if self._round < MAX_MODEL_ROUNDS:
+                    self._log.append(
+                        f"（系统：上一轮 JSON 缺少 actions 或 report（note={note[:60]}），"
+                        "请按协议补全后重发。）")
+                    continue
                 self._report_round(status="format_error", note=note,
                                    error="回复缺少 actions 或 report")
                 return self._stopped_report("format_error",

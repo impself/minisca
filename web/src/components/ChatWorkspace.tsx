@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Spin } from 'antd';
+import { Alert, Button, Spin } from 'antd';
 import {
   CheckCircleOutlined,
-  CheckOutlined,
   CloseCircleOutlined,
-  CopyOutlined,
   FileZipOutlined,
   LoadingOutlined,
   SafetyCertificateOutlined,
@@ -14,6 +12,7 @@ import { Composer } from './Composer';
 import { formatTime, runStatusView } from '../format';
 import { presetIcon, usePresets } from '../presets';
 import { ApiError, createSampleScan, type EvidenceDetail, type ScanDetail } from '../api';
+import { CopyButton } from './CopyButton';
 import { EvidencePanel, ReportView } from './ReportView';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import type { SendKey } from './SettingsPanel';
@@ -91,34 +90,6 @@ function roundSummary(payload: Record<string, unknown>): string {
 
 const clock = (value: string | number) =>
   new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-
-export function CopyButton({ text, label, showLabel = false }: { text: string; label: string; showLabel?: boolean }) {
-  const { message } = AntApp.useApp();
-  const [copied, setCopied] = useState(false);
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    } catch {
-      message.error('复制失败，请手动选择文本');
-    }
-  };
-
-  return (
-    <Button
-      type="text"
-      size="small"
-      icon={copied ? <CheckOutlined /> : <CopyOutlined />}
-      aria-label={copied ? '已复制' : label}
-      title={copied ? '已复制' : label}
-      onClick={() => void copy()}
-    >
-      {showLabel && (copied ? '已复制' : label)}
-    </Button>
-  );
-}
 
 export function ChatWorkspace({
   detail,

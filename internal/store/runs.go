@@ -35,7 +35,7 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 	if err != nil {
 		return RunReportResult{}, err
 	}
-	// 重复完成：读取并返回既有记录（M01——不追加与原终态矛盾的第二个
+	// 重复完成：读取并返回既有记录（不追加与原终态矛盾的第二个
 	// 事件），事务以 Rollback 收尾即可。
 	if tag.RowsAffected() == 0 {
 		var prev RunReportResult
@@ -64,7 +64,7 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 }
 
 // RecoverInterruptedRuns 把仍处于 running 状态的运行标记为实例中断失败，
-// 并写入唯一 run.failed 事件。由新执行实例在取得实例锁后调用（V1 不做
+// 并写入唯一 run.failed 事件。由新执行实例在取得实例锁后调用（不做
 // 自动恢复，只保存中断材料）。
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
@@ -124,7 +124,7 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 }
 
 // RunReportForScan 返回指定会话下某次运行的持久报告 JSON；关联不符按
-// 未找到处理（M03——报告接口不得只按 run_id 查询）。
+// 未找到处理（报告接口不得只按 run_id 查询）。
 func (s *Store) RunReportForScan(ctx context.Context, scanID, runID string) (string, error) {
 	var out string
 	err := s.pool.QueryRow(ctx,

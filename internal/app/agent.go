@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -24,12 +25,13 @@ type AgentCheckResult struct {
 	Stderr     []string
 }
 
-// RunAgentCheck 启动真实 Python Agent 并跑 check 模式：握手后由
-// ToolDispatcher 发起 tree/search/read 三个工具探针，Go 侧经同一
-// tools.Service 执行并登记 evidence。readParams 为空时不带 --task。
-// RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用）；runID 必须已经
-// 存在于 review_runs。任何阶段的失败（准备、启动、等待）都会补写
-// failed 终态后返回（H03 复核：覆盖准备阶段）。
+// materialsByteLimit 是单回合源码材料的 UTF-8 内容上限。Python 侧组装
+// 时遵守，Go 入口兜底。
+const materialsByteLimit = 150_000
+
+// RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用同一执行路径）；
+// runID 必须已经存在于 review_runs。任何阶段的失败（准备、启动、等待）
+// 都会补写 failed 终态后返回。
 func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
@@ -49,12 +51,17 @@ func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID s
 		}
 	}()
 	gate := modelgate.New(s.Store.Pool())
-	// goal 取任务已保存原文，随 start 下发（复核中3）。
+	// goal 取任务已保存原文，随 start 下发。CLI --prompt 的
+	// 审查重点并入目标文本；读取边界不受影响（Focus 只引导调查顺序）。
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}
-	return s.runWorker(ctx, pythonPath, workDir, taskID, details.Task.Goal, scope,
+	goal := details.Task.Goal
+	if scope.Focus != "" {
+		goal += "\n本次重点：" + scope.Focus
+	}
+	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
 		startTimeout, requestTimeout, runID, gate)
 }
 
@@ -83,7 +90,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		return nil, err
 	}
 
-	// goal 随 start 下发（复核中3：检查点与循环需要真实用户目标）。
+	// goal 由调用方解析后随 start 下发；这里只准备工具服务与快照身份。
 	var svc *tools.Service
 	var snapshotDigest string
 	if taskID != "" {
@@ -91,13 +98,14 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		if err != nil {
 			return nil, err
 		}
-		goal = details.Task.Goal
 		svc, err = s.SourceTools(ctx, taskID, scope)
 		if err != nil {
 			return nil, err
 		}
 		defer svc.Close()
-		snapshotDigest = coalesce(details.Task.SourceDigest)
+		if details.Task.SourceDigest != nil {
+			snapshotDigest = *details.Task.SourceDigest
+		}
 	}
 
 	cfg := workerhost.Config{
@@ -122,10 +130,10 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		return nil, err
 	}
 	// 进程生命周期兜底：所有返回路径（含 handshake 直返）都先经过
-	// Close，避免 Python 因 stdin 不关而滞留（复核高2）。
-	defer func() { _ = host.Close(5 * time.Second) }()
+	// Close，避免 Python 因 stdin 不关而滞留。
+	defer func() { _ = host.Close() }()
 	if mode == "handshake" {
-		// 纯握手模式不产生 check.result 事件，握手完成即返回（M02）。
+		// 纯握手模式不产生 check.result 事件，握手完成即返回。
 		return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 	}
 
@@ -147,7 +155,9 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 				failure = "python exited: " + exitErr.Error()
 			}
 			if _, ferr := s.Store.FinishRunReport(ctx, runID, "failed", []byte("{}"), &failure); ferr != nil {
-				// 终态已由正常路径保存，忽略。
+				// 守卫拒绝改写说明终态已由正常路径保存；写失败必须留痕，
+				// 否则运行会永远停在 running。
+				log.Printf("agent: 补写 failed 终态 %s: %v", runID, ferr)
 			}
 			return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 		case <-ctx.Done():
@@ -177,8 +187,14 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 }
 
 // toolHandler 返回 Python 上行请求的执行器：工具调用经正式 tools.Service，
-// 读取成功登记 evidence；无快照的诊断场景返回明确错误。
+// 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
+// 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
+// 运行的覆盖依据。
 func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, gate *modelgate.Service, scanID, runID string) func(map[string]json.RawMessage) map[string]any {
+	var runCov *tools.Coverage
+	if svc != nil {
+		runCov = svc.FreshCoverage()
+	}
 	return func(msg map[string]json.RawMessage) map[string]any {
 		switch rawString(msg, "type") {
 		case "model.request":
@@ -188,19 +204,24 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, runID, svc, msg)
+			return s.handleRunFinish(ctx, runID, svc, runCov, msg)
 		default:
-			return s.handleToolRequest(ctx, svc, snapshotDigest, msg)
+			return s.handleToolRequest(ctx, svc, snapshotDigest, runCov, msg)
 		}
 	}
 }
 
 // handleModelRequest 经统一准入处理模型请求。run 模式且平台持有发送
 // 客户端时真实调用供应商：成功结算用量，发送失败保留未知编号不重发；
-// check 诊断模式授权成功的请求同样按未知结果保留（S18/S25）。
+// 明确没有发送资格（未配置模型、无运行绑定）登记 denied，与"已发送但
+// 结果未知"区分。
 func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
-	// purpose/instruction/materials 由 Python 放在消息顶层。
-	decision, err := gate.Authorize(ctx, scanID, rawString(msg, "request_id"), rawString(msg, "purpose"))
+	// purpose/instruction/materials 由 Python 放在消息顶层。材料内容按
+	// UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
+	if len([]byte(rawString(msg, "materials"))) > materialsByteLimit {
+		return failResult("materials_too_large")
+	}
+	decision, err := gate.Authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"))
 	if err != nil {
 		reason := "send_failed"
 		if errors.Is(err, modelgate.ErrDuplicateRequest) {
@@ -210,15 +231,15 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 			"error": err.Error(), "call_id": decision.CallID}
 	}
 	if runID == "" || s.LLM == nil {
-		if err := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); err != nil {
+		if err := gate.MarkDenied(ctx, decision.CallID); err != nil {
 			return failResult(err.Error())
 		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
-			"error": "no send grant in check mode", "call_id": decision.CallID}
+			"error": "no send grant for this request", "call_id": decision.CallID}
 	}
 	reply, err := s.LLM.Review(ctx, rawString(msg, "instruction"), rawString(msg, "materials"))
 	if err != nil {
-		// 发送失败/结果未知：V1 不自动重发，原编号保留（S18）。
+		// 发送失败/结果未知：V1 不自动重发，原编号保留。
 		if uerr := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); uerr != nil {
 			return failResult(uerr.Error())
 		}
@@ -236,11 +257,10 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return failResult(err.Error())
 	}
 	return map[string]any{"type": "model.result", "ok": true,
-		"content": reply.Content, "reasoning": reply.Reasoning,
-		"call_id": decision.CallID, "usage": usage}
+		"content": reply.Content, "call_id": decision.CallID, "usage": usage}
 }
 
-// handleCheckpoint 保存 Python 提交的版本化检查点（S19）：记录当前
+// handleCheckpoint 保存 Python 提交的版本化检查点：记录当前
 // 绑定的运行编号，供中断查询与后续恢复核对身份。
 func (s *Service) handleCheckpoint(ctx context.Context, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
 	var params struct {
@@ -278,7 +298,7 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 		"status": rawString(msg, "status"),
 		"note":   rawString(msg, "note"),
 	}
-	for _, key := range []string{"actions", "usage", "reasoning_excerpt", "error"} {
+	for _, key := range []string{"actions", "usage", "error"} {
 		if msg[key] != nil {
 			payload[key] = msg[key]
 		}
@@ -289,9 +309,11 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 	return map[string]any{"type": "round.ack"}
 }
 
-// handleRunFinish 处理报告提交与结束申请：校验候选引用后，报告、运行
-// 终态与唯一 run.finished 事件在同一事务保存；重复完成返回既有记录。
-func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.Service, msg map[string]json.RawMessage) map[string]any {
+// handleRunFinish 处理报告提交与结束申请：校验候选与排除项引用后，报告
+// （注入单运行覆盖清单）、运行终态与唯一 run.finished 事件在同一事务保存；
+// 重复完成返回既有记录。stop_reason 不是 model_concluded 时按失败归档
+// （模型不可用、轮次用尽等中止不得标成功），报告与原因原样保留。
+func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.Service, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -309,13 +331,20 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 				End   int    `json:"end"`
 			} `json:"refs"`
 		} `json:"candidates"`
+		Excluded []struct {
+			Refs []struct {
+				Path  string `json:"path"`
+				Start int    `json:"start"`
+				End   int    `json:"end"`
+			} `json:"refs"`
+		} `json:"excluded"`
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil ||
 		report.FormatVersion == "" || report.StopReason == "" {
 		return failResult("report requires format_version and stop_reason")
 	}
 	for i, cand := range report.Candidates {
-		// 无引用候选直接拒绝（S20）：引用核验的前提是存在可核验区间。
+		// 无引用候选直接拒绝：引用核验的前提是存在可核验区间。
 		if len(cand.Refs) == 0 {
 			return failResult(fmt.Sprintf("candidate %d requires source references", i))
 		}
@@ -326,16 +355,75 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 			}
 		}
 	}
-	// 预算机制已移除：报告正常提交即 completed，失败原因仅由
-	// 上层补写 failed 终态的路径产生。
-	result, err := s.Store.FinishRunReport(ctx, runID, "completed", msg["report"], nil)
+	for i, item := range report.Excluded {
+		// 排除项同样必须引用已读取区间（排除理由要有可核对的保护
+		// 措施引用）；缺依据的疑点由 Python 侧降级为未决，不进排除列表。
+		if len(item.Refs) == 0 {
+			return failResult(fmt.Sprintf("excluded %d requires source references", i))
+		}
+		for _, ref := range item.Refs {
+			if !svc.VerifyRef(ref.Path, ref.Start, ref.End) {
+				return failResult(fmt.Sprintf(
+					"excluded %d reference outside read evidence: %s %d-%d", i, ref.Path, ref.Start, ref.End))
+			}
+		}
+	}
+	status := "completed"
+	var failure *string
+	if report.StopReason != "model_concluded" {
+		status = "failed"
+		reason := report.StopReason
+		failure = &reason
+	}
+	out := msg["report"]
+	if runCov != nil {
+		injected, err := injectRunCoverage(out, runCov)
+		if err != nil {
+			return failResult(err.Error())
+		}
+		out = injected
+	}
+	result, err := s.Store.FinishRunReport(ctx, runID, status, out, failure)
 	if err != nil {
 		return failResult(err.Error())
 	}
 	return map[string]any{"type": "report.accepted", "previous": result.Previous}
 }
 
-func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest string, msg map[string]json.RawMessage) map[string]any {
+// injectRunCoverage 把单运行覆盖清单写进报告 coverage 字段：逐文件给出
+// 角色、已读区间与未读原因，模型填写的 note 保留；files_read 概要
+// 被逐文件清单取代。
+func injectRunCoverage(report json.RawMessage, cov *tools.Coverage) (json.RawMessage, error) {
+	var doc map[string]any
+	if err := json.Unmarshal(report, &doc); err != nil {
+		return nil, err
+	}
+	note := ""
+	if old, ok := doc["coverage"].(map[string]any); ok {
+		if n, ok := old["note"].(string); ok {
+			note = n
+		}
+	}
+	files := make([]map[string]any, 0)
+	for _, f := range cov.Report() {
+		entry := map[string]any{
+			"path": f.Path, "role": f.Role.String(),
+			"ranges": f.Ranges, "read_lines": f.ReadLines,
+			"total_lines": f.TotalLines, "partial": f.Partial,
+		}
+		switch {
+		case f.Role == tools.RoleDenied:
+			entry["unread_reason"] = "用户禁止读取"
+		case f.ReadLines == 0:
+			entry["unread_reason"] = "未读取"
+		}
+		files = append(files, entry)
+	}
+	doc["coverage"] = map[string]any{"files": files, "note": note}
+	return json.Marshal(doc)
+}
+
+func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
 	var tool string
 	if err := json.Unmarshal(msg["tool"], &tool); err != nil {
 		return failResult("bad tool name")
@@ -392,6 +480,9 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
+		if runCov != nil {
+			runCov.Record(result.Path, result.Start, result.End, result.TotalLines)
+		}
 		evidenceID, err := s.Store.RecordEvidence(ctx, store.Evidence{
 			SnapshotDigest: snapshotDigest,
 			Path:           result.Path,
@@ -428,13 +519,6 @@ func rawString(m map[string]json.RawMessage, key string) string {
 
 func failResult(message string) map[string]any {
 	return map[string]any{"type": "error", "ok": false, "error": message}
-}
-
-func coalesce(v *string) string {
-	if v == nil {
-		return ""
-	}
-	return *v
 }
 
 func coalesceStr(v, fallback string) string {

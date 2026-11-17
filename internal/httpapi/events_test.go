@@ -85,6 +85,36 @@ func TestScanEventsStream(t *testing.T) {
 	}
 }
 
+// TestScanEventsStripsRoundReasoning 验证历史保存的 run.round 事件里的
+// reasoning_excerpt 在 SSE 发送前被剔除（内部推理不对外展示）。
+func TestScanEventsStripsRoundReasoning(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "推理过滤验证", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Store.AppendRunEvent(t.Context(), imported.Task.ID, "run.round", map[string]any{
+		"run_id": imported.Task.ID, "round": 1, "status": "ok",
+		"note": "第 1 轮", "reasoning_excerpt": "内部推理内容",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	short := newRouter(svc, 30*time.Millisecond, time.Hour)
+	server := httptest.NewServer(short)
+	t.Cleanup(server.Close)
+	t.Cleanup(server.CloseClientConnections)
+
+	body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events?cursor=2", nil, 99, 1200*time.Millisecond)
+	if !strings.Contains(body, "event: run.round") || !strings.Contains(body, `"note":"第 1 轮"`) {
+		t.Fatalf("应收到 run.round 事件及正常字段:\n%s", body)
+	}
+	if strings.Contains(body, "reasoning_excerpt") || strings.Contains(body, "内部推理内容") {
+		t.Fatalf("SSE 不应外发内部推理:\n%s", body)
+	}
+}
+
 func TestScanEventsResume(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -17,7 +18,7 @@ import (
 type Service struct {
 	Store   *store.Store
 	DataDir string
-	// LLM 非 nil 且运行绑定 run 时，模型请求经真实供应商发送（S25）。
+	// LLM 非 nil 且运行绑定 run 时，模型请求经真实供应商发送。
 	LLM *llm.Client
 	// ModelName 是运行记录登记的模型名（未配置时用 auto-run 占位）。
 	ModelName string
@@ -28,6 +29,12 @@ type Service struct {
 
 // SetAutoRun 开启导入后自动执行。
 func (s *Service) SetAutoRun(on bool) { s.autoRun = on }
+
+// ErrTaskNotReady 表示任务的源码尚未就绪，不能发起新运行。
+var ErrTaskNotReady = errors.New("task not ready")
+
+// ErrRunInProgress 表示该任务已有进行中的运行，需等待终态后再发起。
+var ErrRunInProgress = errors.New("run already in progress")
 
 type ImportResult struct {
 	Task      store.Task
@@ -82,15 +89,63 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 	task.SourcePath = new(sourcePath)
 	task.SourceDigest = new(snap.Digest)
 	if s.autoRun {
-		go s.autoExecute(ctx, task.ID, snap.Digest)
+		go s.autoExecute(task.ID, snap.Digest)
 	}
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
 }
 
-// autoExecute 在导入完成后自动创建运行并经 WorkerHost 执行 Python
-// Agent（未配置模型时请求按无发送资格登记，报告如实记录）。失败
-// 不回滚导入，运行状态由终态事务记录为 failed。
-func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
+// autoExecute 在导入完成后自动创建运行并执行（未配置模型时请求按无
+// 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
+// 记录为 failed。
+func (s *Service) autoExecute(taskID, digest string) {
+	runID, err := s.Store.StartReview(context.Background(), taskID, digest,
+		coalesceStr(s.ModelName, "auto-run"), "", "")
+	if err != nil {
+		log.Printf("auto execute: create run of task %s: %v", taskID, err)
+		return
+	}
+	s.executeRun(taskID, "", runID)
+}
+
+// StartFollowUpRun 在既有任务的快照上按用户补充的重点创建并异步执行
+// 新运行，关联最近一次运行作为父运行。与最近一次运行同重点的重复提交
+// 复用原运行（含运行中与终态，双击与重试都不会产生第二次模型调用）；
+// 不同重点在已有运行进行中时返回冲突，数据库部分唯一索引兜底并发。
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string) (string, bool, error) {
+	details, err := s.TaskDetails(ctx, taskID)
+	if err != nil {
+		return "", false, err
+	}
+	if details.Task.ImportStatus != "ready" || details.Task.SourceDigest == nil {
+		return "", false, ErrTaskNotReady
+	}
+	runs, err := s.Store.TaskRuns(ctx, taskID)
+	if err != nil {
+		return "", false, err
+	}
+	// 父运行指向最近一次运行；尚无运行（如自动执行未开启）则留空。
+	parent := ""
+	if len(runs) > 0 {
+		parent = runs[0].ID
+		if focus != "" && runs[0].Focus == focus {
+			return runs[0].ID, true, nil
+		}
+	}
+	runID, err := s.Store.StartReview(ctx, taskID, *details.Task.SourceDigest,
+		coalesceStr(s.ModelName, "follow-up"), focus, parent)
+	if errors.Is(err, store.ErrRunAlreadyRunning) {
+		return "", false, ErrRunInProgress
+	}
+	if err != nil {
+		return "", false, err
+	}
+	go s.executeRun(taskID, focus, runID)
+	return runID, false, nil
+}
+
+// executeRun 以 WorkerHost 执行一次已创建的运行；focus 并入 Agent 目标。
+// 独立超时上下文：不随请求生命周期取消，页面关闭不影响后台执行。
+func (s *Service) executeRun(taskID, focus, runID string) {
 	// 配置了模型时回复可能较慢，等待期限随之放宽。
 	sessionTimeout := 15 * time.Minute
 	requestTimeout := 60 * time.Second
@@ -100,12 +155,8 @@ func (s *Service) autoExecute(ctx context.Context, taskID, digest string) {
 	}
 	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
-	runID, err := s.Store.StartReview(execCtx, taskID, digest, coalesceStr(s.ModelName, "auto-run"))
-	if err != nil {
-		return
-	}
 	_, _ = s.RunAgentRun(execCtx, "agent/.venv/Scripts/python.exe",
-		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{},
+		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{Focus: focus},
 		30*time.Second, requestTimeout, runID)
 }
 

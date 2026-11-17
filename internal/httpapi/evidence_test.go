@@ -13,7 +13,7 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-// TestEvidenceEndpointIntegration 验证证据回查链路（S28）：合法引用返回
+// TestEvidenceEndpointIntegration 验证证据回查链路：合法引用返回
 // 登记区间的原文与行号；跨快照、不存在、非法编号、内容漂移分别拒绝。
 func TestEvidenceEndpointIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)

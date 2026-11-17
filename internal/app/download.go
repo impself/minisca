@@ -7,13 +7,12 @@ import (
 	"strings"
 )
 
-// ReportDownload 返回一次运行的原始记录下载（S30）：format 为 json 时
+// ReportDownload 返回一次运行的原始记录下载：format 为 json 时
 // 导出 run 行与调用账本，md 时渲染五字段报告文本。文件名取运行编号前
 // 8 位（十六进制，天然安全）。
 func (s *Service) ReportDownload(ctx context.Context, scanID, runID, format string) ([]byte, string, string, error) {
-	// 归属校验先行：URL 会话与运行必须匹配（M03，与报告查询同一口径）。
-	row, err := s.Store.RunReportForScan(ctx, scanID, runID)
-	if err != nil || row == "" {
+	// 归属校验先行：URL 会话与运行必须匹配（与报告查询同一口径）。
+	if _, err := s.Store.RunReportForScan(ctx, scanID, runID); err != nil {
 		return nil, "", "", err
 	}
 	base := "minisca-run-" + runID[:8]
@@ -79,8 +78,9 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 					Detail string `json:"detail"`
 				} `json:"open_items"`
 				Coverage struct {
-					FilesRead []string `json:"files_read"`
-					Note      string   `json:"note"`
+					Files     []CoverageFile `json:"files"`
+					FilesRead []string       `json:"files_read"`
+					Note      string         `json:"note"`
 				} `json:"coverage"`
 			} `json:"report"`
 		} `json:"run"`
@@ -113,7 +113,7 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 		if cand.PoC != "" {
 			fmt.Fprintf(&b, "- PoC／验证：%s\n", cand.PoC)
 		}
-		fmt.Fprintf(&b, "- 验证状态：%s\n", nonEmpty(cand.Verification, "未运行验证"))
+		fmt.Fprintf(&b, "- 验证状态：%s\n", cand.Verification)
 		if cand.Impact != "" {
 			fmt.Fprintf(&b, "- 影响范围：%s\n", cand.Impact)
 		}
@@ -136,13 +136,21 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	if rep.Coverage.Note != "" {
 		fmt.Fprintf(&b, "%s\n", rep.Coverage.Note)
 	}
-	if len(rep.Coverage.FilesRead) > 0 {
+	if len(rep.Coverage.Files) > 0 {
+		for _, f := range rep.Coverage.Files {
+			fmt.Fprintf(&b, "- `%s`（%s）：%s\n", f.Path, f.Role, f.CoverageLine())
+		}
+	} else if len(rep.Coverage.FilesRead) > 0 {
+		// 旧格式报告只有已读文件概要。
 		fmt.Fprintf(&b, "已读文件：%s\n", strings.Join(rep.Coverage.FilesRead, "、"))
 	}
 
-	var calls, prompt, completion int
+	var calls, prompt, completion, unknown int
 	for _, call := range doc.ModelCalls {
 		calls++
+		if call.PromptTokens == nil || call.CompletionTokens == nil {
+			unknown++
+		}
 		if call.PromptTokens != nil {
 			prompt += *call.PromptTokens
 		}
@@ -150,14 +158,38 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 			completion += *call.CompletionTokens
 		}
 	}
-	fmt.Fprintf(&b, "\n## 模型调用（本会话累计）\n\n共 %d 次；token 用量 prompt %d / completion %d。\n",
-		calls, prompt, completion)
+	fmt.Fprintf(&b, "\n## 模型调用（本运行）\n\n共 %d 次；已知用量 prompt %d / completion %d；未知用量 %d 条。\n",
+		calls, prompt, completion, unknown)
 	return []byte(b.String()), nil
 }
 
-func nonEmpty(v, fallback string) string {
-	if v == "" {
-		return fallback
+// CoverageFile 是逐文件覆盖状态：已读区间、行数与未读原因。
+type CoverageFile struct {
+	Path       string   `json:"path"`
+	Role       string   `json:"role"`
+	Ranges     [][2]int `json:"ranges"`
+	ReadLines  int      `json:"read_lines"`
+	TotalLines int      `json:"total_lines"`
+	Partial    bool     `json:"partial"`
+	UnreadNote string   `json:"unread_reason"`
+}
+
+// CoverageLine 渲染单行覆盖说明：未读给原因，已读给区间与行数。
+func (f CoverageFile) CoverageLine() string {
+	if f.UnreadNote != "" {
+		return f.UnreadNote
 	}
-	return v
+	parts := make([]string, 0, len(f.Ranges))
+	for _, r := range f.Ranges {
+		parts = append(parts, fmt.Sprintf("%d-%d", r[0], r[1]))
+	}
+	line := "已读 " + strings.Join(parts, "、")
+	if f.TotalLines > 0 {
+		line += fmt.Sprintf("（%d/%d 行", f.ReadLines, f.TotalLines)
+		if f.Partial {
+			line += "，部分读取"
+		}
+		line += "）"
+	}
+	return line
 }

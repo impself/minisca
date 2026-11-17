@@ -56,9 +56,6 @@ func (s *Store) GetEvidence(ctx context.Context, evidenceID string) (Evidence, e
 // ErrEvidenceNotFound 表示 evidence_id 不存在。
 var ErrEvidenceNotFound = errors.New("evidence not found")
 
-// ErrCheckpointNotFound 表示会话没有检查点。
-var ErrCheckpointNotFound = errors.New("checkpoint not found")
-
 // Checkpoint 是一次版本化的调查状态保存。
 type Checkpoint struct {
 	ID      string
@@ -79,17 +76,4 @@ func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) (string, erro
 		return "", fmt.Errorf("save checkpoint: %w", err)
 	}
 	return id, nil
-}
-
-// LatestCheckpoint 返回会话最近的检查点；无记录返回 ErrCheckpointNotFound。
-func (s *Store) LatestCheckpoint(ctx context.Context, scanID string) (Checkpoint, error) {
-	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, scan_id::text, COALESCE(run_id::text, ''), version, state FROM checkpoints
-		 WHERE scan_id = $1::uuid ORDER BY created_at DESC LIMIT 1`, scanID)
-	var cp Checkpoint
-	err := row.Scan(&cp.ID, &cp.ScanID, &cp.RunID, &cp.Version, &cp.State)
-	if err != nil {
-		return Checkpoint{}, ErrCheckpointNotFound
-	}
-	return cp, nil
 }

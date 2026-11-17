@@ -28,9 +28,10 @@ type Decision struct {
 	CallID string
 }
 
-// Authorize 登记一次模型请求并返回唯一 call_id。同一 (scan, request_id)
-// 幂等返回原 call_id；唯一索引兜底并发插入。
-func (s *Service) Authorize(ctx context.Context, scanID, requestID, purpose string) (Decision, error) {
+// Authorize 登记一次模型请求并返回唯一 call_id。runID 为空表示诊断模式
+// 等无运行绑定的请求（run_id 落 NULL）。同一 (scan, request_id) 幂等返回
+// 原 call_id；唯一索引兜底并发插入。
+func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpose string) (Decision, error) {
 	if !purposes[purpose] {
 		return Decision{}, fmt.Errorf("unknown purpose %q", purpose)
 	}
@@ -47,9 +48,9 @@ func (s *Service) Authorize(ctx context.Context, scanID, requestID, purpose stri
 	}
 	var callID string
 	if err := s.pool.QueryRow(ctx,
-		`INSERT INTO model_calls (scan_id, request_id, purpose, status)
-		 VALUES ($1::uuid, $2, $3, 'authorized') RETURNING call_id::text`,
-		scanID, requestID, purpose).Scan(&callID); err != nil {
+		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status)
+		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4, 'authorized') RETURNING call_id::text`,
+		scanID, runID, requestID, purpose).Scan(&callID); err != nil {
 		// 并发同编号由唯一索引兜底：插入冲突即回查已有记录，映射同一编号。
 		var prevID string
 		if qerr := s.pool.QueryRow(ctx,
@@ -80,11 +81,11 @@ func (s *Service) Complete(ctx context.Context, callID string, promptTokens, com
 	return nil
 }
 
-// MarkUnknownAfterAuthorize 把没有真实发送资格的已登记请求标记为未知
-// （诊断模式或未配置模型；编号保留，账目如实）。
-func (s *Service) MarkUnknownAfterAuthorize(ctx context.Context, callID string) error {
+// MarkDenied 把明确没有发送资格的已登记请求标记为 denied（未配置模型
+// 或诊断模式；编号保留，与"已发送但结果未知"区分）。
+func (s *Service) MarkDenied(ctx context.Context, callID string) error {
 	tag, err := s.pool.Exec(ctx,
-		`UPDATE model_calls SET status='unknown' WHERE call_id = $1::uuid AND status = 'authorized'`, callID)
+		`UPDATE model_calls SET status='denied' WHERE call_id = $1::uuid AND status = 'authorized'`, callID)
 	if err != nil {
 		return err
 	}
@@ -94,15 +95,16 @@ func (s *Service) MarkUnknownAfterAuthorize(ctx context.Context, callID string) 
 	return nil
 }
 
-// MarkUnknown 保留结果未知请求的原编号（不自动重发）。
-func (s *Service) MarkUnknown(ctx context.Context, callID string) error {
+// MarkUnknownAfterAuthorize 把发送失败、结果无法确认的已登记请求标记为
+// 未知（编号保留，V1 不自动重发）。
+func (s *Service) MarkUnknownAfterAuthorize(ctx context.Context, callID string) error {
 	tag, err := s.pool.Exec(ctx,
-		`UPDATE model_calls SET status='unknown' WHERE call_id = $1::uuid AND status = 'sent'`, callID)
+		`UPDATE model_calls SET status='unknown' WHERE call_id = $1::uuid AND status = 'authorized'`, callID)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("model call %s not in sent state", callID)
+		return fmt.Errorf("model call %s not in authorized state", callID)
 	}
 	return nil
 }

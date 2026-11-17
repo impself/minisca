@@ -19,7 +19,7 @@ var ErrTaskNotFound = errors.New("task not found")
 // 上层按键查回已有任务并比对内容摘要，决定幂等命中还是内容冲突。
 var ErrDuplicateTaskKey = errors.New("duplicate task idempotency key")
 
-// Task 对应 tasks 表（MVP 文档 §5.1）。ID 为 uuid 字符串（服务端 uuidv7()
+// Task 对应 tasks 表。ID 为 uuid 字符串（服务端 uuidv7()
 // 生成、时间有序），Go 侧统一用 string 承载，SQL 里以显式 cast 往来。
 // SourcePath/SourceDigest/ImportError 用指针表达 NULL：importing 阶段均为 nil。
 type Task struct {
@@ -160,7 +160,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 
 // ListTasks 按创建顺序返回全部 Task。排序语义以 created_at 为准：
 // uuidv7 仅保证单后端内单调，并发写入没有全局顺序保证，id 只作确定性
-// tiebreak。M2 起 run 存在后，task list 在 CLI 层关联最近一次 run。
+// tiebreak。run 存在后，task list 在 CLI 层关联最近一次 run。
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at

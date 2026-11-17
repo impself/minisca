@@ -94,10 +94,24 @@ func (a api) scanEvents(c *gin.Context) {
 }
 
 func writeSSE(c *gin.Context, e store.Event) error {
+	payload := e.Payload
+	if e.Type == "run.round" {
+		// 历史保存的轮次事件可能带 reasoning_excerpt（内部推理不对外
+		// 展示）；发送前剔除，已存内容不改写。
+		var m map[string]any
+		if json.Unmarshal(payload, &m) == nil {
+			if _, ok := m["reasoning_excerpt"]; ok {
+				delete(m, "reasoning_excerpt")
+				if cleaned, err := json.Marshal(m); err == nil {
+					payload = cleaned
+				}
+			}
+		}
+	}
 	data, err := json.Marshal(map[string]any{
 		"scan_id":    e.ScanID,
 		"type":       e.Type,
-		"payload":    e.Payload,
+		"payload":    payload,
 		"created_at": e.CreatedAt,
 	})
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/impself/minisca/internal/store"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -44,33 +45,18 @@ func newGate(t *testing.T) (*Service, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(cfgPool.Close)
-	// 建表（与应用迁移一致；store.Migrate 需要 embed FS，这里直接执行迁移 SQL）
-	for _, ddl := range []string{
-		`CREATE TABLE tasks (id UUID PRIMARY KEY DEFAULT uuidv7(), goal TEXT NOT NULL DEFAULT '',
-		    import_status TEXT NOT NULL DEFAULT 'ready', source_path TEXT, source_digest TEXT,
-		    import_error TEXT, idempotency_key TEXT, content_digest TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
-		`CREATE TABLE review_runs (id uuid PRIMARY KEY DEFAULT uuidv7(), task_id uuid REFERENCES tasks(id),
-		    snapshot_digest text, model text, status text, report jsonb, failure text,
-		    started_at timestamptz DEFAULT now(), finished_at timestamptz)`,
-		`CREATE TABLE scan_events (scan_id UUID REFERENCES tasks(id), seq BIGINT, run_id UUID, type TEXT,
-		    payload JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY (scan_id, seq))`,
-		`CREATE TABLE evidence_reads (evidence_id UUID PRIMARY KEY DEFAULT uuidv7(), snapshot_digest TEXT NOT NULL,
-		    path TEXT NOT NULL, start_line INT NOT NULL, end_line INT NOT NULL, content_sha256 TEXT NOT NULL,
-		    created_at TIMESTAMPTZ DEFAULT now(), UNIQUE (snapshot_digest, path, start_line, end_line))`,
-		`CREATE TABLE model_calls (call_id UUID PRIMARY KEY DEFAULT uuidv7(), scan_id UUID REFERENCES tasks(id),
-		    request_id TEXT NOT NULL, purpose TEXT NOT NULL, status TEXT NOT NULL,
-		    prompt_tokens INT, completion_tokens INT, created_at TIMESTAMPTZ DEFAULT now())`,
-		`CREATE INDEX model_calls_scan_idx ON model_calls(scan_id, created_at)`,
-		`CREATE UNIQUE INDEX model_calls_request_uidx ON model_calls(scan_id, request_id)`,
-		`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
-	} {
-		if _, err := cfgPool.Exec(t.Context(), ddl); err != nil {
-			t.Fatalf("ddl: %v", err)
-		}
+	// 与应用同一套迁移建表，避免 schema 漂移。
+	st, err := store.Connect(t.Context(), dsn+" search_path="+schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	var scanID string
 	if err := cfgPool.QueryRow(t.Context(),
-		`INSERT INTO tasks (goal) VALUES ('gate 测试') RETURNING id::text`).Scan(&scanID); err != nil {
+		`INSERT INTO tasks (goal, import_status) VALUES ('gate 测试', 'ready') RETURNING id::text`).Scan(&scanID); err != nil {
 		t.Fatal(err)
 	}
 	gate := New(cfgPool)
@@ -80,15 +66,30 @@ func newGate(t *testing.T) (*Service, string) {
 func TestAuthorizeRegistersAndSettles(t *testing.T) {
 	gate, scanID := newGate(t)
 	ctx := t.Context()
-	d1, err := gate.Authorize(ctx, scanID, "same-req", "investigate")
+	var runID string
+	if err := gate.pool.QueryRow(ctx,
+		`INSERT INTO review_runs (task_id, snapshot_digest, model, status) VALUES ($1::uuid, 'd', 'm', 'running') RETURNING id::text`,
+		scanID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	d1, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate")
 	if err != nil {
 		t.Fatal(err)
 	}
-	d2, err := gate.Authorize(ctx, scanID, "same-req", "investigate")
+	// 登记归属到运行：单次运行导出按 run_id 过滤的依据。
+	var attributed *string
+	if err := gate.pool.QueryRow(ctx,
+		`SELECT run_id::text FROM model_calls WHERE call_id=$1::uuid`, d1.CallID).Scan(&attributed); err != nil {
+		t.Fatal(err)
+	}
+	if attributed == nil || *attributed != runID {
+		t.Fatalf("call 应归属运行 %s: %v", runID, attributed)
+	}
+	d2, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate")
 	if !errors.Is(err, ErrDuplicateRequest) || d2.CallID != d1.CallID {
 		t.Fatalf("重复 request_id 应返回原 call_id: %+v err=%v", d2, err)
 	}
-	if _, err := gate.Authorize(ctx, scanID, "bad-purpose", "unknown"); err == nil {
+	if _, err := gate.Authorize(ctx, scanID, "", "bad-purpose", "unknown"); err == nil {
 		t.Fatal("未知 purpose 应报错")
 	}
 	// completed 结算与重复结算拒绝。
@@ -99,13 +100,29 @@ func TestAuthorizeRegistersAndSettles(t *testing.T) {
 	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err == nil {
 		t.Fatal("重复结算应失败")
 	}
-	// 无发送资格的登记保留为 unknown。
-	d3, err := gate.Authorize(ctx, scanID, "no-grant", "investigate")
+	// 无发送资格登记 denied；发送失败（结果未知）保留 unknown。
+	d3, err := gate.Authorize(ctx, scanID, runID, "no-grant", "investigate")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.MarkUnknownAfterAuthorize(ctx, d3.CallID); err != nil {
+	if err := gate.MarkDenied(ctx, d3.CallID); err != nil {
 		t.Fatal(err)
+	}
+	d4, err := gate.Authorize(ctx, scanID, runID, "send-failed", "investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.MarkUnknownAfterAuthorize(ctx, d4.CallID); err != nil {
+		t.Fatal(err)
+	}
+	var denied, unknown int
+	if err := gate.pool.QueryRow(ctx,
+		`SELECT count(*) FILTER (WHERE status='denied'), count(*) FILTER (WHERE status='unknown')
+		 FROM model_calls WHERE scan_id=$1::uuid`, scanID).Scan(&denied, &unknown); err != nil {
+		t.Fatal(err)
+	}
+	if denied != 1 || unknown != 1 {
+		t.Fatalf("denied/unknown 记录不符: denied=%d unknown=%d", denied, unknown)
 	}
 }
 
@@ -120,7 +137,7 @@ func TestConcurrentSameRequestIDRegistersOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			d, err := gate.Authorize(ctx, scanID, "race-same", "investigate")
+			d, err := gate.Authorize(ctx, scanID, "", "race-same", "investigate")
 			if err != nil && !errors.Is(err, ErrDuplicateRequest) {
 				t.Errorf("意外错误: %v", err)
 				return

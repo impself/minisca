@@ -77,7 +77,7 @@ func reviewRun(args []string) error {
 	}
 	defer lock.Release(ctx, service)
 
-	// 新实例取得锁后处理原实例的中断运行（V1 不自动恢复）。
+	// 新实例取得锁后处理原实例的中断运行（不自动恢复）。
 	recovered, err := st.RecoverInterruptedRuns(ctx)
 	if err != nil {
 		return err
@@ -97,7 +97,12 @@ func reviewRun(args []string) error {
 	if details.Task.SourceDigest != nil {
 		digest = *details.Task.SourceDigest
 	}
-	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model)
+	// 与 HTTP 补充运行同一关联口径：存在历史运行时把它登记为父运行。
+	parent := ""
+	if runs, rerr := st.TaskRuns(ctx, *id); rerr == nil && len(runs) > 0 {
+		parent = runs[0].ID
+	}
+	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model, *prompt, parent)
 	if err != nil {
 		return err
 	}

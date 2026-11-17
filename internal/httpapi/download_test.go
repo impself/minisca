@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// TestRunDownloadIntegration 验证 S30 下载：JSON 导出 run 行与调用账本，
+// TestRunDownloadIntegration 验证运行下载：JSON 导出 run 行与调用账本，
 // Markdown 渲染五字段与汇总；重复下载逐字节一致；不匹配的会话 404。
 func TestRunDownloadIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
@@ -21,7 +21,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test")
+	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +34,13 @@ func TestRunDownloadIntegration(t *testing.T) {
 	if _, err := svc.Store.FinishRunReport(t.Context(), runID, "completed", report, nil); err != nil {
 		t.Fatal(err)
 	}
-	// 插入一条已结算调用，核对 md 的会话累计汇总数字。
+	// 插入一条已结算与一条用量未知调用（归属本运行），核对 md 的
+	// 已知/未知分开汇总。
 	if _, err := svc.Store.Pool().Exec(t.Context(),
-		`INSERT INTO model_calls (scan_id, request_id, purpose, status, prompt_tokens, completion_tokens)
-		 VALUES ($1::uuid, 'dl-req-1', 'investigate', 'completed', 100, 50)`, scanID); err != nil {
+		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, prompt_tokens, completion_tokens)
+		 VALUES ($1::uuid, $2::uuid, 'dl-req-1', 'investigate', 'completed', 100, 50),
+		        ($1::uuid, $2::uuid, 'dl-req-2', 'investigate', 'unknown', NULL, NULL)`,
+		scanID, runID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,7 +64,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 	for _, want := range []string{
 		"## 候选（1）", "### 1. 令牌比较弱", "`main.go:1-1`", "验证状态：未运行验证",
 		"链路 Trace", "## 已排除（1）", "## 未决（1）", "已读文件：main.go",
-		"## 模型调用（本会话累计）", "共 1 次；token 用量 prompt 100 / completion 50。",
+		"## 模型调用（本运行）", "共 2 次；已知用量 prompt 100 / completion 50；未知用量 1 条。",
 	} {
 		if !strings.Contains(mdResp.Body.String(), want) {
 			t.Fatalf("Markdown 缺少 %q:\n%s", want, mdResp.Body.String())
@@ -78,7 +81,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 		t.Fatal("JSON 重复下载内容不一致")
 	}
 
-	// 会话与运行不匹配 404（M03 同款约束）。
+	// 会话与运行不匹配 404（同款约束）。
 	mismatch := httptest.NewRecorder()
 	r.ServeHTTP(mismatch, httptest.NewRequest(http.MethodGet,
 		"/api/scans/00000000-0000-0000-0000-000000000000/runs/"+runID+"/report.md", nil))
@@ -87,7 +90,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 	}
 
 	// 未完成运行（report 为 null）的 md 按 404 处理，不渲染空报告。
-	pendingRun, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test")
+	pendingRun, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

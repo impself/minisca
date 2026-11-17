@@ -72,7 +72,7 @@ func matches(path string, entries []string) bool {
 
 // Validate 校验范围条目都能在快照清单中定位：精确文件路径，或至少命中
 // 一个文件的目录前缀。不存在的路径、带 ./ 或绝对路径等非规范形式一律
-// 无效——静默忽略会让用户以为限制了实际没有生效（prd.md 4.2）。
+// 无效——静默忽略会让用户以为限制了实际没有生效。
 func (s Scope) Validate(paths []string) error {
 	var invalid []string
 	check := func(entries []string, kind string) {

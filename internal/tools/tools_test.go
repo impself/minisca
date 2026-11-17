@@ -453,7 +453,7 @@ func svcContainsRef(s *Service, path string, start, end int) bool {
 	return s.VerifyRef(path, start, end)
 }
 
-// ── 审查回归（2026-11-15 REVIEW）：7 项发现的直接对应测试 ──
+// ── 审查回归：7 项发现的直接对应测试 ──
 
 func TestScopeValidateRejectsUnusableEntries(t *testing.T) {
 	paths := []string{"store/a.go", "server.go"}

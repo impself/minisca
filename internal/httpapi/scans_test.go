@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
@@ -187,11 +189,11 @@ func TestScanDetails(t *testing.T) {
 	}
 
 	// 登记一次运行后，详情应带运行编号与终态时间。
-	run, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "test-model")
+	run, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "test-model", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Store.FinishReview(t.Context(), run, "completed", []byte(`{}`), nil); err != nil {
+	if _, err := svc.Store.FinishRunReport(t.Context(), run, "completed", []byte(`{}`), nil); err != nil {
 		t.Fatal(err)
 	}
 	body = getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusOK)
@@ -209,5 +211,160 @@ func TestScanDetailsErrors(t *testing.T) {
 	}
 	if body := getJSON(t, r, "/api/scans/00000000-0000-0000-0000-000000000000", http.StatusNotFound); !strings.Contains(body, `"code":"scan_not_found"`) {
 		t.Fatalf("不存在的编号应返回 scan_not_found: %s", body)
+	}
+}
+
+// TestStartScanRunIntegration 验证会话内补充重点发起新运行：正常 202 且
+// 重点随运行持久化，已有进行中的运行返回 409，非法重点与会话返回 4xx。
+func TestStartScanRunIntegration(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, body := postUpload(t, r, "follow.zip", readFile(t, archive), "补充重点测试", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", code, body)
+	}
+	scanID := jsonField(t, body, "scan_id")
+
+	post := func(payload string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs", strings.NewReader(payload)))
+		return w
+	}
+
+	ok := post(`{"focus":"重点核对令牌校验"}`)
+	if ok.Code != http.StatusAccepted {
+		t.Fatalf("发起补充运行失败: %d %s", ok.Code, ok.Body.String())
+	}
+	runID := jsonField(t, ok.Body.String(), "run_id")
+	var focus string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT focus FROM review_runs WHERE id=$1::uuid`, runID).Scan(&focus); err != nil {
+		t.Fatal(err)
+	}
+	if focus != "重点核对令牌校验" {
+		t.Fatalf("补充重点未持久化: %q", focus)
+	}
+	// 等补充运行到达终态后再手工造 running：部分唯一索引不允许并存。
+	for {
+		var status string
+		if err := svc.Store.Pool().QueryRow(t.Context(),
+			`SELECT status FROM review_runs WHERE id=$1::uuid`, runID).Scan(&status); err != nil {
+			t.Fatal(err)
+		}
+		if status != "running" {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if _, err := svc.Store.Pool().Exec(t.Context(),
+		`INSERT INTO review_runs (task_id, snapshot_digest, model, status, focus)
+		 VALUES ($1::uuid, 'd', 'm', 'running', '占位')`, scanID); err != nil {
+		t.Fatal(err)
+	}
+	conflict := post(`{"focus":"再次"}`)
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "run_in_progress") {
+		t.Fatalf("运行中应返回 409: %d %s", conflict.Code, conflict.Body.String())
+	}
+
+	bad := post(`{"focus":"` + strings.Repeat("长", maxPromptRunes+1) + `"}`)
+	if bad.Code != http.StatusBadRequest {
+		t.Fatalf("超长重点应返回 400: %d %s", bad.Code, bad.Body.String())
+	}
+
+	missing := httptest.NewRecorder()
+	r.ServeHTTP(missing, httptest.NewRequest(http.MethodPost,
+		"/api/scans/00000000-0000-0000-0000-000000000000/runs", strings.NewReader(`{"focus":"x"}`)))
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("未知会话应返回 404: %d %s", missing.Code, missing.Body.String())
+	}
+}
+
+// TestFollowUpIdempotencyIntegration 验证补充运行的幂等与父运行关联：
+// 同一重点重复提交复用原运行；不同重点创建新运行并指向最近一次运行。
+func TestFollowUpIdempotencyIntegration(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, body := postUpload(t, r, "idem.zip", readFile(t, archive), "幂等测试", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", code, body)
+	}
+	scanID := jsonField(t, body, "scan_id")
+	post := func(payload string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs", strings.NewReader(payload)))
+		return w
+	}
+	first := post(`{"focus":"重点甲"}`)
+	if first.Code != http.StatusAccepted {
+		t.Fatalf("首次补充失败: %d %s", first.Code, first.Body.String())
+	}
+	firstRun := jsonField(t, first.Body.String(), "run_id")
+	repeat := post(`{"focus":"重点甲"}`)
+	if repeat.Code != http.StatusAccepted || jsonField(t, repeat.Body.String(), "run_id") != firstRun {
+		t.Fatalf("同重点重复提交应复用原运行: %d %s", repeat.Code, repeat.Body.String())
+	}
+	if !strings.Contains(repeat.Body.String(), `"reused":true`) {
+		t.Fatalf("重复提交应标记 reused: %s", repeat.Body.String())
+	}
+	var count int
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM review_runs WHERE task_id=$1::uuid AND focus='重点甲'`, scanID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("同重点只应有一条运行: %d", count)
+	}
+	// 运行中（如自动执行开启或快速双击）同重点提交同样复用，不报冲突。
+	if _, err := svc.Store.Pool().Exec(t.Context(),
+		`UPDATE review_runs SET status='running', finished_at=NULL WHERE id=$1::uuid`, firstRun); err != nil {
+		t.Fatal(err)
+	}
+	racing := post(`{"focus":"重点甲"}`)
+	if racing.Code != http.StatusAccepted || jsonField(t, racing.Body.String(), "run_id") != firstRun {
+		t.Fatalf("运行中同重点应复用原运行: %d %s", racing.Code, racing.Body.String())
+	}
+	if _, err := svc.Store.Pool().Exec(t.Context(),
+		`UPDATE review_runs SET status='failed', finished_at=now() WHERE id=$1::uuid`, firstRun); err != nil {
+		t.Fatal(err)
+	}
+	second := post(`{"focus":"重点乙"}`)
+	if second.Code != http.StatusAccepted {
+		t.Fatalf("新重点应创建新运行: %d %s", second.Code, second.Body.String())
+	}
+	secondRun := jsonField(t, second.Body.String(), "run_id")
+	var parent string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT coalesce(parent_run_id::text, '') FROM review_runs WHERE id=$1::uuid`, secondRun).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if parent != firstRun {
+		t.Fatalf("新运行应关联前次运行为父运行: %s vs %s", parent, firstRun)
+	}
+}
+
+// TestConcurrentStartReviewSingleRunning 并发创建运行：数据库部分唯一
+// 索引保证只有一个 INSERT 成功，另一个返回 ErrRunAlreadyRunning。
+func TestConcurrentStartReviewSingleRunning(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, "并发索引测试", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := *imported.Task.SourceDigest
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := svc.Store.StartReview(t.Context(), imported.Task.ID, digest, "m", "f", "")
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	exactlyOne := (first == nil) != (second == nil)
+	other := store.ErrRunAlreadyRunning
+	if !exactlyOne || (!errors.Is(first, other) && !errors.Is(second, other)) {
+		t.Fatalf("并发 StartReview 应恰有一个成功: %v / %v", first, second)
 	}
 }

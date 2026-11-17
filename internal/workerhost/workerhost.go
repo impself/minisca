@@ -25,7 +25,6 @@ var (
 	ErrHandshake  = errors.New("handshake failed")
 	ErrTimeout    = errors.New("worker timeout")
 	ErrNotRunning = errors.New("worker not running")
-	ErrClosed     = errors.New("worker closed")
 	ErrProtocol   = errors.New("protocol violation")
 )
 
@@ -62,10 +61,9 @@ type Host struct {
 	stderrCloser io.ReadCloser
 
 	exited    chan error // cmd.Wait 的结果，缓冲 1；只被消费一次
-	waitOnce  sync.Once
-	waitErr   error
 	failOnce  sync.Once
 	failErr   error
+	failDone  chan struct{} // fail 后关闭，唤醒所有等待中的 roundTrip
 	closeOnce sync.Once
 	cfg       Config
 }
@@ -84,7 +82,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 	cmd := exec.Command(cfg.PythonPath, args...)
 	cmd.Dir = cfg.WorkDir
 	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
-	// 不进入子进程环境（S16 的真实权限机制之一）。
+	// 不进入子进程环境（的真实权限机制之一）。
 	cmd.Env = whitelistedEnv()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -107,6 +105,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 		stdin:        stdin,
 		pending:      make(map[string]chan json.RawMessage),
 		exited:       make(chan error, 1),
+		failDone:     make(chan struct{}),
 		cfg:          cfg,
 		executorID:   executorID,
 		runID:        runID,
@@ -177,9 +176,6 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 	}
 }
 
-// ExecutorID 返回本进程的执行实例标识（诊断输出用）。
-func (h *Host) ExecutorID() string { return h.executorID }
-
 // Done 返回进程退出信号通道（run 模式等待终态后自然退出）。
 func (h *Host) Done() <-chan error { return h.exited }
 
@@ -203,9 +199,8 @@ func (h *Host) Kill() error {
 	return nil
 }
 
-// Close 关闭标准输入通知 Python 退出（cancel 流程由调用方发送），
-// 并强杀兜底；同样不等待退出。
-func (h *Host) Close(timeout time.Duration) error {
+// Close 关闭标准输入通知 Python 退出，并强杀兜底；不等待退出。
+func (h *Host) Close() error {
 	h.closeOnce.Do(func() { _ = h.stdin.Close() })
 	return h.Kill()
 }
@@ -222,10 +217,9 @@ func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[str
 		h.drop(requestID)
 		return nil, fmt.Errorf("%w: send %s: %w", ErrNotRunning, request["type"], err)
 	}
-	failCh := h.failChan()
 	select {
-	case err := <-failCh:
-		return nil, err
+	case <-h.failDone:
+		return nil, h.FailErr()
 	case reply := <-ch:
 		var out map[string]json.RawMessage
 		if err := json.Unmarshal(reply, &out); err != nil {
@@ -245,7 +239,7 @@ func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[str
 // 不伪造应答，直接丢弃（Python 协议错误由超时或退出暴露）。
 func (h *Host) dispatch(stdout io.Reader) {
 	scanner := bufio.NewScanner(stdout)
-	// 单条协议消息上限 1 MiB（UTF-8 字节，S22）：超限触发 Scan 错误，
+	// 单条协议消息上限 1 MiB（UTF-8 字节）：超限触发 Scan 错误，
 	// 终止分发并以错误结束本 Host。
 	scanner.Buffer(make([]byte, 0, 1<<20), 1<<20)
 	for scanner.Scan() {
@@ -265,7 +259,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 			ch <- append([]byte(nil), line...)
 			continue
 		}
-		// 分派前核对协议版本（M05）。
+		// 分派前核对协议版本。
 		if string(head.ProtocolVersion) != ProtocolVersion {
 			h.writeError(head.RequestID, "protocol_version_mismatch")
 			continue
@@ -300,7 +294,6 @@ func (h *Host) dispatch(stdout io.Reader) {
 				_ = h.writeLine(raw)
 			}(head.RequestID, body)
 		default:
-			fmt.Fprintf(os.Stderr, "DIAG dispatch default: type=%q rid=%q\n", head.Type, head.RequestID)
 			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" {
 				select {
 				case h.Events <- body(line):
@@ -341,7 +334,7 @@ func (h *Host) consumeLogs(stderr io.Reader) {
 	h.recordScanError("stderr", scanner.Err())
 }
 
-// recordScanError 记录 Scanner 退出原因（M05 复核）：协议违规导致的
+// recordScanError 记录 Scanner 退出原因：协议违规导致的
 // 分发终止同时触发进程失败结束流程——Host 标记 scannerErr，Request
 // 等待路径据此立即返回错误而不是等到超时。
 func (h *Host) recordScanError(where string, err error) {
@@ -354,9 +347,13 @@ func (h *Host) recordScanError(where string, err error) {
 	h.fail(fmt.Errorf("%w: %s stream: %w", ErrProtocol, where, err))
 }
 
-// fail 记录首个失败原因并唤醒所有等待路径。
+// fail 记录首个失败原因并唤醒所有等待路径。关闭 failDone 使所有
+// roundTrip 的等待方立即返回，failErr 的写与读都在 failOnce 保护内。
 func (h *Host) fail(err error) {
-	h.failOnce.Do(func() { h.failErr = err })
+	h.failOnce.Do(func() {
+		h.failErr = err
+		close(h.failDone)
+	})
 	// 关闭 stdin 触发 Python 退出（失败流程终止）。
 	_ = h.stdin.Close()
 	select {
@@ -369,18 +366,6 @@ func (h *Host) fail(err error) {
 func (h *Host) FailErr() error {
 	h.failOnce.Do(func() {})
 	return h.failErr
-}
-
-// failChan 返回失败通知通道（首次 fail 后始终可读）。
-func (h *Host) failChan() <-chan error {
-	ch := make(chan error, 1)
-	go func() {
-		for h.failErr == nil {
-			time.Sleep(10 * time.Millisecond)
-		}
-		ch <- h.failErr
-	}()
-	return ch
 }
 
 // register 在写入请求前登记等待通道；dispatch 只交付已登记的应答，
@@ -407,13 +392,6 @@ func (h *Host) writeLine(raw []byte) error {
 	defer h.stdinMu.Unlock()
 	_, err := h.stdin.Write(append(raw, '\n'))
 	return err
-}
-
-// waitExited 等待进程退出并缓存结果；exited 是单次消费的通道，
-// 超时分支已消费时再次等待必须立即返回缓存错误，否则永久阻塞。
-func (h *Host) waitExited() error {
-	h.waitOnce.Do(func() { h.waitErr = <-h.exited })
-	return h.waitErr
 }
 
 // whitelistedEnv 返回 Python 子进程允许的环境变量；Windows 运行必需

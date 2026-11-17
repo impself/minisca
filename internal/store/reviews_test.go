@@ -9,8 +9,8 @@ import (
 )
 
 // TestReviewExportIntegration 验证 CLI 复导出用的完整运行记录：run 行
-// 与该任务的模型调用账本组装在同一 JSON 中，调用按 created_at 排序，
-// 空账本导出空数组而非 null。
+// 与本运行归属的模型调用账本组装在同一 JSON 中（同任务其他运行的调用
+// 不混入），调用按 created_at 排序，空账本导出空数组而非 null。
 func TestReviewExportIntegration(t *testing.T) {
 	pool := newSchemaPool(t)
 	migrateForTest(t, pool)
@@ -24,7 +24,7 @@ func TestReviewExportIntegration(t *testing.T) {
 	if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/x/source", "digest-x", 3); err != nil {
 		t.Fatalf("MarkTaskReady: %v", err)
 	}
-	runID, err := st.StartReview(ctx, task.ID, "digest-x", "export-test-model")
+	runID, err := st.StartReview(ctx, task.ID, "digest-x", "export-test-model", "关注注入", "")
 	if err != nil {
 		t.Fatalf("StartReview: %v", err)
 	}
@@ -43,9 +43,9 @@ func TestReviewExportIntegration(t *testing.T) {
 	}
 	for _, item := range inserts {
 		if _, err := pool.Exec(ctx,
-			`INSERT INTO model_calls (scan_id, request_id, purpose, status, prompt_tokens, created_at)
-			 VALUES ($1::uuid, $2, 'investigate', 'denied', $3, $4)`,
-			task.ID, item.req, item.toks, item.at); err != nil {
+			`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, prompt_tokens, created_at)
+			 VALUES ($1::uuid, $2::uuid, $3, 'investigate', 'denied', $4, $5)`,
+			task.ID, runID, item.req, item.toks, item.at); err != nil {
 			t.Fatalf("insert model call: %v", err)
 		}
 	}
@@ -58,6 +58,7 @@ func TestReviewExportIntegration(t *testing.T) {
 			ID     string `json:"id"`
 			Model  string `json:"model"`
 			TaskID string `json:"task_id"`
+			Focus  string `json:"focus"`
 		} `json:"run"`
 		ModelCalls []struct {
 			RequestID    string `json:"request_id"`
@@ -70,6 +71,9 @@ func TestReviewExportIntegration(t *testing.T) {
 	}
 	if doc.Run.ID != runID || doc.Run.Model != "export-test-model" || doc.Run.TaskID != task.ID {
 		t.Fatalf("run 字段不符: %+v", doc.Run)
+	}
+	if doc.Run.Focus != "关注注入" {
+		t.Fatalf("运行重点应随导出保存: %q", doc.Run.Focus)
 	}
 	if len(doc.ModelCalls) != 3 {
 		t.Fatalf("model_calls 应为 3 条: %d\n%s", len(doc.ModelCalls), out)
@@ -92,7 +96,7 @@ func TestReviewExportIntegration(t *testing.T) {
 		if err := st.MarkTaskReady(ctx, task2.ID, "data/tasks/y/source", "digest-y", 1); err != nil {
 			t.Fatalf("MarkTaskReady: %v", err)
 		}
-		run2, err := st.StartReview(ctx, task2.ID, "digest-y", "m")
+		run2, err := st.StartReview(ctx, task2.ID, "digest-y", "m", "", "")
 		if err != nil {
 			t.Fatalf("StartReview: %v", err)
 		}
@@ -109,6 +113,33 @@ func TestReviewExportIntegration(t *testing.T) {
 		// null 解出 nil、[] 解出非 nil 空切片：空账本必须是后者。
 		if doc2.ModelCalls == nil || len(doc2.ModelCalls) != 0 {
 			t.Fatalf("空账本应导出 [] 而非 null: %s", out2)
+		}
+	})
+
+	t.Run("second run excludes first run calls", func(t *testing.T) {
+		// 同任务再次运行：导出只含归属本运行的调用，前次运行的调用
+		// 不混入（重复导出的调用数保持稳定）。前次运行先到终态，
+		// running 上的部分唯一索引不允许两条并存。
+		if _, err := pool.Exec(ctx,
+			`UPDATE review_runs SET status='completed', finished_at=now() WHERE id=$1::uuid`, runID); err != nil {
+			t.Fatalf("finish first run: %v", err)
+		}
+		run3, err := st.StartReview(ctx, task.ID, "digest-x", "m", "", "")
+		if err != nil {
+			t.Fatalf("StartReview: %v", err)
+		}
+		out3, err := st.ReviewExportJSON(ctx, run3)
+		if err != nil {
+			t.Fatalf("ReviewExportJSON: %v", err)
+		}
+		var doc3 struct {
+			ModelCalls []json.RawMessage `json:"model_calls"`
+		}
+		if err := json.Unmarshal([]byte(out3), &doc3); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if doc3.ModelCalls == nil || len(doc3.ModelCalls) != 0 {
+			t.Fatalf("第二次运行不应包含前次运行的调用: %s", out3)
 		}
 	})
 

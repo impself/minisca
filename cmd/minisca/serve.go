@@ -48,8 +48,7 @@ func runServe(args []string) error {
 		return err
 	}
 	defer lock.Release(ctx, svc)
-	// 新实例取得锁后处理原实例的遗留运行（复核高1：serve 与 review run
-	// 共用同一恢复语义）。
+	// 新实例取得锁后处理原实例的遗留运行。
 	if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
 		return err
 	}

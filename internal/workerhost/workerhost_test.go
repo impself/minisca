@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -13,7 +14,7 @@ func errors_Is(err error, target error) bool { return errors.Is(err, target) }
 
 // protocolProbe 是真实 Python 进程的协议探针脚本：按 stdin 指令回放
 // 各类协议违规（无效 JSON、未知类型、超限行）。测的是协议处理路径，
-// 不是审查效果（S22）。
+// 不是审查效果。
 const protocolProbeScript = `
 import json, sys
 mode = sys.argv[1]
@@ -59,18 +60,20 @@ while True:
 
 func probeConfig(t *testing.T, mode string) Config {
 	t.Helper()
-	python := `D:\desktop\jobs\projects\minisca\agent\.venv\Scripts\python.exe`
-	workDir := `D:\desktop\jobs\projects\minisca\data\agent-work`
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	return Config{
-		PythonPath:     python,
-		WorkDir:        workDir,
+		PythonPath:     filepath.Join(root, "agent", ".venv", "Scripts", "python.exe"),
+		WorkDir:        filepath.Join(root, "data", "agent-work"),
 		StartTimeout:   10 * time.Second,
 		RequestTimeout: 10 * time.Second,
 		Args:           []string{"-c", protocolProbeScript, mode},
 	}
 }
 
-// TestWriteErrorFormat 用真实管道调用 writeError，断言实际输出结构（L01）。
+// TestWriteErrorFormat 用真实管道调用 writeError，断言实际输出结构。
 func TestWriteErrorFormat(t *testing.T) {
 	reader, writer, err := os.Pipe()
 	if err != nil {

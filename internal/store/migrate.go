@@ -25,7 +25,7 @@ var migrationFS embed.FS
 const migrateLockKey int64 = 730001
 
 // migration 是一个版本化迁移。Checksum 为 SQL 内容的 SHA-256，
-// 用于拒绝"已应用的迁移被改动后重放"（验证项 T02）。
+// 用于拒绝"已应用的迁移被改动后重放"。
 type migration struct {
 	Version  int64
 	Name     string

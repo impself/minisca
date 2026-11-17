@@ -69,7 +69,7 @@ func writeMigrations(t *testing.T, files map[string]string) fs.FS {
 	return os.DirFS(dir)
 }
 
-// TestMigrateIntegration 在真实 PostgreSQL 上验证迁移器的核心承诺（验证项 T02）：
+// TestMigrateIntegration 在真实 PostgreSQL 上验证迁移器的核心承诺：
 // 首次按序应用、重复执行是 no-op、多语句迁移可用、已应用迁移被篡改时失败、
 // 数据库中存在二进制没有的版本时失败。隔离方式见 newSchemaPool。
 func TestMigrateIntegration(t *testing.T) {

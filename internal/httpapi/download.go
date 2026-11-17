@@ -10,7 +10,7 @@ import (
 )
 
 // runDownload 返回 GET /api/scans/{id}/runs/{run_id}/report.json 与
-// report.md 的处理函数（S30）：下载原运行的 JSON 与 Markdown。
+// report.md 的处理函数：下载原运行的 JSON 与 Markdown。
 // Content-Disposition 文件名取运行编号前 8 位；重复下载返回同一持久
 // 记录，不触发模型调用。
 func (a api) runDownload(format string) gin.HandlerFunc {

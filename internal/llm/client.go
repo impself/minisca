@@ -41,8 +41,8 @@ type Reply struct {
 	// 端点不返回时为空串。只作过程记录展示，不参与审查结论。
 	Reasoning string
 	// Usage 为 nil 表示服务端响应中没有 usage 对象（未知），不能伪造为 0；
-	// 对象存在但数值为 0 表示服务端明确报告的零。P1 保存调用记录时，
-	// usage_status=unknown/known 由 nil 与否推导（见 MVP 文档 §7.3）。
+	// 对象存在但数值为 0 表示服务端明确报告的零。保存调用记录时，
+	// usage_status=unknown/known 由 nil 与否推导。
 	Usage *Usage
 }
 

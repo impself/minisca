@@ -45,7 +45,8 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 		c.Next()
 	})
 	r.POST("/api/scans", limitBody(), a.createScan)
-	r.POST("/api/scans/sample", a.createSample)
+	r.POST("/api/scans/sample", limitBody(), a.createSample)
+	r.POST("/api/scans/:id/runs", limitBody(), a.startScanRun)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id", a.scanDetails)
 	r.GET("/api/scans/:id/events", a.scanEvents)
@@ -134,16 +135,20 @@ func (a api) runReport(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
 		return
 	}
-	// 查询同时约束会话与运行：URL 中的编号必须互相匹配（M03）。
+	// 查询同时约束会话与运行：URL 中的编号必须互相匹配。
 	ctx := c.Request.Context()
 	out, err := a.svc.Store.RunReportForScan(ctx, scanID, runID)
-	if err != nil || out == "" {
+	if errors.Is(err, store.ErrEvidenceNotFound) {
 		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
 		return
 	}
-	var pretty map[string]any
-	if json.Unmarshal([]byte(out), &pretty) != nil {
+	if err != nil {
 		respondInternal(c, err)
+		return
+	}
+	var pretty map[string]any
+	if perr := json.Unmarshal([]byte(out), &pretty); perr != nil {
+		respondInternal(c, perr)
 		return
 	}
 	data, _ := json.Marshal(pretty)
@@ -153,6 +158,7 @@ func (a api) runReport(c *gin.Context) {
 type runItem struct {
 	ID         string     `json:"id"`
 	Status     string     `json:"status"`
+	Focus      string     `json:"focus,omitzero"`
 	StartedAt  time.Time  `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at,omitzero"`
 }
@@ -203,9 +209,48 @@ func (a api) scanDetails(c *gin.Context) {
 		body.FileCount = len(details.Files)
 	}
 	for _, r := range runs {
-		body.Runs = append(body.Runs, runItem{ID: r.ID, Status: r.Status, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt})
+		body.Runs = append(body.Runs, runItem{
+			ID: r.ID, Status: r.Status, Focus: r.Focus,
+			StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
+		})
 	}
 	respondJSON(c, http.StatusOK, body)
+}
+
+// startScanRun 处理 POST /api/scans/:id/runs：在既有快照上按用户补充的
+// 重点发起一次新的审查。这是一次明确的提交，会产生新的模型调用；已有
+// 进行中的运行会被拒绝。
+func (a api) startScanRun(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	var body struct {
+		Focus string `json:"focus"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	focus := strings.TrimSpace(body.Focus)
+	if !utf8.ValidString(focus) || utf8.RuneCountInString(focus) > maxPromptRunes {
+		respondError(c, http.StatusBadRequest, "invalid_focus", "审查重点必须是 UTF-8 文本且不超过长度限制")
+		return
+	}
+	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "reused": reused})
+	case errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
+	case errors.Is(err, app.ErrTaskNotReady):
+		respondError(c, http.StatusConflict, "scan_not_ready", "源码尚未就绪，暂不能发起审查")
+	case errors.Is(err, app.ErrRunInProgress):
+		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，请等待完成后再补充重点")
+	default:
+		respondInternal(c, err)
+	}
 }
 
 // pageParams 解析分页参数；非法值写回 400 并返回 false。

@@ -14,8 +14,8 @@ type fileCoverage struct {
 	totalLines int      // 0 表示尚未读取、总行数未知
 }
 
-// Coverage 汇总本次审查中每个文件的实际读取区间。进程内实现；
-// 随运行记录持久化在 S20/S21 交付。
+// Coverage 汇总本次审查中每个文件的实际读取区间。进程内实现，
+// 随任务目录持久化。
 type Coverage struct {
 	files map[string]*fileCoverage
 	order []string // 报告输出的稳定顺序

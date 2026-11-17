@@ -69,8 +69,8 @@ func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coverag
 
 func (s *Service) Close() error { return s.root.Close() }
 
-// saveCoverage 把当前覆盖写回磁盘；查询工具不因覆盖保存失败而失败，
-// 但错误必须暴露给调用方（返回值），不得静默丢弃。
+// saveCoverage 把当前覆盖写回磁盘。覆盖记录是累加的审计材料，保存
+// 失败随读取错误返回，由调用方决定暴露方式，不得静默丢弃。
 func (s *Service) saveCoverage() error {
 	if s.covPath == "" {
 		return nil
@@ -84,6 +84,16 @@ func (s *Service) saveCoverage() error {
 
 // Coverage 返回本次服务的覆盖记录；读取动作实时写入。
 func (s *Service) Coverage() *Coverage { return s.cov }
+
+// FreshCoverage 返回一份从空开始的覆盖记录（含全部清单文件的角色），
+// 供调用方单独跟踪单次运行的读取，不与任务级累积记录混用。
+func (s *Service) FreshCoverage() *Coverage {
+	paths := make([]string, len(s.files))
+	for i, f := range s.files {
+		paths[i] = f.Path
+	}
+	return NewCoverage(paths, s.scope)
+}
 
 // TreeResult 是分页目录；Next 为继续查询的 offset，0 表示没有更多。
 type TreeResult struct {
@@ -243,9 +253,15 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 			ErrLineRange, path, total, start, end)
 	}
 	// end 超出文件末行时钳制到末行：请求“读到第 N 行”而文件更短，
-	// 按实际长度返回（S25 实测：显式拒绝会浪费模型一整轮调用）。
+	// 按实际长度返回（实测：显式拒绝会浪费模型一整轮调用）。
 	if end > total {
 		end = total
+	}
+	// start 越过末行时钳制后 end < start：倒置区间会破坏覆盖记录的
+	// 有序不变量，按非法区间拒绝。
+	if end < start {
+		return ReadResult{}, fmt.Errorf("%w: %s lines 1-%d, want %d-%d",
+			ErrLineRange, path, total, start, end)
 	}
 
 	out := ReadResult{

@@ -1,118 +1,60 @@
-# HANDOFF：开发交接说明
+# MiniSCA 开发交接
 
-更新日期：2026-11-16。本文面向接手 MiniSCA 开发或 review 的 agent/工程师，说明已完成的编码任务、代码地图、环境事实与踩坑记录。进度状态以 [docs/PROGRESS.md](docs/PROGRESS.md) 为准，本文不重复维护状态。
+更新日期：2026-11-17。当前实现与验收状态统一见 [docs/PROGRESS.md](docs/PROGRESS.md)；本文维护接手入口、代码职责和执行约束。
 
-## 0. 先读这些
+## 1. 接手依据
 
-1. [AGENTS.md](AGENTS.md) —— 全部开发约定，**逐条强制**。特别注意第 5 条（预算与答案隔离）、第 16 条（步骤验收）、第 17 条（`data/samples-notes/` 禁读，仅限用户本人）。
-2. [docs/specs/V1-单Agent源码审查.md](docs/specs/V1-单Agent源码审查.md) —— S01–S36 步骤定义、通过条件、当前状态（见文档开头）。
-3. [docs/PROGRESS.md](docs/PROGRESS.md) —— 进展与验收记录索引。
+1. 阅读当前 [AGENTS.md](AGENTS.md)，检查 Git 工作状态及本次目标文件，保留用户已有修改。
+2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认功能、接口与版本安排。
+3. 当前 V1 按 [开发规格](docs/specs/V1-单Agent源码审查.md)的 S01–S36、E01–E06 与能力编号实施，任务状态由实际运行材料证明。
+4. 每次只执行用户指派的范围；提交、推送及启动前后端服务遵守当前开发约定。文档维护与软件实施分别交付。
 
-**工作模式（用户指示）**：完成用户指派的任务后即停止，不自行开始下一步骤；每完成一个小任务自动 commit + push（显式路径 `git add`，**禁止 `git add -A`**，原因见踩坑记录）。每步完成后向用户详细汇报。
+## 2. 项目能力与交付安排
 
-**模型预算红线**：本轮 V1 真实供应商调用合计最多 10 次。S01–S24 已保持为 0；**S25 首次发送前必须与用户核对实际剩余额度（历史调用数未知，记为 unknown）**。未经用户指示不得执行 `llm test`。
+- Agent 源码审查：Python 选择问题和工具，取得真实源码反馈，核对调用及保护，输出候选、排除或未决；V2 增加独立复核与相同预算对照。
+- 后端可靠执行：Go 管理任务、进程、模型及正式状态；V3 交付两个 Worker、Outbox、领取有效期、工作幂等和检查点恢复；V4 交付共享费用与发送授权。
+- 系统可观测性：V1 保留操作元数据；V3 增加 Prometheus 执行指标；V4 交付运行详情、整体统计及五类故障诊断。
 
-## 1. 已完成的编码任务（S01–S24 全部通过，历经三轮审查修复）
+12 周版包括 V1–V4 和集中质量、压力及故障评测；完整业务审查、CodeQL、增量复审、跨机器多租户与扩展评测在 V5–V9 交付。所有周次与工时假设由完整开发计划维护。
 
-### 平台步骤
+## 3. 代码地图
 
-| 步骤 | 交付物 | 代码/材料位置 | 验收记录（git 忽略，本地） |
-| --- | --- | --- | --- |
-| S01 | 基线验收（无平台编码） | — | `data/doc-updates/V1/S01-20261114/` |
-| S02 | 四语言自研样例 + 打包导入 | `samples/`（dropnote:Go、notify-lite:TS、logdigest:Python、tokenvault:Java；均 MIT、含测试与跨文件链）；ZIP 在 `data/v1-public-check/`，可重复打包（固定 mtime） | `data/doc-updates/V1/S02-20261114/` |
-| S03 | `serve` 入口 + 会话查询 | `cmd/minisca/serve.go`、`internal/httpapi/scans.go`、`internal/store/tasks.go`；gin v1.12.0 | `data/doc-updates/V1/S03-20261114/` |
-| S04 | `POST /api/scans` 上传导入 | `internal/httpapi/upload.go`、`internal/app/tasks.go`、`internal/workspace`（ErrInvalidArchive） | `data/doc-updates/V1/S04-20261114/` |
-| S05 | 幂等提交 | 迁移 `003_idempotency.sql`、store/app 幂等语义 | `data/doc-updates/V1/S05-20261114/` |
-| S06 | React 桌面入口 | `web/`（React 19+TS+antd 5.29+X 1.6）、serveStatic | `data/doc-updates/V1/S06-20261114/` |
-| S07 | 上传交互 | Composer 主输入框（选择/拖入/替换/移除/幂等键/失败保留） | `data/doc-updates/V1/S07-20261115/` |
-| S08 | 导入事件 + SSE | 迁移 004 无（事件在 004 前）——`scan_events` 在迁移 004；`GET /api/scans/{id}/events`（cursor/Last-Event-ID 续传+心跳）、页面事件时间线 | `data/doc-updates/V1/S08-20261115/` |
-| S09–S13 | 源码查询与覆盖 | `internal/tools/`（Scope/Tree/Search/Read/Coverage 持久化）；`task show --tree/--search/--file/--coverage` | `data/doc-updates/V1/S09-S13-20261115/` |
-| S14–S16 | Python 环境 + WorkerHost + 权限 | `agent/`（uv+3.13 锁定）、`internal/workerhost/`（JSONL 握手/上行请求/事件）、环境白名单+探针 | `data/doc-updates/V1/S14-S24-20261116/` |
-| S17–S19 | 模型准入 + 检查点 | `internal/modelgate/`（迁移 006 账本/预算/幂等）、迁移 007 checkpoints | 同上 |
-| S20–S21 | 无额度运行 + 统一执行 | 终态事务（报告+唯一 run.finished 事件）、实例锁（advisory）、HTTP 自动执行、`GET .../report` | 同上 |
-| S22–S24 | 协议异常 + 中断 + 环境 | 协议异常终止（双端 1MiB）、RecoverInterruptedRuns、清洁环境命令 | 同上 |
+| 位置 | 当前职责 |
+| --- | --- |
+| `cmd/minisca/` | help、serve、agent check、review run／show、llm、db 和 task 的参数与输出 |
+| `internal/app/` | 导入、快照、源码工具、WorkerHost 执行、统一模型与报告处理、实例锁 |
+| `internal/httpapi/` | 上传、历史、报告、SSE、来源检查与生产静态页面 |
+| `internal/store/` | 任务、报告、事件、证据、模型账本及检查点；结构通过新编号迁移演进 |
+| `internal/tools/` | Scope、目录、检索、分段读取、引用和覆盖 |
+| `internal/modelgate/` | 准入、请求幂等关联、拒绝、完成与未知状态 |
+| `internal/workerhost/` | 固定 Python 入口、双向 JSONL、握手、请求关联、身份、期限和退出 |
+| `internal/llm/` | Go 供应商客户端、回复、用量与请求错误 |
+| `agent/src/minisca_agent/` | protocol、ToolDispatcher、LLMClient、BaseAgent 与 ScanPipeline |
+| `web/` | Composer、ChatWorkspace、ReportSwitcher（清单／图谱）、Graph 组件族、HistorySidebar、SettingsPanel、SSE 与主题 |
+| `samples/` | 获准开发与功能验收的公开源码样例 |
 
-### 增强与规划
+当前模型动作通过 JSON 的 actions／report 传递。Go 与 Python 使用项目已有标准 JSON 库，普通日志和协议分开。后续运行详情关联编号、计时与指标字段按 arch.md 第 11 节实施。
 
-- E03–E06（标题体系/审查预设/状态过滤/置顶）：2026-11-15 用户裁决采纳，**已规划未实施**（规格 5.3）。
-- E01 技术续审、E02 用量展示：随 S27+/账本落地后实施。
+## 4. 环境与检查入口
 
-### 审查修复轮次（全部完成）
+- Go 工具链与依赖使用 `go.mod`、`go.sum`；PostgreSQL 使用项目配置与编号迁移，配置文件和密钥保持本地。
+- 数据库集成测试使用 `MINISCA_TEST_PG_DSN` 指向专用测试库；未设置时相关测试会跳过，测试成功输出需要检查实际执行范围。
+- `make check` 检查自有 Go 格式、静态检查和测试，编译检查 Python，检查前端类型及计划文件。前端构建为 `web/` 中的 `npm run build`，Python 依赖通过 `uv sync --project agent --locked` 准备。
+- WorkerHost 使用固定解释器，Windows 为 `agent/.venv/Scripts/python.exe`，可信包入口为 `minisca_agent`。任务期间不安装依赖，环境变量按允许清单传递，中文协议使用 UTF-8。
+- JSONL 的 `request_id` 与字段名称保持协议定义；主动请求携带已绑定的执行、会话、运行和快照身份。请求登记先于发送，消息大小和期限使用实际协议限制。
+- 导入与源码读取保持快照摘要、原始字节和行号语义；读取后关闭目录与文件句柄。范围、分页、截断和引用通过正式工具实现核对。
+- HTTP、CLI 与 Python 的运行 deadline 和请求等待共同检查，模型等待覆盖供应商配置，结束操作保存对应结果。已发送和未知请求继续记账。
+- `review run --task <任务编号>`（可带 `--prompt`）经 WorkerHost 执行；`review show <运行编号>` 读取持久结果。查询不调用模型。
+- 启动服务由用户手动执行；本次文档维护不启动服务或数据库，不执行导入源码与参考仓库的脚本。
 
-| 轮次 | 范围 | 记录 |
-| --- | --- | --- |
-| 第 1 轮（前端+后端混合） | S07–S13 的 7 项发现（幂等键死锁、搜索条件丢失、复制截断、列表倒序、Modal 名称、按钮热区、DESIGN 数值） | `data/doc-updates/V1/20261115-review-fixes-p1p2/` |
-| 第 2 轮（前端视觉+行为） | 开发代理回环监听、提交期模板禁用、设置窗口 Ctrl+K 穿透 | `data/doc-updates/V1/20261116-frontend-review/` |
-| 第 3 轮（S08–S13 后端） | Scope 校验、VerifyRef、首行超限、覆盖持久化、检索游标 | `data/doc-updates/V1/S09-S13-20261115/`（含审查修复记录） |
-| 第 4 轮（S14–S24 后端） | 预算行锁+全局用量、failed 终态、失败保存覆盖准备阶段、handshake 进程滞留、goal/run_id 下发、检查点真实提交、双端 1MiB、报告关联校验、空引用候选、writeError 管道测试、并发测试池预热 | `data/doc-updates/V1/20261116-backend-review/` |
+## 5. 当前任务与材料
 
-## 2. 代码地图
+真实模型三组运行（Python／Go／Java × 页面／CLI）已齐备并登记；S16 身份实测、S31 API 层验证与 S34 关联矩阵见 `data/doc-updates/20261117-v1-final/`。剩余：S35 人工计分（独立身份）、浏览器级页面验收与 S36 发布核对。
 
-```
-cmd/minisca/          CLI：help/serve/agent check/review run|show/llm/db/task（task_show.go 含 --tree/--search/--file/--coverage）
-internal/app/         应用层：ImportTask/TaskDetails/幂等/SourceTools/RunAgentRun+Check（含终态 defer 保存）/InstanceLock
-internal/httpapi/     Gin：scans.go（列表/详情/静态页/GET report）、upload.go、events.go（SSE）
-internal/store/       tasks.go/reviews.go/events.go/evidence.go/runs.go/migrations 001–007
-internal/tools/       Scope（范围四情形+Validate）/Tree/Search/Read/Coverage（持久化）
-internal/modelgate/   Authorize（FOR UPDATE 锁预算行+全局用量+锁后去重）/Complete/MarkUnknown
-internal/workerhost/  Python 进程：JSONL 双向、握手、上行请求分发、run_id 身份核对、事件、Kill 关管道不等待
-internal/llm/         OpenAI 兼容客户端（S25 起由 modelgate 授权后使用）
-internal/review/      已废弃的 Go 内循环（待清理确认）
-web/                  前端：聊天工作台（Composer/ChatWorkspace/HistorySidebar/SettingsPanel）、events.ts SSE、theme.ts
-agent/                Python：protocol.Channel（双向）/ToolDispatcher/LLMClient/BaseAgent/ScanPipeline；uv 锁定 3.13
-samples/              四个自研审查样例
-```
+执行注意：CLI 与常驻 serve 共用实例锁且 serve 不释放锁——需要 CLI 执行时先停 serve，完成后再启动。页面会话内补充重点走 `POST /api/scans/{id}/runs`：同重点重复提交复用原运行（含运行中），新重点关联父运行。
 
-关键约定：HTTP 错误 `{"error":{"code","message"}}`；JSON 统一 `encoding/json/v2`；workerhost 与 Python 的 `protocol_version`="1"；`json.RawMessage` 一律经 `rawString`/Unmarshal 取值（直接 string() 带引号）。
+本轮 V1 的真实供应商请求不设次数上限，包含历史调用、连接检查、摘要、格式修订及重试在内的全部调用进入 model_calls 账本，统计 token 与费用，不做强制限制；质量对照、重复性能及后续版本实验另行确认源码范围和预算。
 
-## 3. 环境事实
+人工标签和答案由独立身份管理，在线 Agent 不读取；CloudBuy 用于独立评测。开发使用 samples 下的源码及允许的运行记录，文件访问遵守开发约定的目录限制。
 
-- **数据库**：`docker compose up -d postgres`（postgres:18，localhost:5432，minisca/minisca，密码在 `.env`）；测试库 `minisca_test` 已建。**Docker Desktop 可能停止**——测试连库失败先检查 `docker ps`，用 `Docker Desktop.exe` 启动守护进程。
-- **测试**：`MINISCA_TEST_PG_DSN="host=localhost port=5432 user=minisca password=*** dbname=minisca_test sslmode=disable" make check`；未设 DSN 集成测试 skip。modelgate 测试同样读该变量。
-- **serve**：默认 `127.0.0.1:8080`，被占 用 `--addr 127.0.0.1:8018`（验收惯用）。
-- **前端**：`cd web && npm ci && npm run build`；开发 `npm run dev`（**仅监听 127.0.0.1**，勿改回 0.0.0.0——审查高 Severity 项）；`MINISCA_DEV_API` 覆盖代理目标。
-- **Agent**：`cd agent && uv sync --locked`；解释器 `agent/.venv/Scripts/python.exe`；`PYTHONUTF8=1` 由 WorkerHost 白名单注入（Windows GBK stdout 是真坑）。
-- **样例打包**：`C:\Users\77480\AppData\Local\Temp\minisca-pack.go`（固定 mtime 可重复；改样例后重打包并更新 S02 摘要）。
-- **验收快照**：S09–S13 专用快照任务 `01a1df20-6eee-759c-81cd-62c2bfc9377d`（CRLF/长行/1.15MiB 大文件）。
-
-## 4. 踩坑记录（接手前必读）
-
-1. **`.gitignore` 追加陷阱**：曾致 `audit/` 评测材料误推远端（已 force 清除）。改 .gitignore 先 `cat -A` 查末行；`git add` 一律显式路径。
-2. **`crypto/rand.Text()` 返回大写 base32**：`search_path` 被 PG 折叠小写 → SQLSTATE 3F000。测试 schema 名必须 `strings.ToLower()`。
-3. **Git Bash curl 以 GBK 发命令行中文**：验收用 `-F "prompt=<file"` 文件方式；服务端按 `utf8.ValidString` 拒绝非 UTF-8。
-4. **Content-Length 预检在 `c.FormFile` 之前**；超限用 `errors.AsType[*http.MaxBytesError]`。
-5. **`go mod tidy` 会扫 `data/`**：`data/go.mod` 已隔离；`samples/dropnote` 独立 go.mod 同理。
-6. **Windows `node --test` 要传文件路径**，不能传目录。
-7. **JSONL 协议三大坑**（S14–S24 实战）：
-   - 匿名结构体解析 `request_id` 必须**带 json tag**（大小写折叠不含下划线，缺失会导致应答全部丢弃）；
-   - `json.RawMessage` 直接 `string()` 带引号——取值用 `rawString`/Unmarshal；
-   - Host 注册 pending 必须**先于**写线（早到应答会被当无法关联丢弃）。
-8. **Windows Python 子进程 stdout 默认 GBK**：WorkerHost 环境白名单必须含 `PYTHONUTF8=1`，否则协议中文入库报 22021。
-9. **Windows 上 `cmd.Wait`/`Process.Wait` 会因 Scanner 占用 StdoutPipe 永久阻塞**：Kill 采用"杀进程+关管道+不等待"（fire-and-forget），进程回收交给 OS。
-10. **exited 通道只消费一次**：waitExited 用 sync.Once 缓存结果，超时分支消费后 Kill 再等会死锁。
-11. **探针/循环在 serve 线程内同步等应答会死锁**：必须独立线程执行（Python 侧 `handle_message(check)`）。
-12. **等待失败路径的消费顺序**：先 `failChan` 后 `pending`，Scanner 协议违规经 `recordScanError` → `fail()` 终止流程（不能只记 stderr 假装实时）。
-13. **`errors.AsType` 返回两值**（Go 1.27）：`v, ok := errors.AsType[T](err)`；首行超 12KB 须显式 `ErrLineTooLong`（不能靠"已有内容才 break"旁路）。
-14. **rand.Text()/rand.Text 大写**、**crypto/rand 没有 NewRandom**（stdlib 用 Read+hex）。
-15. **前端**：antd Segmented 原生 radio 隐藏（自动化点文字标签）；Conversations 条目需包 `role="button"` 才可键盘聚焦；vite host 必须 127.0.0.1。
-16. **heredoc 拼 Go 字符串含 `\n` 会被 bash 展开**——多行字面量修改后必须 `gofmt` + 编译确认。
-
-## 5. 数据事实
-
-- dev 库任务 25+：S02 三次导入、四语言样例 4 个、S04/S05/S07/S20/S23 验收运行若干；最新任务含 coverage.json 与 checkpoints 记录。
-- 人工标签目录：`D:\desktop\jobs\minisca-labels\v1\`（仓库外，**待用户独立填写**，S35 前密封）。
-- `data/samples-notes/`：AGENTS.md 第 17 条，**任何 agent 不得读取**。
-- 开发服务器与进程管理：验收后随手 `taskkill //F //IM minisca-sync.exe`（临时二进制在 /tmp）；残留 python.exe 会干扰后续测试。
-
-## 6. 下一步（等待用户指示，不得自行开始）
-
-- **S25–S36**（真实审查与验收）：S25 首次真实模型发送（≤4 次）——**发送前必须与用户核对历史调用与剩余额度**。
-- **E03–E06**：已规划增强（标题体系/审查预设/状态过滤/置顶），按用户指示逐项实施，各 0 模型请求。
-- 遗留小项：`internal/review` 旧循环待确认删除；workerhost `recordScanError` 已接 fail() 但 `TestWriteErrorFormat` 之外可补 scanner 违规端到端用例。
-
-## 7. Git 状态约定
-
-- main 分支直推；提交信息 `feat:/docs:/fix:/refactor: 中文描述`。
-- 验收材料存 `data/doc-updates/V1/<步骤-日期>/`（不入库）；按版本分目录。
-- TLS 间歇失败重试 push 即可；不 rebase 或改写已推送历史。
-- 最近提交链（2026-11-16）：`7e830e6` 后端审查修复 → `73da5c5` 前端审查修复 → 后端复核修复（本轮）。
+文件副本、原始 SHA256、差异、命令、输出和验证结果保存于 Git 忽略的 `data/doc-updates/`。当前文档维护材料位于 `data/doc-updates/20261116-project-plan/`，已有程序运行材料由进度记录提供入口。实际模型成绩、联调结果和文档检查分别登记。

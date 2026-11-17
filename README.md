@@ -2,12 +2,14 @@
 
 MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
+项目围绕 Agent 源码审查、后端可靠执行和系统可观测性建设。12 周求职版交付真实调查、独立复核、两个 Worker 的可靠执行、模型费用管理和运行诊断；业务审查、CodeQL、增量复审及跨机器多租户属于第 13–24 周扩展范围。工时假设与版本安排见完整开发计划。
+
 ## 当前进度
 
-- **已有代码：** 配置加载、模型连接检查、PostgreSQL 迁移、ZIP 导入、任务查询、Gin HTTP 服务和桌面 Web，以及 `review run`、`review show`。Web 可以查看历史、源码导入状态与快照信息，支持深浅主题。`task show` 检查文件清单摘要；逐个文件的内容在读取时检查。
-- **应用处理：** `internal/app` 提供 ZIP 导入和快照查询，CLI 负责参数与输出；命令成功返回退出状态 0，用法错误返回 2，执行失败返回 1。
-- **V1 待开发：** 页面 ZIP 发送、执行事件与报告、WorkerHost、Python 单 Agent 和进程通信。WorkerHost 是启动并管理 Python 进程的 Go 模块；两者通过 JSONL 通信，即每行传递一个 JSON 消息。
-- **V1 待验收：** 两种源码语言、Go 与 Python 的完整执行过程、五字段报告和候选收录。验收需要从页面提交源码，一直完成到报告、引用和下载的真实记录。
+- **已有实现：** 配置、PostgreSQL 迁移、ZIP 导入、幂等提交、源码工具、Gin HTTP、桌面 Web（清单＋图谱双视图、覆盖分布图）、SSE、WorkerHost、Python 双向 JSONL、共享调用账本、检查点和终态保存；会话内补充重点发起新运行（同重点重复提交复用原运行并关联父运行）。`review run` 与 HTTP 共用 Python 执行路径，`review show` 查询持久记录。
+- **已通过端到端验收：** 真实模型三组审查（Python／Go／Java，页面与 CLI 双路径，运行编号见验收记录）均取得 model_concluded 报告，共 12 候选／9 排除／8 未决、12 次调用全部结算（约 6 万 token）；跨文件链路（如 cli.py→render.py→store.py）带行号引用并可回查原文；停止原因、失败记录与用量账本逐项可查。
+- **实测边界（S16）：** 凭据环境白名单与快照完整性实测通过；宿主文件、外部网络与资源上限未做 OS 级隔离，已如实登记为已知缺口（V1 架构前提为自有可信 Agent 代码）。
+- **待完成：** S35 人工计分（独立身份执行）、浏览器级页面验收与 S36 发布核对；V2 起按开发计划推进独立复核、可靠执行与可观测性。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -109,14 +111,18 @@ go run ./cmd/minisca serve
 
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
-### 单 Agent 审查入口（已有实现，待端到端验收）
+### 单 Agent 审查入口
 
-`go run ./cmd/minisca review run --task <任务编号> --allow-file <公开文件路径> --max-calls 4` 使用真实模型，可重复指定 `--allow-file`。通过 `go run ./cmd/minisca review show <运行编号>` 查看本次结果和读取记录。本轮 V1 仅允许公开样例，各次运行、连通性调用和重试合计最多 10 次；单次参数不能代替总预算。
+`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护"` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。每次模型调用进入 model_calls 账本并结算 token 用量，不做次数限制。公开源码范围限制继续生效。
+
+`serve` 为页面提交使用同一登记与发送路径。两种执行入口遵守同一实例锁，同一时刻只有一个执行实例（常驻 serve 持锁时 CLI 会排队等待）。通过 `go run ./cmd/minisca review show <运行编号>` 查询已保存结果，不启动 Python 或发送模型请求。页面内发送补充重点会在同一快照上创建新运行：同一重点重复提交复用原运行，新重点关联父运行。
 
 ## 开发与验证
 
 - internal/app 提供导入与快照查询的共用处理；internal/config、internal/llm、internal/store、internal/workspace 分别管理配置、模型通信、持久化和快照导入。cmd/minisca 提供命令行入口。
-- 在仓库根目录运行 `make check`，检查代码格式、执行 Go 静态检查和测试，并检查计划文件是否存在。Go 检查仅覆盖 `cmd` 与 `internal`，不执行导入项目或参考仓库中的测试。数据库测试使用 MINISCA_TEST_PG_DSN 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
+- 在仓库根目录运行 `make check`，检查自有 Go 格式、静态检查和测试，编译检查 Python，检查前端类型，并确认计划文件存在。Go 范围仅为 `cmd` 与 `internal`，Python 为 `agent/src`，前端为 `web`，不执行导入项目或参考仓库中的测试。数据库测试使用 MINISCA_TEST_PG_DSN 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
 - 默认测试使用真实文件、ZIP、校验器和专用数据库，不发送供应商请求。模型测试覆盖无效地址、请求取消与已过期上下文；供应商回复、用量和审查质量按授权模型验收另行检查。
 - 前端检查在 `web/` 执行 `npm ci`、`npm run typecheck` 和 `npm run build`。Python 与协议检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
 - docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。
+
+V2 起固定规则扫描、单 Agent、独立复核三组，两个 Agent 组使用相同源码、工具、模型和总预算。质量记录包含查准率、完整预设问题清单的召回率、错误、遗漏、未决、费用与人工时间；性能记录分别计量排队、准入、工具、数据库、模型和事件。后续实验另外确认范围与预算，所有成绩关联实际输入及运行编号。

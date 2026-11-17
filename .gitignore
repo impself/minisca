@@ -21,3 +21,4 @@ web/dist/
 samples/*/node_modules/
 agent/src/minisca_agent.egg-info/
 agent/src/minisca_agent/__pycache__/
+node_modules/

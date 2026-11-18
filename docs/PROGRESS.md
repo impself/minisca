@@ -50,6 +50,7 @@
 | 真实模型验收 | dropnote(Go) 与 logdigest(Python) 各一次真实审查（glm-5.3-flash，共 8 次调用全部结算）：CLI 重点注入生效、轮次用尽归档 failed、concluded 归档 completed、排除项带证据引用、检索片段进入调查记录、单运行覆盖清单与账本归属、报告/Markdown/SSE 复验通过 | [验收记录](../data/doc-updates/20261117-review-fixes/ACCEPTANCE.md) |
 | V1 收尾批次 | E01 幂等（同重点复用先行于运行中护栏、parent_run_id 迁移 010）；三组真实运行齐备（Python/Go/Java × 页面/CLI 路径，12 候选/9 排除/8 未决、12 调用全结算约 6 万 token，跨文件链路带行号）；S31 API 层五项验证；S16 身份实测（白名单/快照完整性通过，宿主文件/网络/资源上限如实登记为缺口）；S34 关联矩阵 | [收尾记录](../data/doc-updates/20261117-v1-final/RESULTS.md) |
 | 全仓规范审查 | 双审查 agent 全量深读（Go 9218/Python 742/前端 6350 行）+ 人工核实：修复 9 项正确性（含 workerhost goroutine 泄漏与数据竞争、runReport 错误伪装 404、Read 倒置区间）、注释残留再清 15 处、死代码删除（internal/review 整包等）；裁决方案 A：running 部分唯一索引（迁移 011）+ 并发测试，删 HasRunningRun 预检；多余兜底移除（coalesce/nonEmpty/前端三处防御）；全部构建与测试回归通过 | [审查记录](../data/doc-updates/20261118-code-review-compliance/RESULTS.md) |
+| 平台工作台与 Agent 技能 | 四视图平台（审查/代码/技能/工具，迁移 013+014）；技能为注入执行目标的调查指令（上传与补充重点最多选三、检查点可查、原文/组合文本分离）；真实模型验收技能主导调查（注入排查技能→SQL/命令注入+反序列化三候选、四排除带保护引用）；真实验收发现并修复首次运行目标重复缺陷（组装上收调用方） | [验收记录](../data/doc-updates/20261118-agent-skills/RESULTS.md) |
 | 本次文档检查 | 原始文件摘要、副本、Markdown 结构、步骤和能力编号、前置关系、版本周次、链接及差异检查；软件运行未执行 | [文档记录](../data/doc-updates/20261116-project-plan/) |
 
 真实模型调查成绩尚无可用于本次发布的完整验收记录。协议、文件、进程、模型不可用和文档结果分别保存。

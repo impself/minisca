@@ -148,17 +148,19 @@ export function ChatWorkspace({
 
   // 会话内的后续提交：以输入文本为补充重点，在既有快照上发起一次新的
   // 审查；成功后刷新详情，新运行与补充重点随即出现在会话中。
-  const submitFollowUp = async (focus: string) => {
+  const submitFollowUp = async (focus: string, skillIds: string[]) => {
     if (!detail) return;
-    await startRun(detail.id, focus);
+    await startRun(detail.id, focus, skillIds);
     setSelectedRunId(null);
     onRefreshDetail();
   };
 
-  const fillStarter = (text: string) => {
-    setPrompt(text);
-    window.requestAnimationFrame(() => {
-      (document.querySelector('.ms-sender-input') as HTMLElement | null)?.focus();
+  // 快捷卡片即技能本体：点击切换选用（最多三个），不再把指令文本灌进输入框。
+  const toggleSkill = (id: string) => {
+    setSelectedSkillIds((current) => {
+      if (current.includes(id)) return current.filter((item) => item !== id);
+      if (current.length >= 3) return current;
+      return [...current, id];
     });
   };
 
@@ -173,6 +175,7 @@ export function ChatWorkspace({
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [hasAttachment, setHasAttachment] = useState(false);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
     setSampleLoading(name);
@@ -264,9 +267,11 @@ export function ChatWorkspace({
                 {skills.map((item) => (
                   <button
                     type="button"
-                    className="ms-starter"
+                    className={`ms-starter${selectedSkillIds.includes(item.id) ? ' ms-starter--active' : ''}`}
                     key={item.id}
-                    onClick={() => fillStarter(item.prompt)}
+                    aria-pressed={selectedSkillIds.includes(item.id)}
+                    title={item.instructions}
+                    onClick={() => toggleSkill(item.id)}
                   >
                     <span className="ms-starter-title">{presetIcon(item.icon_key)}{item.title}</span>
                     <span className="ms-starter-desc">{item.description}</span>
@@ -513,6 +518,8 @@ export function ChatWorkspace({
         <div className="ms-chat-column">
           <Composer
             skills={skills}
+            selectedSkillIds={selectedSkillIds}
+            onSkillChange={setSelectedSkillIds}
             prompt={prompt}
             onPromptChange={setPrompt}
             onSubmitted={onSubmitted}

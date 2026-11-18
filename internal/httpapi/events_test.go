@@ -59,7 +59,7 @@ func readSSE(t *testing.T, url string, header map[string]string, wantEvents int,
 func TestScanEventsStream(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "SSE 顺序验证", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "SSE 顺序验证", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestScanEventsStream(t *testing.T) {
 func TestScanEventsStripsRoundReasoning(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "推理过滤验证", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "推理过滤验证", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestScanEventsStripsRoundReasoning(t *testing.T) {
 func TestScanEventsResume(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "续传验证", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "续传验证", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestScanEventsResume(t *testing.T) {
 func TestScanEventsHeartbeatAndErrors(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "心跳验证", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "心跳验证", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

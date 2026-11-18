@@ -2746,3 +2746,19 @@ button.ms-ft-row--dir {
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
 }
+
+/* 技能多选与快捷卡片选中态 */
+.ms-skill-select {
+  min-width: 140px;
+  max-width: 260px;
+}
+
+.ms-skill-select .ant-select-selection-item {
+  font-size: 12px;
+}
+
+.ms-starter--active {
+  border-color: var(--ms-accent);
+  background: var(--ms-active-bg);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}

@@ -55,7 +55,7 @@ func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			imported, err := service.ImportTask(t.Context(), writeSourceZip(t), tc.goal, nil)
+			imported, err := service.ImportTask(t.Context(), writeSourceZip(t), tc.goal, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -123,7 +123,7 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查注入", nil)
+	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查注入", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestAgentCheckWithGoalIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查工具读取", nil)
+	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查工具读取", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查请求身份", nil)
+	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), "检查请求身份", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

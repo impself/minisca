@@ -42,7 +42,7 @@ func (s *Service) ImportSample(ctx context.Context, name, goal string) (ImportRe
 	}
 	return s.ImportTask(ctx, path.Name(), goal, &Idempotency{
 		Key: "demo:" + name, ContentDigest: digest,
-	})
+	}, nil)
 }
 
 // zipDir 把目录内容打包为 ZIP；条目名使用正斜杠相对路径，交给导入

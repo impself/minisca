@@ -236,7 +236,8 @@ func (a api) startScanRun(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Focus string `json:"focus"`
+		Focus    string   `json:"focus"`
+		SkillIDs []string `json:"skill_ids"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
@@ -247,7 +248,7 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_focus", "审查重点必须是 UTF-8 文本且不超过长度限制")
 		return
 	}
-	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus)
+	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "reused": reused})
@@ -255,6 +256,8 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
 	case errors.Is(err, app.ErrTaskNotReady):
 		respondError(c, http.StatusConflict, "scan_not_ready", "源码尚未就绪，暂不能发起审查")
+	case errors.Is(err, app.ErrSkillPayload):
+		respondError(c, http.StatusBadRequest, "invalid_skills", "选用的技能不存在、已删除或数量超限")
 	case errors.Is(err, app.ErrRunInProgress):
 		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，请等待完成后再补充重点")
 	default:

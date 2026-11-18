@@ -125,11 +125,15 @@ export async function createScan(
   archive: File,
   prompt: string,
   idempotencyKey: string,
+  skillIds: string[] = [],
 ): Promise<CreateScanResult> {
   const form = new FormData();
   form.append('archive', archive);
   if (prompt) {
     form.append('prompt', prompt);
+  }
+  if (skillIds.length > 0) {
+    form.append('skills', skillIds.join(','));
   }
   const resp = await fetch('/api/scans', {
     method: 'POST',
@@ -337,11 +341,11 @@ export async function createSampleScan(sample: string, goal = ''): Promise<Creat
 
 // startRun 在既有会话上按补充重点发起一次新的审查。这是一次明确的提交，
 // 会产生新的模型调用；已有进行中的运行会被服务端拒绝。
-export async function startRun(scanId: string, focus: string): Promise<string> {
+export async function startRun(scanId: string, focus: string, skillIds: string[] = []): Promise<string> {
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ focus }),
+    body: JSON.stringify({ focus, skill_ids: skillIds }),
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
@@ -364,7 +368,7 @@ export interface Skill {
   id: string;
   title: string;
   description: string;
-  prompt: string;
+  instructions: string;
   icon_key: string;
 }
 
@@ -388,14 +392,14 @@ export async function listSkills(): Promise<Skill[]> {
     }
     return data.skills.map((item: unknown) => {
       if (!isObject(item) || typeof item.id !== 'string' || typeof item.title !== 'string'
-        || typeof item.prompt !== 'string') {
+        || typeof item.instructions !== 'string') {
         throw new ApiError('invalid_response', '技能字段无效', 0);
       }
       return {
         id: item.id,
         title: item.title,
         description: typeof item.description === 'string' ? item.description : '',
-        prompt: item.prompt,
+        instructions: item.instructions,
         icon_key: typeof item.icon_key === 'string' ? item.icon_key : 'custom',
       };
     });

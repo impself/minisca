@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/impself/minisca/internal/llm"
@@ -29,6 +30,39 @@ type Service struct {
 
 // SetAutoRun 开启导入后自动执行。
 func (s *Service) SetAutoRun(on bool) { s.autoRun = on }
+
+// MaxSkillsPerRun 单次审查允许选用的技能数上限。
+const MaxSkillsPerRun = 3
+
+// ErrSkillPayload 表示选用的技能不存在或总量超限。
+var ErrSkillPayload = errors.New("invalid skill selection")
+
+// ComposeGoalWithSkills 把选用技能的调查指令并入执行目标；随 goal
+// 持久化，报告材料与历史可查。指令总量设字节上限，防止材料超限。
+func (s *Service) ComposeGoalWithSkills(ctx context.Context, goal string, skillIDs []string) (string, error) {
+	if len(skillIDs) == 0 {
+		return goal, nil
+	}
+	if len(skillIDs) > MaxSkillsPerRun {
+		return "", fmt.Errorf("%w: 最多选用 %d 个技能", ErrSkillPayload, MaxSkillsPerRun)
+	}
+	skills, err := s.Store.SkillsByIDs(ctx, skillIDs)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrSkillPayload, err)
+	}
+	var b strings.Builder
+	b.WriteString(goal)
+	for _, skill := range skills {
+		b.WriteString("\n\n[技能 · ")
+		b.WriteString(skill.Title)
+		b.WriteString("]\n")
+		b.WriteString(skill.Instructions)
+	}
+	if len([]byte(b.String())) > 60_000 {
+		return "", fmt.Errorf("%w: 技能指令总量超出执行目标上限", ErrSkillPayload)
+	}
+	return b.String(), nil
+}
 
 // ErrTaskNotReady 表示任务的源码尚未就绪，不能发起新运行。
 var ErrTaskNotReady = errors.New("task not ready")
@@ -56,7 +90,13 @@ type Idempotency struct {
 	ContentDigest string
 }
 
-func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Idempotency) (ImportResult, error) {
+// ImportTask 导入源码并创建任务。skillIDs 选用的 Agent 技能：goal 保存
+// 用户原文供展示，技能指令在自动执行时并入 Agent 执行目标。
+func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Idempotency, skillIDs []string) (ImportResult, error) {
+	composed, err := s.ComposeGoalWithSkills(ctx, goal, skillIDs)
+	if err != nil {
+		return ImportResult{}, err
+	}
 	var key, digest *string
 	if idem != nil {
 		key, digest = &idem.Key, &idem.ContentDigest
@@ -89,7 +129,7 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 	task.SourcePath = new(sourcePath)
 	task.SourceDigest = new(snap.Digest)
 	if s.autoRun {
-		go s.autoExecute(task.ID, snap.Digest)
+		go s.autoExecute(task.ID, snap.Digest, composed)
 	}
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
 }
@@ -97,21 +137,27 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 // autoExecute 在导入完成后自动创建运行并执行（未配置模型时请求按无
 // 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
 // 记录为 failed。
-func (s *Service) autoExecute(taskID, digest string) {
+func (s *Service) autoExecute(taskID, digest, composedGoal string) {
 	runID, err := s.Store.StartReview(context.Background(), taskID, digest,
 		coalesceStr(s.ModelName, "auto-run"), "", "")
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
 		return
 	}
-	s.executeRun(taskID, "", runID)
+	s.executeRun(taskID, composedGoal, runID)
 }
 
 // StartFollowUpRun 在既有任务的快照上按用户补充的重点创建并异步执行
 // 新运行，关联最近一次运行作为父运行。与最近一次运行同重点的重复提交
 // 复用原运行（含运行中与终态，双击与重试都不会产生第二次模型调用）；
 // 不同重点在已有运行进行中时返回冲突，数据库部分唯一索引兜底并发。
-func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string) (string, bool, error) {
+// StartFollowUpRun 在既有任务的快照上按用户补充的重点（可附技能）创建
+// 并异步执行新运行。focus 保存原文；技能指令并入 Agent 执行目标。
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string) (string, bool, error) {
+	composed, err := s.ComposeGoalWithSkills(ctx, focus, skillIDs)
+	if err != nil {
+		return "", false, err
+	}
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", false, err
@@ -139,7 +185,7 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string) (s
 	if err != nil {
 		return "", false, err
 	}
-	go s.executeRun(taskID, focus, runID)
+	go s.executeRun(taskID, composed, runID)
 	return runID, false, nil
 }
 

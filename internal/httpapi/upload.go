@@ -62,6 +62,13 @@ func (a api) createScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_prompt", "需求说明超过长度限制")
 		return
 	}
+	skillIDs := parseSkillIDs(c.PostForm("skills"))
+	if len(skillIDs) > 0 {
+		if _, err := a.svc.Store.SkillsByIDs(c.Request.Context(), skillIDs); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_skills", "选用的技能不存在或已删除")
+			return
+		}
+	}
 	idemKey := c.GetHeader("Idempotency-Key")
 	if len(idemKey) > maxIdempotencyKeyBytes {
 		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
@@ -84,7 +91,7 @@ func (a api) createScan(c *gin.Context) {
 		}
 		idem = &app.Idempotency{Key: idemKey, ContentDigest: digest}
 	}
-	result, err := a.svc.ImportTask(c.Request.Context(), path, prompt, idem)
+	result, err := a.svc.ImportTask(c.Request.Context(), path, prompt, idem, skillIDs)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})

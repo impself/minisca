@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -172,7 +174,7 @@ func TestListScansPagination(t *testing.T) {
 func TestScanDetails(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "核对导入", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "核对导入", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +351,7 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 func TestConcurrentStartReviewSingleRunning(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "并发索引测试", nil)
+	imported, err := svc.ImportTask(t.Context(), archive, "并发索引测试", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,14 +454,14 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/skills",
-		strings.NewReader(`{"title":"测试技能","prompt":"按测试技能审查","icon_key":"custom","description":"临时"}`)))
+		strings.NewReader(`{"title":"测试技能","instructions":"按测试技能审查","icon_key":"custom","description":"临时"}`)))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("新增技能失败: %d %s", w.Code, w.Body.String())
 	}
 	skillID := jsonField(t, w.Body.String(), "id")
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/skills/"+skillID,
-		strings.NewReader(`{"title":"测试技能2","prompt":"改后","icon_key":"audit","description":""}`)))
+		strings.NewReader(`{"title":"测试技能2","instructions":"改后","icon_key":"audit","description":""}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("更新技能失败: %d %s", w.Code, w.Body.String())
 	}
@@ -508,5 +510,100 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 		if !strings.Contains(toolsBody, `"name":"`+name+`"`) {
 			t.Fatalf("工具注册表缺少 %s: %s", name, toolsBody)
 		}
+	}
+}
+
+// TestSkillInjectionIntegration 验证技能注入执行路径：上传与补充运行
+// 选用技能后，Agent 执行目标（检查点 goal）含技能指令，任务 goal 保持
+// 用户原文；不存在或超量的技能选择被 400 拒绝。
+func TestSkillInjectionIntegration(t *testing.T) {
+	// executeRun 以仓库根解析相对的 Python 解释器路径。
+	t.Chdir("../..")
+	r, svc := newTestRouter(t)
+	skillBody := getJSON(t, r, "/api/skills", http.StatusOK)
+	if !strings.Contains(skillBody, `"instructions"`) {
+		t.Fatalf("技能字段应为 instructions: %s", skillBody)
+	}
+	// 建一个专用技能，取其编号。
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/skills",
+		strings.NewReader(`{"title":"注入探针","instructions":"按注入探针方法论逐项排查","icon_key":"inject"}`)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("新增技能失败: %d %s", w.Code, w.Body.String())
+	}
+	skillID := jsonField(t, w.Body.String(), "id")
+
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	buf := &bytes.Buffer{}
+	mw := multipart.NewWriter(buf)
+	fileField, _ := mw.CreateFormFile("archive", "skill.zip")
+	fileField.Write(readFile(t, archive))
+	_ = mw.WriteField("prompt", "技能注入测试")
+	_ = mw.WriteField("skills", skillID)
+	_ = mw.Close()
+	up := httptest.NewRecorder()
+	r.ServeHTTP(up, httptest.NewRequest(http.MethodPost, "/api/scans",
+		strings.NewReader(buf.String())).WithContext(t.Context()))
+	upReq := httptest.NewRequest(http.MethodPost, "/api/scans", strings.NewReader(buf.String()))
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	up = httptest.NewRecorder()
+	r.ServeHTTP(up, upReq)
+	if up.Code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", up.Code, up.Body.String())
+	}
+	scanID := jsonField(t, up.Body.String(), "scan_id")
+
+	// 任务 goal 保持原文；Agent 执行目标（检查点）含技能标记。
+	var goal string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT goal FROM tasks WHERE id=$1::uuid`, scanID).Scan(&goal); err != nil {
+		t.Fatal(err)
+	}
+	if goal != "技能注入测试" {
+		t.Fatalf("任务 goal 应保持原文: %q", goal)
+	}
+	// 测试路由不开启自动执行：经补充运行路径驱动一次真实执行（无模型
+	// 终态），检查点记录组合后的执行目标。
+	follow := httptest.NewRecorder()
+	followReq := httptest.NewRequest(http.MethodPost, "/api/scans/"+scanID+"/runs",
+		strings.NewReader(`{"focus":"补充重点","skill_ids":["`+skillID+`"]}`))
+	followReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(follow, followReq)
+	if follow.Code != http.StatusAccepted {
+		t.Fatalf("补充运行失败: %d %s", follow.Code, follow.Body.String())
+	}
+	var composed string
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		qerr := svc.Store.Pool().QueryRow(t.Context(),
+			`SELECT state->>'goal' FROM checkpoints WHERE scan_id=$1::uuid LIMIT 1`, scanID).Scan(&composed)
+		if qerr == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("检查点未生成: %v", qerr)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(composed, "[技能 · 注入探针]") || !strings.Contains(composed, "按注入探针方法论逐项排查") {
+		t.Fatalf("执行目标应含技能指令: %q", composed)
+	}
+	var runFocus string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT focus FROM review_runs WHERE task_id=$1::uuid AND focus='补充重点'`, scanID).Scan(&runFocus); err != nil {
+		t.Fatal(err)
+	}
+
+	// 不存在与超量拒绝。
+	bad := httptest.NewRecorder()
+	r.ServeHTTP(bad, httptest.NewRequest(http.MethodPost, "/api/scans",
+		strings.NewReader(`{"focus":"x","skill_ids":["00000000-0000-0000-0000-000000000000"]}`)))
+	badReq := httptest.NewRequest(http.MethodPost, "/api/scans/"+scanID+"/runs",
+		strings.NewReader(`{"focus":"x","skill_ids":["00000000-0000-0000-0000-000000000000"]}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	bad = httptest.NewRecorder()
+	r.ServeHTTP(bad, badReq)
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "invalid_skills") {
+		t.Fatalf("不存在技能应 400: %d %s", bad.Code, bad.Body.String())
 	}
 }

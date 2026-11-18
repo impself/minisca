@@ -109,11 +109,11 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 		return store.Skill{}, false
 	}
 	body.Title = strings.TrimSpace(body.Title)
-	body.Prompt = strings.TrimSpace(body.Prompt)
-	if body.Title == "" || body.Prompt == "" || !utf8.ValidString(body.Title) || !utf8.ValidString(body.Prompt) ||
-		utf8.RuneCountInString(body.Title) > 20 || utf8.RuneCountInString(body.Prompt) > 500 ||
+	body.Instructions = strings.TrimSpace(body.Instructions)
+	if body.Title == "" || body.Instructions == "" || !utf8.ValidString(body.Title) || !utf8.ValidString(body.Instructions) ||
+		utf8.RuneCountInString(body.Title) > 20 || utf8.RuneCountInString(body.Instructions) > 2000 ||
 		utf8.RuneCountInString(body.Description) > 40 {
-		respondError(c, http.StatusBadRequest, "invalid_skill", "标题（20 字内）与需求文本（500 字内）必填，说明不超过 40 字")
+		respondError(c, http.StatusBadRequest, "invalid_skill", "标题（20 字内）与调查指令（2000 字内）必填，说明不超过 40 字")
 		return store.Skill{}, false
 	}
 	return body, true
@@ -170,4 +170,20 @@ func respondScanOrInternal(c *gin.Context, err error) {
 		return
 	}
 	respondInternal(c, err)
+}
+
+// parseSkillIDs 解析上传表单的 skills 字段（逗号分隔的技能编号）。
+func parseSkillIDs(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if id := strings.TrimSpace(part); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
 }

@@ -16,7 +16,7 @@ interface FormValues {
   iconKey: string;
   title: string;
   description?: string;
-  prompt: string;
+  instructions: string;
 }
 
 // SkillManager 技能管理视图：服务端技能库的增删改（新审查可套用的需求
@@ -42,14 +42,14 @@ export function SkillManager() {
       iconKey: skill.icon_key,
       title: skill.title,
       description: skill.description,
-      prompt: skill.prompt,
+      instructions: skill.instructions,
     });
   };
 
   const startCreate = () => {
     setEditing(null);
     form.resetFields();
-    form.setFieldsValue({ iconKey: 'custom', title: '', description: '', prompt: '' });
+    form.setFieldsValue({ iconKey: 'custom', title: '', description: '', instructions: '' });
   };
 
   const save = async () => {
@@ -137,10 +137,10 @@ export function SkillManager() {
           <Input placeholder="一句话说明审查重点（可选）" maxLength={40} />
         </Form.Item>
         <Form.Item
-          name="prompt" label="需求文本"
-          rules={[{ required: true, message: '请输入需求文本' }, { max: 500, message: '需求文本不超过 500 字' }]}
+          name="instructions" label="调查指令"
+          rules={[{ required: true, message: '请输入调查指令' }, { max: 2000, message: '调查指令不超过 2000 字' }]}
         >
-          <Input.TextArea placeholder="选择该技能时用于审查的需求文本" rows={3} maxLength={500} showCount />
+          <Input.TextArea placeholder="注入 Agent 执行目标的调查方法论（检查清单、排查路径、判定标准）" rows={5} maxLength={2000} showCount />
         </Form.Item>
         <div className="ms-skill-form-actions">
           {editing && (

@@ -1,26 +1,26 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { App as AntApp, Button, Dropdown, Tooltip, Typography } from 'antd';
+import { App as AntApp, Button, Select, Tooltip, Typography } from 'antd';
 import {
   ArrowUpOutlined,
   FileZipOutlined,
   LockOutlined,
   PaperClipOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Attachments, Sender } from '@ant-design/x';
 import { ApiError, createScan, type Skill } from '../api';
-import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
 
 interface ComposerProps {
   skills: Skill[];
+  selectedSkillIds: string[];
+  onSkillChange: (ids: string[]) => void;
   prompt: string;
   onPromptChange: (value: string) => void;
   onSubmitted: (scanId: string) => void;
   /** 会话内的后续提交：以文本为补充重点发起一次新的审查。 */
-  onFollowUp?: (focus: string) => Promise<void>;
+  onFollowUp?: (focus: string, skillIds: string[]) => Promise<void>;
   onAttachmentChange?: (hasFile: boolean) => void;
   allowAttachment?: boolean;
   /** 非空时禁用发送并展示原因（如审查进行中）。 */
@@ -31,6 +31,8 @@ interface ComposerProps {
 
 export function Composer({
   skills,
+  selectedSkillIds,
+  onSkillChange,
   prompt,
   onPromptChange,
   onSubmitted,
@@ -51,6 +53,10 @@ export function Composer({
   // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
   const idemKey = useRef(crypto.randomUUID());
   const lastSignature = useRef<string | null>(null);
+  const skillOptions = skills.map((item) => ({
+    value: item.id,
+    label: item.title,
+  }));
 
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
@@ -74,7 +80,7 @@ export function Composer({
       setSubmitting(true);
       setError(null);
       try {
-        await onFollowUp(focus);
+        await onFollowUp(focus, selectedSkillIds);
         onPromptChange('');
       } catch (err) {
         setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
@@ -87,13 +93,13 @@ export function Composer({
     if (!zip) return;
     setSubmitting(true);
     setError(null);
-    const signature = `${zip.name}:${zip.size}:${zip.lastModified}:${prompt}`;
+    const signature = `${zip.name}:${zip.size}:${zip.lastModified}:${prompt}:${selectedSkillIds.join(',')}`;
     if (lastSignature.current !== signature) {
       idemKey.current = crypto.randomUUID();
       lastSignature.current = signature;
     }
     try {
-      const result = await createScan(zip, prompt, idemKey.current);
+      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds);
       message.success('已提交，源码导入中');
       setFile(null);
       onAttachmentChange?.(false);
@@ -200,31 +206,19 @@ export function Composer({
                   </label>
                 </Tooltip>
               )}
-              <Dropdown
-                disabled={submitting || blocked || skills.length === 0}
-                trigger={['click']}
-                placement="topLeft"
-                menu={{
-                  items: skills.map((item) => ({
-                    key: item.id,
-                    icon: presetIcon(item.icon_key),
-                    label: item.title,
-                  })),
-                  onClick: ({ key }) => {
-                    const item = skills.find((skill) => skill.id === key);
-                    if (item) onPromptChange(item.prompt);
-                  },
-                }}
-              >
-                <button
-                  type="button"
-                  className="ms-tool-chip"
-                  aria-label="选择审查重点模板"
-                  disabled={submitting}
-                >
-                  <ThunderboltOutlined />审查重点
-                </button>
-              </Dropdown>
+              <Select
+                mode="multiple"
+                size="small"
+                maxCount={3}
+                value={selectedSkillIds}
+                onChange={onSkillChange}
+                options={skillOptions}
+                placeholder="选用技能"
+                aria-label="选用 Agent 技能（最多三个）"
+                disabled={blocked}
+                className="ms-skill-select"
+                popupMatchSelectWidth={false}
+              />
               <span className="ms-tool-chip ms-tool-chip--static">
                 {allowAttachment ? <LockOutlined /> : <FileZipOutlined />}
                 {allowAttachment ? '整个源码快照' : '快照已固定'}

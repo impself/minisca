@@ -63,6 +63,22 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans/:id/runs/:run_id/report.md", a.runDownload("md"))
 	r.POST("/api/scans/:id/runs/:run_id/annotations", limitBody(), a.annotateRunItem)
 	r.GET("/api/scans/:id/evidence/:evidence_id", a.scanEvidence)
+	r.POST("/api/agent/sessions", limitAgentBody(), a.createAgentSession)
+	r.GET("/api/agent/sessions", a.listAgentSessions)
+	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
+	r.POST("/api/agent/sessions/:id/messages", limitAgentBody(), a.sendAgentMessage)
+	r.GET("/api/agent/sessions/:id/events", a.agentSessionEvents)
+	r.GET("/api/projects", a.listProjects)
+	r.POST("/api/projects", limitSmallBody(), a.createProject)
+	r.PUT("/api/projects/:id", limitSmallBody(), a.updateProject)
+	r.DELETE("/api/projects/:id", a.deleteProject)
+	r.GET("/api/model-profiles", a.listModelProfiles)
+	r.POST("/api/model-profiles", limitSmallBody(), a.createModelProfile)
+	r.PUT("/api/model-profiles/:id", limitSmallBody(), a.updateModelProfile)
+	r.DELETE("/api/model-profiles/:id", a.deleteModelProfile)
+	r.POST("/api/agent/sessions/:id/project", limitSmallBody(), a.setAgentSessionProject)
+	r.POST("/api/agent/sessions/:id/model", limitSmallBody(), a.setAgentSessionModel)
+	r.POST("/api/scans/:id/project", limitSmallBody(), a.setTaskProject)
 	serveStatic(r)
 	return r
 }
@@ -100,6 +116,7 @@ type scanItem struct {
 	ID           string    `json:"id"`
 	Goal         string    `json:"goal"`
 	ImportStatus string    `json:"import_status"`
+	ProjectID    *string   `json:"project_id,omitzero"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -126,7 +143,8 @@ func (a api) listScans(c *gin.Context) {
 	}
 	items := make([]scanItem, 0, len(tasks))
 	for _, t := range tasks {
-		items = append(items, scanItem{ID: t.ID, Goal: t.Goal, ImportStatus: t.ImportStatus, CreatedAt: t.CreatedAt})
+		items = append(items, scanItem{ID: t.ID, Goal: t.Goal, ImportStatus: t.ImportStatus,
+			ProjectID: t.ProjectID, CreatedAt: t.CreatedAt})
 	}
 	respondJSON(c, http.StatusOK, listBody{Scans: items, Total: total})
 }
@@ -178,6 +196,7 @@ type scanDetail struct {
 	ImportStatus   string    `json:"import_status"`
 	ImportError    *string   `json:"import_error,omitzero"`
 	SnapshotDigest *string   `json:"snapshot_digest,omitzero"`
+	ProjectID      *string   `json:"project_id,omitzero"`
 	FileCount      int       `json:"file_count,omitzero"`
 	Runs           []runItem `json:"runs"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -210,6 +229,7 @@ func (a api) scanDetails(c *gin.Context) {
 		Goal:         details.Task.Goal,
 		ImportStatus: details.Task.ImportStatus,
 		ImportError:  details.Task.ImportError,
+		ProjectID:    details.Task.ProjectID,
 		Runs:         make([]runItem, 0, len(runs)),
 		CreatedAt:    details.Task.CreatedAt,
 	}

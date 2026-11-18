@@ -17,6 +17,7 @@ import { CopyButton } from './CopyButton';
 import { EvidencePanel, type EvidenceSelection } from './ReportView';
 import { ReportSwitcher } from './ReportSwitcher';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
+import { eventTone } from '../status';
 import type { SendKey } from './SettingsPanel';
 
 interface ChatWorkspaceProps {
@@ -83,6 +84,7 @@ function roundSummary(payload: Record<string, unknown>): string {
   return text;
 }
 
+// 事件类型色签：导入/运行阶段用语义色小标签区分，正文摘要跟随其后。
 const clock = (value: string | number) =>
   new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
@@ -450,6 +452,8 @@ export function ChatWorkspace({
                           scanId={detail.id}
                           runId={selectedRun.id}
                           goal={detail.goal}
+                          runs={detail.runs}
+                          events={importEvents}
                           onOpenRef={setEvidenceSelection}
                         />
                       ))}
@@ -471,7 +475,13 @@ export function ChatWorkspace({
                           <ol className="ms-events-list">
                             {importEvents.map((event) => (
                               <li key={event.seq}>
-                                <span><span className="ms-mono ms-event-seq">#{event.seq}</span>{event.type === 'run.round' ? roundSummary(event.payload) : (eventLabels[event.type] ?? event.type)}</span>
+                                <span>
+                  <span className="ms-mono ms-event-seq">#{event.seq}</span>
+                  <span className={`ms-event-chip${eventTone[event.type] ? ` ms-event-chip--${eventTone[event.type]}` : ''}`}>
+                    {eventLabels[event.type] ?? event.type}
+                  </span>
+                  {event.type === 'run.round' ? roundSummary(event.payload) : null}
+                </span>
                                 <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
                               </li>
                             ))}

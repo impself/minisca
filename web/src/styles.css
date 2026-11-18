@@ -537,6 +537,75 @@ kbd {
   scrollbar-width: thin;
 }
 
+.ms-agent-chat-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 44px;
+  padding: 0 var(--ms-content-padding);
+  gap: 12px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-agent-chat-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-agent-chat-usage {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-agent-chat-selects {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ms-agent-chat-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-agent-chat-field .ant-select {
+  width: 148px;
+  max-width: 20vw;
+}
+
+.ms-agent-chat-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ms-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-agent-composer .ms-composer-toolbar {
+  justify-content: space-between;
+}
+
+.ms-agent-home .ms-starter-grid {
+  max-width: 640px;
+}
+
 .ms-chat--welcome .ms-chat-messages {
   display: flex;
   align-items: center;
@@ -894,9 +963,15 @@ kbd {
 .ms-user-bubble {
   padding: 12px 16px !important;
   border-radius: 12px !important;
-  color: var(--ant-color-text) !important;
-  background: var(--ms-user-message-bg) !important;
+  color: var(--ms-user-bubble-text) !important;
+  background: var(--ms-user-bubble-bg) !important;
   box-shadow: none !important;
+}
+
+.ms-user-bubble .ms-message-file {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+  background: transparent;
+  color: inherit;
 }
 
 .ms-message-file {
@@ -2391,8 +2466,8 @@ button.ms-ft-row--dir {
 
 .ms-gc-controls {
   position: absolute;
-  top: 8px;
-  right: 8px;
+  bottom: 8px;
+  left: 8px;
   z-index: 3;
   display: flex;
   flex-direction: column;
@@ -2851,4 +2926,385 @@ button.ms-ft-row--dir {
   border-color: var(--ms-accent);
   background: var(--ms-active-bg);
   box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+/* ── 任务详情：统计条 / 页签 / 明细面板 ────────── */
+
+.ms-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ms-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.ms-stat-label {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-stat-card--error .ms-stat-value {
+  color: var(--ms-error-text);
+}
+
+.ms-stat-card--success .ms-stat-value {
+  color: var(--ms-success-text);
+}
+
+.ms-stat-card--warning .ms-stat-value {
+  color: var(--ms-warning-text);
+}
+
+@media (max-width: 1100px) {
+  .ms-stat-strip {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 页签栏（展开浮层内）：下划线式，紧凑 */
+.ms-report-tabs .ant-tabs-tab {
+  padding: 8px 4px;
+  margin: 0 12px 0 0;
+  font-size: 13px;
+}
+
+.ms-report-switcher--overlay .ms-report-tabs {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ms-report-switcher--overlay .ms-report-tabs .ant-tabs-content-holder {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ms-report-graph-host {
+  height: 100%;
+  min-height: 420px;
+}
+
+/* 明细面板与表格 */
+.ms-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 12px;
+}
+
+.ms-detail-row {
+  display: flex;
+  gap: 12px;
+}
+
+.ms-detail-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ms-detail-table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  color: var(--ant-color-text-tertiary);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ms-detail-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  vertical-align: top;
+}
+
+.ms-detail-table tr.is-current td {
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-detail-ellipsis {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-meta-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+  max-width: 720px;
+}
+
+.ms-meta-list > div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.ms-meta-list dt {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-meta-list dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.ms-coverage-list {
+  margin: 0;
+  padding: 0 0 0 16px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+/* 状态小胶囊（覆盖/调用表、标注页签） */
+.ms-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ms-border);
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-chip--ok {
+  color: var(--ms-success-text);
+}
+
+.ms-chip--warn {
+  color: var(--ms-warning-text);
+}
+
+.ms-chip--error {
+  color: var(--ms-error-text);
+}
+
+.ms-chip--info {
+  color: var(--ms-accent);
+}
+
+.ms-chip--muted {
+  color: var(--ant-color-text-tertiary);
+}
+
+/* 候选行内判定下拉 */
+.ms-anno-select {
+  min-width: 104px;
+  margin-left: auto;
+}
+
+.ms-anno-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-anno-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+}
+
+.ms-anno-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+/* 图谱图例卡（左上，面板开关之下） */
+.ms-gc-legend {
+  position: absolute;
+  top: 64px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-gc-legend-title {
+  color: var(--ant-color-text-tertiary);
+  font-weight: 600;
+}
+
+.ms-gc-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-gc-legend .ms-gc-strip {
+  width: 10px;
+  height: 3px;
+  border-radius: 1.5px;
+}
+
+.ms-gc-legend-line {
+  width: 14px;
+  height: 0;
+  border-top: 1.5px solid var(--ms-graph-edge);
+}
+
+.ms-gc-legend-line--dash {
+  border-top-style: dashed;
+}
+
+/* 执行记录事件色签 */
+.ms-event-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ant-color-text-tertiary);
+  border: 1px solid var(--ms-border);
+  vertical-align: 1px;
+}
+
+.ms-event-chip--success,
+.ms-event-chip--ok {
+  color: var(--ms-success-text);
+}
+
+.ms-event-chip--error {
+  color: var(--ms-error-text);
+}
+
+.ms-event-chip--info {
+  color: var(--ms-accent);
+}
+
+/* ── 任务总览表 ───────────────────────────────── */
+
+.ms-tasks-toolbar {
+  display: flex;
+  gap: 8px;
+}
+
+.ms-tasks-search {
+  max-width: 320px;
+}
+
+.ms-tasks-project-select {
+  width: 160px;
+  max-width: 100%;
+}
+
+.ms-tasks-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-tasks-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ms-surface);
+}
+
+.ms-tasks-table td {
+  padding: 10px 12px;
+}
+
+.ms-tasks-row {
+  cursor: pointer;
+}
+
+.ms-tasks-row:hover td {
+  background: var(--ms-hover-bg);
+}
+
+.ms-tasks-row:focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: -2px;
+}
+
+.ms-tasks-name {
+  max-width: 480px;
+}
+
+.ms-tasks-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-tasks-actions-col {
+  width: 64px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 图标栏分组：审查流 / 系统页面 */
+.ms-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.ms-rail-group + .ms-rail-group {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ms-border);
+  width: 100%;
+}
+
+.ms-rail-group-label {
+  color: var(--ant-color-text-quaternary);
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.1em;
 }

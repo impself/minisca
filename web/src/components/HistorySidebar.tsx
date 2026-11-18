@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, Tooltip } from 'antd';
 import type { InputRef } from 'antd';
 import {
+  AppstoreOutlined,
   CodeOutlined,
   FileZipOutlined,
   MenuFoldOutlined,
@@ -9,11 +10,14 @@ import {
   MoonOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RobotOutlined,
+  SafetyCertificateOutlined,
   SearchOutlined,
   SettingOutlined,
   SunOutlined,
   ThunderboltOutlined,
   ToolOutlined,
+  UnorderedListOutlined,
 } from '@ant-design/icons';
 import type { WorkspaceView } from '../App';
 import type { ReactNode } from 'react';
@@ -22,12 +26,15 @@ import type { ScanItem } from '../api';
 import type { ThemeMode } from '../theme';
 import type { SidebarStyle } from './SettingsPanel';
 import { formatTime, groupKeyOf, groupLabels, type HistoryGroup } from '../format';
+import { agentSessionView, importStatusView } from '../status';
+import { StatusDot } from './StatusChip';
 
 export interface SidebarItem {
   key: string;
   label: string;
   timestamp: number;
-  status: ScanItem['import_status'];
+  kind: 'scan' | 'agent';
+  status?: ScanItem['import_status'];
 }
 
 interface HistorySidebarProps {
@@ -39,6 +46,7 @@ interface HistorySidebarProps {
   selectedKey?: string;
   onSelect: (id: string) => void;
   onNewScan: () => void;
+  onNewAgent: () => void;
   onSearch: (query: string) => void;
   mode: ThemeMode;
   themePref: ThemePref;
@@ -54,12 +62,6 @@ interface HistorySidebarProps {
   onLoadMore: () => void;
 }
 
-const statuses = {
-  importing: { label: '导入中', color: 'var(--ms-warning-text)' },
-  ready: { label: '源码已导入', color: 'var(--ms-success-text)' },
-  failed: { label: '导入失败', color: 'var(--ms-error-text)' },
-};
-
 const groupOrder: HistoryGroup[] = ['today', 'yesterday', 'week', 'earlier'];
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -73,12 +75,27 @@ function sidebarTime(timestamp: number) {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
-// 视图导航：审查（聊天工作台）之外的平台页面入口。
-const viewNav: Array<{ key: WorkspaceView; label: string; icon: ReactNode }> = [
-  { key: 'chat', label: '审查工作台', icon: <MessageOutlined /> },
-  { key: 'code', label: '代码管理', icon: <CodeOutlined /> },
-  { key: 'skills', label: '技能管理', icon: <ThunderboltOutlined /> },
-  { key: 'tools', label: '工具管理', icon: <ToolOutlined /> },
+// 视图导航：通用对话与平台页面入口，分工作台与系统两组。
+// 当前没有权限系统，所有入口按实际可访问的页面展示，不放假的开关。
+const viewGroups: Array<{ label: string; items: Array<{ key: WorkspaceView; label: string; icon: ReactNode }> }> = [
+  {
+    label: '工作台',
+    items: [
+      { key: 'agent', label: '通用对话', icon: <MessageOutlined /> },
+      { key: 'chat', label: '审查工作台', icon: <SafetyCertificateOutlined /> },
+      { key: 'tasks', label: '任务总览', icon: <UnorderedListOutlined /> },
+    ],
+  },
+  {
+    label: '系统',
+    items: [
+      { key: 'code', label: '代码管理', icon: <CodeOutlined /> },
+      { key: 'skills', label: '技能管理', icon: <ThunderboltOutlined /> },
+      { key: 'tools', label: '工具管理', icon: <ToolOutlined /> },
+      { key: 'projects', label: '项目管理', icon: <AppstoreOutlined /> },
+      { key: 'models', label: '模型管理', icon: <RobotOutlined /> },
+    ],
+  },
 ];
 
 export function HistorySidebar({
@@ -90,6 +107,7 @@ export function HistorySidebar({
   selectedKey,
   onSelect,
   onNewScan,
+  onNewAgent,
   onSearch,
   mode,
   themePref,
@@ -103,6 +121,9 @@ export function HistorySidebar({
   hasMore,
   onLoadMore,
 }: HistorySidebarProps) {
+  const isAgentView = view === 'agent';
+  const newSession = isAgentView ? onNewAgent : onNewScan;
+  const newLabel = isAgentView ? '新建对话' : '新建审查';
   const [query, setQuery] = useState('');
   const [focusSearch, setFocusSearch] = useState(false);
   const searchRef = useRef<InputRef>(null);
@@ -166,25 +187,30 @@ export function HistorySidebar({
     <div className="ms-navigation">
       <aside className="ms-workspace-rail" aria-label="工作区工具栏">
         <Tooltip title="MiniSCA" placement="right">
-          <button type="button" className="ms-rail-logo" onClick={onNewScan} aria-label="MiniSCA 新审查">
+          <button type="button" className="ms-rail-logo" onClick={newSession} aria-label={`MiniSCA ${newLabel}`}>
             M
           </button>
         </Tooltip>
         <div className="ms-rail-actions">
-          <Tooltip title="新建审查" placement="right">
-            <Button type="text" icon={<PlusOutlined />} onClick={onNewScan} aria-label="新建审查" />
+          <Tooltip title={newLabel} placement="right">
+            <Button type="text" icon={<PlusOutlined />} onClick={newSession} aria-label={newLabel} />
           </Tooltip>
-          {viewNav.map((item) => (
-            <Tooltip key={item.key} title={item.label} placement="right">
-              <Button
-                type="text"
-                className="ms-rail-active"
-                icon={item.icon}
-                onClick={() => onViewChange(item.key)}
-                aria-label={item.label}
-                aria-pressed={view === item.key}
-              />
-            </Tooltip>
+          {viewGroups.map((group) => (
+            <div className="ms-rail-group" key={group.label}>
+              <span className="ms-rail-group-label">{group.label}</span>
+              {group.items.map((item) => (
+                <Tooltip key={item.key} title={item.label} placement="right">
+                  <Button
+                    type="text"
+                    className="ms-rail-active"
+                    icon={item.icon}
+                    onClick={() => onViewChange(item.key)}
+                    aria-label={item.label}
+                    aria-pressed={view === item.key}
+                  />
+                </Tooltip>
+              ))}
+            </div>
           ))}
         </div>
         <div className="ms-rail-bottom">
@@ -211,8 +237,8 @@ export function HistorySidebar({
       {!collapsed && (
         <div className={`ms-sidebar ${sidebarStyle === 'compact' ? 'ms-sidebar--compact' : ''}`}>
           <div className="ms-sidebar-top">
-            <Button type="primary" icon={<PlusOutlined />} onClick={onNewScan} className="ms-new-chat">
-              新建审查
+            <Button type="primary" icon={<PlusOutlined />} onClick={newSession} className="ms-new-chat">
+              {newLabel}
             </Button>
             <Tooltip title="收起会话栏">
               <Button type="text" icon={<MenuFoldOutlined />} onClick={onToggle} aria-label="收起会话栏" />
@@ -223,8 +249,8 @@ export function HistorySidebar({
             allowClear
             prefix={<SearchOutlined />}
             suffix={query ? null : <kbd className="ms-search-kbd">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
-            placeholder="按需求搜索会话"
-            aria-label="按需求搜索会话"
+            placeholder={isAgentView ? '按标题搜索对话' : '按需求搜索会话'}
+            aria-label={isAgentView ? '按标题搜索对话' : '按需求搜索会话'}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             className="ms-search"
@@ -251,7 +277,9 @@ export function HistorySidebar({
                 <section key={group} className="ms-history-group">
                   <h3 className="ms-history-group-title">{groupLabels[group]}</h3>
                   {grouped.get(group)!.map((item) => {
-                    const status = statuses[item.status];
+                    const status = item.kind === 'agent'
+                      ? agentSessionView
+                      : importStatusView[item.status ?? 'ready'];
                     const selected = item.key === selectedKey;
                     return (
                       <Tooltip
@@ -275,14 +303,13 @@ export function HistorySidebar({
                           }}
                           onClick={() => onSelect(item.key)}
                         >
-                          <FileZipOutlined className="ms-history-icon" />
+                          {item.kind === 'agent'
+                            ? <MessageOutlined className="ms-history-icon" />
+                            : <FileZipOutlined className="ms-history-icon" />}
                           <span className="ms-history-body">
                             <span className="ms-history-title">{item.label}</span>
                             <span className="ms-history-meta">
-                              <span className="ms-history-status" style={{ color: status.color }}>
-                                <i className="ms-status-dot" style={{ background: status.color }} />
-                                {status.label}
-                              </span>
+                              <StatusDot view={status} />
                             </span>
                           </span>
                           <time
@@ -301,8 +328,8 @@ export function HistorySidebar({
             {items.length === 0 && !loading && !listError && (
               <div className="ms-history-empty">
                 <MessageOutlined />
-                <p>{query ? `没有匹配“${query}”的会话` : '还没有审查会话'}</p>
-                <span>上传 ZIP，开始第一次源码审查。</span>
+                <p>{query ? `没有匹配“${query}”的会话` : isAgentView ? '还没有通用对话' : '还没有审查会话'}</p>
+                <span>{isAgentView ? '发送一条消息，开始一次对话。' : '上传 ZIP，开始第一次源码审查。'}</span>
               </div>
             )}
             {hasMore && (

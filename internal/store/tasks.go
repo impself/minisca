@@ -31,6 +31,7 @@ type Task struct {
 	ImportError    *string
 	IdempotencyKey *string
 	ContentDigest  *string
+	ProjectID      *string
 	CreatedAt      time.Time
 }
 
@@ -49,7 +50,7 @@ func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDig
 	row := tx.QueryRow(ctx,
 		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest)
 		 VALUES ($1, 'importing', $2, $3)
-		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at`,
+		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at`,
 		goal, idemKey, contentDigest,
 	)
 	task, err := scanTask(row)
@@ -72,7 +73,7 @@ func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDig
 // GetTaskByIdempotencyKey 按提交键查询 Task，冲突处理时用于取回已有任务。
 func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, key string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
 		 FROM tasks WHERE idempotency_key = $1`, key,
 	)
 	t, err := scanTask(row)
@@ -148,7 +149,7 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string)
 // GetTask 按 ID 查询 Task；不存在时返回包装了 ErrTaskNotFound 的错误。
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
 		 FROM tasks WHERE id = $1::uuid`, id,
 	)
 	t, err := scanTask(row)
@@ -163,7 +164,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 // tiebreak。run 存在后，task list 在 CLI 层关联最近一次 run。
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
 		 FROM tasks ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -219,7 +220,7 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 		return []Task{}, total, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, created_at
+		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
 		 FROM tasks WHERE `+filter(3)+`
 		 ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
@@ -247,7 +248,7 @@ func scanTask(row interface {
 	Scan(dest ...any) error
 }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.IdempotencyKey, &t.ContentDigest, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt)
 	if err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
 	}

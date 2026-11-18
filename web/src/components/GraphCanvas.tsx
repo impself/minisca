@@ -341,6 +341,17 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
         </g>
       </svg>
 
+      <div className="ms-gc-legend" aria-label="图例">
+        <div className="ms-gc-legend-title">图例</div>
+        <span><i className="ms-gc-strip ms-gc-strip--cand" />候选节点</span>
+        <span><i className="ms-gc-strip ms-gc-strip--full" />文件 · 已读</span>
+        <span><i className="ms-gc-strip ms-gc-strip--partial" />部分读取</span>
+        <span><i className="ms-gc-strip ms-gc-strip--unread" />未读</span>
+        <span><i className="ms-gc-strip ms-gc-strip--denied" />禁止读取</span>
+        <span><i className="ms-gc-legend-line" />引用 · 有证据</span>
+        <span><i className="ms-gc-legend-line ms-gc-legend-line--dash" />引用 · 无证据编号</span>
+      </div>
+
       <div className="ms-gc-controls">
         <Tooltip title="放大">
           <Button type="text" size="small" icon={<ZoomInOutlined />} onClick={() => zoomBy(1.25)} aria-label="放大" />

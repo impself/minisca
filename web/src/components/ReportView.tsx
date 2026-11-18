@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { App as AntApp, Button, Collapse, Drawer, Input, Popover, Tooltip } from 'antd';
+import { App as AntApp, Button, Collapse, Drawer, Input, Popover, Select, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   ExclamationCircleOutlined,
@@ -163,7 +163,7 @@ function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef
 }
 
 // verdictMeta 人工判定的显示文案与语义色（候选与排除项各自的取值集）。
-const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotation['verdict'], { label: string; color: string }>> = {
+export const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotation['verdict'], { label: string; color: string }>> = {
   candidate: {
     confirmed: { label: '已确认', color: 'var(--ms-error-text)' },
     false_positive: { label: '误报', color: 'var(--ant-color-text-tertiary)' },
@@ -180,7 +180,7 @@ const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotatio
 
 // AnnotateControls 是条目级人工判定操作组：Popover 内填可选理由后提交；
 // 已标注显示状态徽章与理由，可重判。
-function AnnotateControls({ scanId, runId, kind, index, annotation, onDone }: {
+export function AnnotateControls({ scanId, runId, kind, index, annotation, onDone }: {
   scanId: string;
   runId: string;
   kind: CandidateAnnotation['kind'];
@@ -244,6 +244,41 @@ function AnnotateControls({ scanId, runId, kind, index, annotation, onDone }: {
   );
 }
 
+// CandidateVerdictSelect 是候选行内人工判定下拉：确认／误报直接在列表行
+// 内切换，不弹层；已判定后可改判，理由经标注页签或详情补充。
+function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }: {
+  scanId: string;
+  runId: string;
+  index: number;
+  annotation: CandidateAnnotation | undefined;
+  onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
+}) {
+  const { message } = AntApp.useApp();
+  const [busy, setBusy] = useState(false);
+  return (
+    <Select
+      size="small"
+      className="ms-anno-select"
+      aria-label="人工判定"
+      placeholder="待人工核查"
+      value={annotation?.verdict}
+      disabled={busy}
+      options={[
+        { value: 'confirmed', label: '已确认' },
+        { value: 'false_positive', label: '误报' },
+      ]}
+      onChange={(verdict) => {
+        setBusy(true);
+        const next: CandidateAnnotation = { kind: 'candidate', item_index: index, verdict, note: annotation?.note ?? '' };
+        annotateRunItem(scanId, runId, next)
+          .then(() => onAnnotate(index, next))
+          .catch((err: Error) => message.error(err instanceof ApiError ? `标注失败：${err.message}` : '标注失败，请重试'))
+          .finally(() => setBusy(false));
+      }}
+    />
+  );
+}
+
 function CandidateCard({ scanId, runId, item, index, annotation, onAnnotate, onOpenRef }: {
   scanId: string;
   runId: string;
@@ -259,13 +294,12 @@ function CandidateCard({ scanId, runId, item, index, annotation, onAnnotate, onO
       <div className="ms-candidate-head">
         <ExclamationCircleOutlined />
         <strong>{item.title}</strong>
-        <AnnotateControls
+        <CandidateVerdictSelect
           scanId={scanId}
           runId={runId}
-          kind="candidate"
           index={index}
           annotation={annotation}
-          onDone={(next) => onAnnotate(index, next)}
+          onAnnotate={onAnnotate}
         />
       </div>
       {primary && (

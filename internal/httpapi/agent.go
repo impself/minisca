@@ -1,0 +1,218 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/store"
+)
+
+const (
+	maxAgentMessageRunes = 8000
+	maxAgentBodyBytes    = 1 << 16
+	agentMessageLimit    = 200
+	agentCallLimit       = 100
+)
+
+func limitAgentBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAgentBodyBytes)
+		c.Next()
+	}
+}
+
+// createAgentSession 新建一条不依赖源码快照的通用会话。
+func (a api) createAgentSession(c *gin.Context) {
+	session, err := a.svc.Store.CreateAgentSession(c.Request.Context())
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusCreated, session)
+}
+
+// listAgentSessions 实现 GET /api/agent/sessions：按标题搜索、分页返回。
+func (a api) listAgentSessions(c *gin.Context) {
+	limit, offset, ok := pageParams(c)
+	if !ok {
+		return
+	}
+	query := strings.TrimSpace(c.Query("q"))
+	if utf8.RuneCountInString(query) > 100 {
+		respondError(c, http.StatusBadRequest, "invalid_query", "搜索词超过长度限制")
+		return
+	}
+	sessions, total, err := a.svc.Store.ListAgentSessions(c.Request.Context(), limit, offset, query)
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, gin.H{"sessions": sessions, "total": total})
+}
+
+// agentSessionDetail 返回会话的已保存消息与模型调用账本，读取不触发模型。
+func (a api) agentSessionDetail(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	ctx := c.Request.Context()
+	session, err := a.svc.Store.GetAgentSession(ctx, id)
+	if errors.Is(err, store.ErrAgentSessionNotFound) {
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+		return
+	}
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	messages, err := a.svc.Store.AgentMessages(ctx, id, agentMessageLimit)
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	calls, err := a.svc.Store.AgentModelCalls(ctx, id, agentCallLimit)
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, gin.H{"session": session, "messages": messages, "model_calls": calls})
+}
+
+// sendAgentMessage 处理 POST /api/agent/sessions/:id/messages：入口验证
+// 文本与提交键，真实模型请求由应用层执行并写入独立账本。
+func (a api) sendAgentMessage(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	var body struct {
+		Content string `json:"content"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_message", "消息须为 JSON 对象")
+		return
+	}
+	if !utf8.ValidString(body.Content) || strings.TrimSpace(body.Content) == "" {
+		respondError(c, http.StatusBadRequest, "invalid_message", "消息须为非空 UTF-8 文本")
+		return
+	}
+	if utf8.RuneCountInString(body.Content) > maxAgentMessageRunes {
+		respondError(c, http.StatusBadRequest, "invalid_message", "消息超过长度限制")
+		return
+	}
+	requestID := c.GetHeader("Idempotency-Key")
+	if requestID == "" || len(requestID) > maxIdempotencyKeyBytes {
+		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键缺失或超过长度限制")
+		return
+	}
+	result, err := a.svc.SendAgentMessage(c.Request.Context(), id, strings.TrimSpace(body.Content), requestID)
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+		return
+	case errors.Is(err, store.ErrDuplicateAgentRequest):
+		respondError(c, http.StatusConflict, "duplicate_request", "提交键已关联其他请求")
+		return
+	case errors.Is(err, app.ErrAgentRequestPending):
+		respondError(c, http.StatusConflict, "request_pending", "同一请求仍在处理，稍后重试")
+		return
+	default:
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, result)
+}
+
+// agentSessionEvents 只推送已保存的消息。浏览器重连由 Last-Event-ID
+// 续传；连接断开不影响模型请求与消息落库。
+func (a api) agentSessionEvents(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	after := int64(0)
+	if s := c.Query("cursor"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			respondError(c, http.StatusBadRequest, "invalid_cursor", "cursor 须为非负整数")
+			return
+		}
+		after = n
+	}
+	if s := c.GetHeader("Last-Event-ID"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			respondError(c, http.StatusBadRequest, "invalid_cursor", "Last-Event-ID 须为非负整数")
+			return
+		}
+		if n > after {
+			after = n
+		}
+	}
+
+	c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+	_, _ = c.Writer.WriteString(": stream open\n\n")
+	c.Writer.Flush()
+
+	ctx := c.Request.Context()
+	poll := time.NewTicker(a.ssePoll)
+	defer poll.Stop()
+	heartbeat := time.NewTicker(a.sseHeartbeat)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-heartbeat.C:
+			if _, err := c.Writer.WriteString(": ping\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		case <-poll.C:
+			messages, err := a.svc.Store.AgentMessagesAfter(ctx, id, after, sseBatchLimit)
+			if err != nil {
+				log.Printf("sse: query agent messages of %s after %d: %v", id, after, err)
+				return
+			}
+			for _, message := range messages {
+				if err := writeAgentSSE(c, id, message); err != nil {
+					return
+				}
+				after = message.Seq
+			}
+			c.Writer.Flush()
+		}
+	}
+}
+
+func writeAgentSSE(c *gin.Context, sessionID string, message store.AgentMessage) error {
+	data, err := json.Marshal(map[string]any{"session_id": sessionID, "message": message})
+	if err != nil {
+		return err
+	}
+	if _, err := c.Writer.WriteString("id: " + strconv.FormatInt(message.Seq, 10) + "\n"); err != nil {
+		return err
+	}
+	if _, err := c.Writer.WriteString("event: agent.message\n"); err != nil {
+		return err
+	}
+	_, err = c.Writer.WriteString("data: " + string(data) + "\n\n")
+	return err
+}

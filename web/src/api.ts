@@ -6,6 +6,7 @@ export interface ScanItem {
   goal: string;
   import_status: 'importing' | 'ready' | 'failed';
   created_at: string;
+  project_id?: string;
 }
 
 export interface ScanRun {
@@ -74,6 +75,7 @@ function parseScanItem(data: unknown): ScanItem {
     goal: requireString(data, 'goal'),
     import_status: status as ScanItem['import_status'],
     created_at: requireString(data, 'created_at'),
+    project_id: optionalString(data, 'project_id'),
   };
 }
 
@@ -460,4 +462,141 @@ export function listTools(): Promise<ToolInfo[]> {
     }
     return data.tools;
   });
+}
+
+// ── 项目与模型配置 ─────────────────────────────────
+// 解析时只取公开字段，供应商密钥不进入前端状态；表单也不提供密钥输入。
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  provider: string;
+  base_url: string;
+  model: string;
+  timeout_seconds: number;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ModelProfileInput = Pick<
+  ModelProfile, 'name' | 'provider' | 'base_url' | 'model' | 'timeout_seconds' | 'enabled'
+>;
+
+function parseProject(data: unknown): Project {
+  if (!isObject(data)) throw new ApiError('invalid_response', '项目字段无效', 0);
+  return {
+    id: requireString(data, 'id'),
+    name: requireString(data, 'name'),
+    description: optionalString(data, 'description') ?? '',
+    created_at: requireString(data, 'created_at'),
+    updated_at: requireString(data, 'updated_at'),
+  };
+}
+
+function parseModelProfile(data: unknown): ModelProfile {
+  if (!isObject(data)) throw new ApiError('invalid_response', '模型配置字段无效', 0);
+  return {
+    id: requireString(data, 'id'),
+    name: requireString(data, 'name'),
+    provider: requireString(data, 'provider'),
+    base_url: optionalString(data, 'base_url') ?? '',
+    model: requireString(data, 'model'),
+    timeout_seconds: typeof data.timeout_seconds === 'number' ? data.timeout_seconds : 0,
+    enabled: data.enabled === true,
+    created_at: requireString(data, 'created_at'),
+    updated_at: requireString(data, 'updated_at'),
+  };
+}
+
+async function sendJSON<T>(
+  path: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body: unknown,
+  validate: (data: unknown) => T,
+  failure: string,
+): Promise<T> {
+  const resp = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data: unknown = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = data as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `${failure}（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  return validate(data);
+}
+
+function requireOk(data: unknown): void {
+  if (!isObject(data) || data.ok !== true) {
+    throw new ApiError('invalid_response', '响应缺少 ok=true', 0);
+  }
+}
+
+export function listProjects(query = ''): Promise<{ projects: Project[]; total: number }> {
+  const params = new URLSearchParams({ limit: '100', offset: '0' });
+  if (query) params.set('q', query);
+  return getJSON(`/api/projects?${params}`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.projects) || typeof data.total !== 'number') {
+      throw new ApiError('invalid_response', '项目列表响应无效', 0);
+    }
+    return { projects: data.projects.map(parseProject), total: data.total };
+  });
+}
+
+export function createProject(input: { name: string; description: string }): Promise<Project> {
+  return sendJSON('/api/projects', 'POST', input, parseProject, '新建项目失败');
+}
+
+export function updateProject(id: string, input: { name: string; description: string }): Promise<void> {
+  return sendJSON(`/api/projects/${encodeURIComponent(id)}`, 'PUT', input, requireOk, '更新项目失败');
+}
+
+export function deleteProject(id: string): Promise<void> {
+  return sendJSON(`/api/projects/${encodeURIComponent(id)}`, 'DELETE', undefined, requireOk, '删除项目失败');
+}
+
+export function listModelProfiles(): Promise<ModelProfile[]> {
+  return getJSON('/api/model-profiles', (data) => {
+    if (!isObject(data) || !Array.isArray(data.profiles)) {
+      throw new ApiError('invalid_response', '模型配置响应无效', 0);
+    }
+    return data.profiles.map(parseModelProfile);
+  });
+}
+
+export function createModelProfile(input: ModelProfileInput): Promise<ModelProfile> {
+  return sendJSON('/api/model-profiles', 'POST', input, parseModelProfile, '新建模型配置失败');
+}
+
+export function updateModelProfile(id: string, input: ModelProfileInput): Promise<void> {
+  return sendJSON(`/api/model-profiles/${encodeURIComponent(id)}`, 'PUT', input, requireOk, '更新模型配置失败');
+}
+
+export function deleteModelProfile(id: string): Promise<void> {
+  return sendJSON(`/api/model-profiles/${encodeURIComponent(id)}`, 'DELETE', undefined, requireOk, '删除模型配置失败');
+}
+
+export function setScanProject(scanId: string, projectId: string): Promise<void> {
+  return sendJSON(
+    `/api/scans/${encodeURIComponent(scanId)}/project`,
+    'POST',
+    { project_id: projectId },
+    requireOk,
+    '分配项目失败',
+  );
 }

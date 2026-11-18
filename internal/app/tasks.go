@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
@@ -23,6 +24,9 @@ type Service struct {
 	LLM *llm.Client
 	// ModelName 是运行记录登记的模型名（未配置时用 auto-run 占位）。
 	ModelName string
+	// LLMConfig 是解析后的基础配置；APIKey 只在内存中，按 profile 构造
+	// 客户端时仍取自这里，不写入数据库或日志。
+	LLMConfig config.LLMConfig
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
 	// Python Agent。
 	autoRun bool

@@ -4,6 +4,13 @@ import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
 import { listScans, getScan, ApiError, type ScanDetail, type ScanItem } from './api';
 import {
+  listAgentSessions,
+  getAgentSession,
+  AgentApiError,
+  type AgentDetail,
+  type AgentSession,
+} from './agentApi';
+import {
   applyAppVars,
   darkTheme,
   lightTheme,
@@ -12,18 +19,22 @@ import {
   type ChatWidth,
   type ThemeMode,
 } from './theme';
-import { HistorySidebar } from './components/HistorySidebar';
+import { HistorySidebar, type SidebarItem } from './components/HistorySidebar';
 import { ScanHeader } from './components/ScanHeader';
 import { ChatWorkspace } from './components/ChatWorkspace';
+import { AgentWorkspace } from './components/AgentWorkspace';
 import { CodeManager } from './components/CodeManager';
+import { TasksView } from './components/TasksView';
 import { SkillManager } from './components/SkillManager';
 import { ToolsPanel } from './components/ToolsPanel';
+import { ProjectManager } from './components/ProjectManager';
+import { ModelManager } from './components/ModelManager';
 import { SettingsPanel, type SendKey, type SidebarStyle } from './components/SettingsPanel';
 
 export type ThemePref = 'system' | ThemeMode;
 
-// 平台视图：审查（聊天工作台）、代码（快照库）、技能、工具。
-export type WorkspaceView = 'chat' | 'code' | 'skills' | 'tools';
+// 平台视图：通用对话、审查（聊天工作台）、任务总览，以及系统侧的配置页面。
+export type WorkspaceView = 'agent' | 'chat' | 'tasks' | 'code' | 'skills' | 'tools' | 'projects' | 'models';
 
 function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
   if (pref === 'system') return systemDark ? 'dark' : 'light';
@@ -41,10 +52,24 @@ export default function App() {
   const [detail, setDetail] = useState<ScanDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTick, setDetailTick] = useState(0);
+  const [agentSessions, setAgentSessions] = useState<AgentSession[] | null>(null);
+  const [agentListError, setAgentListError] = useState<string | null>(null);
+  const [agentListLoading, setAgentListLoading] = useState(false);
+  const [agentTotal, setAgentTotal] = useState(0);
+  const [agentSearchQuery, setAgentSearchQuery] = useState('');
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(
+    () => new URLSearchParams(location.search).get('agent'),
+  );
+  const [agentDetail, setAgentDetail] = useState<AgentDetail | null>(null);
+  const [agentError, setAgentError] = useState<string | null>(null);
+  const [agentDetailTick, setAgentDetailTick] = useState(0);
   const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
-  const [view, setView] = useState<WorkspaceView>('chat');
+  const [view, setView] = useState<WorkspaceView>(() =>
+    new URLSearchParams(location.search).has('agent') ? 'agent' : 'chat',
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newChatId, setNewChatId] = useState(0);
+  const [newAgentId, setNewAgentId] = useState(0);
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
@@ -69,7 +94,11 @@ export default function App() {
   useEffect(() => {
     const narrow = window.matchMedia('(max-width: 1279px)');
     const onResize = (event: MediaQueryListEvent) => setCollapsed(event.matches);
-    const onNavigate = () => setSelectedId(new URLSearchParams(location.search).get('scan'));
+    const onNavigate = () => {
+      const params = new URLSearchParams(location.search);
+      setSelectedId(params.get('scan'));
+      setSelectedAgentId(params.get('agent'));
+    };
     narrow.addEventListener('change', onResize);
     window.addEventListener('popstate', onNavigate);
     return () => {
@@ -80,18 +109,37 @@ export default function App() {
 
   const selectScan = useCallback((id: string | null) => {
     const url = new URL(location.href);
-    if (url.searchParams.get('scan') !== id) {
+    if (url.searchParams.get('scan') !== id || url.searchParams.has('agent')) {
       if (id) url.searchParams.set('scan', id);
       else url.searchParams.delete('scan');
+      url.searchParams.delete('agent');
       history.pushState(null, '', url);
     }
     setSelectedId(id);
+    setSelectedAgentId(null);
+  }, []);
+
+  const selectAgent = useCallback((id: string | null) => {
+    const url = new URL(location.href);
+    if (url.searchParams.get('agent') !== id || url.searchParams.has('scan')) {
+      if (id) url.searchParams.set('agent', id);
+      else url.searchParams.delete('agent');
+      url.searchParams.delete('scan');
+      history.pushState(null, '', url);
+    }
+    setSelectedAgentId(id);
+    setSelectedId(null);
   }, []);
 
   const startNewScan = useCallback(() => {
     setNewChatId((value) => value + 1);
     selectScan(null);
   }, [selectScan]);
+
+  const startNewAgent = useCallback(() => {
+    setNewAgentId((value) => value + 1);
+    selectAgent(null);
+  }, [selectAgent]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -174,6 +222,64 @@ export default function App() {
     [refreshScans],
   );
 
+  const refreshAgentSessions = useCallback(async (offset = 0, query = agentSearchQuery) => {
+    setAgentListLoading(true);
+    try {
+      const result = await listAgentSessions(offset, query);
+      setAgentSessions((current) => offset === 0 ? result.sessions : [...(current ?? []), ...result.sessions]);
+      setAgentTotal(result.total);
+      setAgentListError(null);
+    } catch (err) {
+      setAgentListError(err instanceof AgentApiError ? err.message : '通用会话列表加载失败');
+    } finally {
+      setAgentListLoading(false);
+    }
+  }, [agentSearchQuery]);
+
+  useEffect(() => {
+    if (view === 'agent') void refreshAgentSessions();
+    // 仅在进入视图时加载；搜索与分页由对应操作触发。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const prevAgentSelected = useRef(selectedAgentId);
+  useEffect(() => {
+    const idChanged = prevAgentSelected.current !== selectedAgentId;
+    prevAgentSelected.current = selectedAgentId;
+    if (!selectedAgentId) {
+      setAgentDetail(null);
+      setAgentError(null);
+      return;
+    }
+    if (idChanged) {
+      setAgentDetail(null);
+      setAgentError(null);
+    }
+    let cancelled = false;
+    getAgentSession(selectedAgentId)
+      .then((data) => {
+        if (!cancelled) setAgentDetail(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setAgentError(err instanceof AgentApiError ? err.message : '通用会话加载失败');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedAgentId, agentDetailTick]);
+
+  const refreshAgentDetail = useCallback(() => setAgentDetailTick((tick) => tick + 1), []);
+
+  const handleAgentSearch = useCallback(
+    (query: string) => {
+      setAgentSearchQuery(query);
+      void refreshAgentSessions(0, query);
+    },
+    [refreshAgentSessions],
+  );
+
   const conversationItems = useMemo(() => {
     // 无需求原文时按创建日期命名；同日多条依次编号，避免成排同名条目。
     const perDay = new Map<string, number>();
@@ -188,9 +294,21 @@ export default function App() {
         label: scan.goal || (seq > 1 ? `${dayLabel} ·${seq}` : dayLabel),
         timestamp: created.getTime(),
         status: scan.import_status,
+        kind: 'scan' as const,
       };
     });
   }, [scans]);
+
+  const agentItems = useMemo<SidebarItem[]>(() => (agentSessions ?? []).map((session) => ({
+    key: session.id,
+    label: session.title || '未命名对话',
+    timestamp: new Date(session.updated_at).getTime(),
+    kind: 'agent',
+  })), [agentSessions]);
+
+  const isAgentView = view === 'agent';
+  const sidebarItems = isAgentView ? agentItems : conversationItems;
+  const sidebarTotal = isAgentView ? agentTotal : total;
 
   return (
     <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>
@@ -206,24 +324,27 @@ export default function App() {
             <HistorySidebar
               view={view}
               onViewChange={setView}
-              collapsed={collapsed || view !== 'chat'}
+              collapsed={collapsed || (view !== 'chat' && view !== 'agent')}
               onToggle={() => setCollapsed((value) => !value)}
-              items={conversationItems}
-              selectedKey={selectedId ?? undefined}
-              onSelect={selectScan}
+              items={sidebarItems}
+              selectedKey={(isAgentView ? selectedAgentId : selectedId) ?? undefined}
+              onSelect={isAgentView ? selectAgent : selectScan}
               onNewScan={startNewScan}
-              onSearch={handleSearch}
+              onNewAgent={startNewAgent}
+              onSearch={isAgentView ? handleAgentSearch : handleSearch}
               mode={mode}
               themePref={themePref}
               onThemePref={setThemePref}
               onOpenSettings={() => setSettingsOpen(true)}
               searchShortcutEnabled={!settingsOpen}
               sidebarStyle={sidebarStyle}
-              listError={listError}
-              onRetryList={() => void refreshScans(0)}
-              loading={listLoading}
-              hasMore={(scans?.length ?? 0) < total}
-              onLoadMore={() => void refreshScans(scans?.length ?? 0)}
+              listError={isAgentView ? agentListError : listError}
+              onRetryList={() => void (isAgentView ? refreshAgentSessions(0) : refreshScans(0))}
+              loading={isAgentView ? agentListLoading : listLoading}
+              hasMore={(isAgentView ? agentSessions?.length ?? 0 : scans?.length ?? 0) < sidebarTotal}
+              onLoadMore={() => void (isAgentView
+                ? refreshAgentSessions(agentSessions?.length ?? 0)
+                : refreshScans(scans?.length ?? 0))}
             />
           </Layout.Sider>
           <Layout className="ms-workspace">
@@ -257,9 +378,35 @@ export default function App() {
                   onRefreshDetail={refreshDetail}
                 />
               )}
+              {view === 'agent' && (
+                <AgentWorkspace
+                  key={`${selectedAgentId ?? 'new'}-${newAgentId}`}
+                  detail={selectedAgentId ? agentDetail : null}
+                  detailError={selectedAgentId ? agentError : null}
+                  loading={Boolean(selectedAgentId && !agentDetail && !agentError)}
+                  sendKey={sendKey}
+                  onRefresh={refreshAgentDetail}
+                  onNew={startNewAgent}
+                  onSubmitted={(id) => {
+                    void refreshAgentSessions();
+                    selectAgent(id);
+                  }}
+                />
+              )}
+              {view === 'tasks' && (
+                <TasksView
+                  onOpenScan={(scanId) => {
+                    setView('chat');
+                    void refreshScans();
+                    selectScan(scanId);
+                  }}
+                />
+              )}
               {view === 'code' && <CodeManager />}
               {view === 'skills' && <SkillManager />}
               {view === 'tools' && <ToolsPanel />}
+              {view === 'projects' && <ProjectManager />}
+              {view === 'models' && <ModelManager />}
             </Layout.Content>
           </Layout>
         </Layout>

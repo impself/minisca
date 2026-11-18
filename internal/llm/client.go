@@ -102,6 +102,21 @@ func (c *Client) Review(ctx context.Context, instruction, materials string) (Rep
 	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}})
 }
 
+// Turn 是通用会话发给模型的一轮文本，role 只取 system/user/assistant。
+type Turn struct {
+	Role    string
+	Content string
+}
+
+// ChatTurns 按给定顺序发送多轮文本。调用方负责组装历史与系统提示。
+func (c *Client) ChatTurns(ctx context.Context, turns []Turn) (Reply, error) {
+	messages := make([]chatMessage, 0, len(turns))
+	for _, turn := range turns {
+		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
+	}
+	return c.complete(ctx, messages)
+}
+
 func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model:    c.llmConfig.Model,

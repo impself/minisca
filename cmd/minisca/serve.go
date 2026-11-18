@@ -38,6 +38,7 @@ func runServe(args []string) error {
 	svc := &app.Service{Store: st, DataDir: "data"}
 	// 配置了模型才具备真实发送资格；未配置时请求按无发送资格登记。
 	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
+		svc.LLMConfig = llmCfg
 		svc.LLM = llm.New(llmCfg)
 		svc.ModelName = llmCfg.Model
 	}

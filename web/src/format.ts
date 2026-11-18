@@ -6,25 +6,9 @@ export function formatTime(value: string | number): string {
   });
 }
 
-// runStatusView 映射后端运行状态：store 只写入 running，终态只有
-// completed/failed（中断恢复同样归档为 failed）。未知值原样展示、不上色。
-export interface RunStatusView {
-  label: string;
-  color?: string;
-}
-
-export function runStatusView(status: string): RunStatusView {
-  switch (status) {
-    case 'running':
-      return { label: '审查进行中', color: 'var(--ms-warning-text)' };
-    case 'completed':
-      return { label: '审查完成', color: 'var(--ms-success-text)' };
-    case 'failed':
-      return { label: '审查失败', color: 'var(--ms-error-text)' };
-    default:
-      return { label: status };
-  }
-}
+// 运行状态统一在 status.ts 定义；此处保留既有导入路径。
+export { runStatusView } from './status';
+export type { StatusView as RunStatusView } from './status';
 
 // relativeTime 生成侧栏条目使用的短时间：1 小时内“N 分钟前”，
 // 今天显示时刻，更早显示“月/日 时刻”。

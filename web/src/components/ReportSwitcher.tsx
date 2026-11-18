@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Alert, Button, Empty, Segmented, Skeleton } from 'antd';
-import { DownloadOutlined, FileTextOutlined } from '@ant-design/icons';
+import { CloseOutlined, DownloadOutlined, ExpandOutlined, FileTextOutlined } from '@ant-design/icons';
 import { ApiError, getReport, type RunReport } from '../api';
 import { stopReasonLabels } from '../format';
 import { CopyButton } from './CopyButton';
@@ -20,11 +20,14 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
   const [report, setReport] = useState<RunReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [mode, setMode] = useState<ReportMode>('list');
+  const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setReport(null);
     setError(null);
+    setExpanded(false);
+    setMode('list');
     getReport(scanId, runId)
       .then((data) => {
         if (!cancelled) setReport(data);
@@ -37,14 +40,19 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
     };
   }, [scanId, runId]);
 
+  const closeOverlay = () => {
+    setExpanded(false);
+    setMode('list');
+  };
+
   useEffect(() => {
-    if (mode !== 'graph') return;
+    if (!expanded && mode !== 'graph') return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMode('list');
+      if (event.key === 'Escape') closeOverlay();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [mode]);
+  }, [expanded, mode]);
 
   if (error) {
     return <Alert type="warning" showIcon message="报告暂不可读" description={error} />;
@@ -70,9 +78,11 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
     (call) => call.prompt_tokens == null || call.completion_tokens == null,
   ).length;
   const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
+  const overlay = expanded || mode === 'graph';
+  const coveredFiles = rep.coverage.files?.length ?? rep.coverage.files_read?.length ?? 0;
 
   return (
-    <div className={`ms-report-switcher${mode === 'graph' ? ' ms-report-switcher--overlay' : ''}`}>
+    <div className={`ms-report-switcher${overlay ? ' ms-report-switcher--overlay' : ''}`}>
       <div className="ms-report-topbar">
         <div className="ms-report-topbar-main">
           <span className="ms-report-goal" title={goal || undefined}>{goal || '未填写需求的审查'}</span>
@@ -86,7 +96,10 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
         <Segmented
           size="small"
           value={mode}
-          onChange={(value) => setMode(value as ReportMode)}
+          onChange={(value) => {
+            setMode(value as ReportMode);
+            if (value === 'graph') setExpanded(true);
+          }}
           options={[
             { value: 'list', label: '清单' },
             { value: 'graph', label: '图谱' },
@@ -100,11 +113,37 @@ export function ReportSwitcher({ scanId, runId, goal, onOpenRef }: {
             调用 {report.model_calls.length} · {tokens} tok{unknownCalls > 0 ? ` · ${unknownCalls} 条未知` : ''}
           </span>
           <span className="ms-badge">{stopReasonLabels[rep.stop_reason] ?? rep.stop_reason}</span>
+          <Button
+            type="text"
+            size="small"
+            icon={overlay ? <CloseOutlined /> : <ExpandOutlined />}
+            onClick={() => overlay ? closeOverlay() : setExpanded(true)}
+          >
+            {overlay ? '收起' : '展开核对'}
+          </Button>
           <Button href={`${downloadBase}.json`} download type="text" size="small" icon={<DownloadOutlined />} aria-label="下载 JSON 报告" title="下载 JSON 报告" />
           <Button href={`${downloadBase}.md`} download type="text" size="small" icon={<FileTextOutlined />} aria-label="下载 Markdown 报告" title="下载 Markdown 报告" />
         </div>
       </div>
-      {mode === 'list' ? (
+      {!overlay ? (
+        <div className="ms-report-summary">
+          <span className="ms-report-summary-text">覆盖 {coveredFiles} 个文件；展开后逐条核对候选与证据原文。</span>
+          {rep.candidates.length > 0 ? (
+            <div className="ms-report-summary-peek">
+              {rep.candidates.slice(0, 2).map((candidate, index) => (
+                <span className="ms-report-summary-item" key={`${candidate.location.path}-${index}`}>
+                  <span className="ms-mono">{String(index + 1).padStart(2, '0')}</span>{candidate.title}
+                </span>
+              ))}
+              {rep.candidates.length > 2 && (
+                <span className="ms-report-summary-more">另有 {rep.candidates.length - 2} 条</span>
+              )}
+            </div>
+          ) : (
+            <span className="ms-report-summary-text">本次报告没有候选条目，已排除与未决项在展开后查看。</span>
+          )}
+        </div>
+      ) : mode === 'list' ? (
         <ReportView report={report} scanId={scanId} runId={runId} onOpenRef={onOpenRef} />
       ) : (
         <GraphWorkbench scanId={scanId} report={report} />

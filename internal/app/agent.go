@@ -30,9 +30,10 @@ type AgentCheckResult struct {
 const materialsByteLimit = 150_000
 
 // RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用同一执行路径）；
-// runID 必须已经存在于 review_runs。任何阶段的失败（准备、启动、等待）
-// 都会补写 failed 终态后返回。
-func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
+// runID 必须已经存在于 review_runs。goal 是随 start 下发的完整执行
+// 目标（由调用方组合任务原文、补充重点与技能指令）。任何阶段的失败
+// （准备、启动、等待）都会补写 failed 终态后返回。
+func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
 	}
@@ -51,16 +52,6 @@ func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID s
 		}
 	}()
 	gate := modelgate.New(s.Store.Pool())
-	// goal 取任务已保存原文，随 start 下发。CLI --prompt 的
-	// 审查重点并入目标文本；读取边界不受影响（Focus 只引导调查顺序）。
-	details, err := s.TaskDetails(ctx, taskID)
-	if err != nil {
-		return nil, err
-	}
-	goal := details.Task.Goal
-	if scope.Focus != "" {
-		goal += "\n本次重点：" + scope.Focus
-	}
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
 		startTimeout, requestTimeout, runID, gate)
 }

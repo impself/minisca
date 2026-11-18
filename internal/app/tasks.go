@@ -152,13 +152,18 @@ func (s *Service) autoExecute(taskID, digest, composedGoal string) {
 // 复用原运行（含运行中与终态，双击与重试都不会产生第二次模型调用）；
 // 不同重点在已有运行进行中时返回冲突，数据库部分唯一索引兜底并发。
 // StartFollowUpRun 在既有任务的快照上按用户补充的重点（可附技能）创建
-// 并异步执行新运行。focus 保存原文；技能指令并入 Agent 执行目标。
+// 并异步执行新运行。focus 保存原文；执行目标组合任务原文、补充重点与
+// 技能指令。
 func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string) (string, bool, error) {
-	composed, err := s.ComposeGoalWithSkills(ctx, focus, skillIDs)
+	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", false, err
 	}
-	details, err := s.TaskDetails(ctx, taskID)
+	base := details.Task.Goal
+	if focus != "" {
+		base += "\n本次重点：" + focus
+	}
+	composed, err := s.ComposeGoalWithSkills(ctx, base, skillIDs)
 	if err != nil {
 		return "", false, err
 	}
@@ -189,9 +194,9 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	return runID, false, nil
 }
 
-// executeRun 以 WorkerHost 执行一次已创建的运行；focus 并入 Agent 目标。
+// executeRun 以 WorkerHost 执行一次已创建的运行；goal 是完整执行目标。
 // 独立超时上下文：不随请求生命周期取消，页面关闭不影响后台执行。
-func (s *Service) executeRun(taskID, focus, runID string) {
+func (s *Service) executeRun(taskID, goal, runID string) {
 	// 配置了模型时回复可能较慢，等待期限随之放宽。
 	sessionTimeout := 15 * time.Minute
 	requestTimeout := 60 * time.Second
@@ -202,7 +207,7 @@ func (s *Service) executeRun(taskID, focus, runID string) {
 	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	defer cancel()
 	_, _ = s.RunAgentRun(execCtx, "agent/.venv/Scripts/python.exe",
-		filepath.Join(s.DataDir, "agent-work"), taskID, tools.Scope{Focus: focus},
+		filepath.Join(s.DataDir, "agent-work"), taskID, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID)
 }
 

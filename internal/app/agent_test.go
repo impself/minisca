@@ -65,8 +65,9 @@ func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			goal := tc.goal
 			result, err := service.RunAgentRun(ctx, python, filepath.Join(service.DataDir, "agent-work"),
-				imported.Task.ID, tools.Scope{}, time.Second, time.Second, runID)
+				imported.Task.ID, goal, tools.Scope{}, time.Second, time.Second, runID)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -134,8 +135,14 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	// CLI 语义：目标 = 任务原文 + 本次重点。
+	details, err := service.TaskDetails(t.Context(), imported.Task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goal := details.Task.Goal + "\n本次重点：CLI 审查重点"
 	if _, err := service.RunAgentRun(ctx, python, filepath.Join(service.DataDir, "agent-work"),
-		imported.Task.ID, tools.Scope{Focus: "CLI 审查重点"}, time.Second, time.Second, runID); err != nil {
+		imported.Task.ID, goal, tools.Scope{}, time.Second, time.Second, runID); err != nil {
 		t.Fatal(err)
 	}
 	var focus, covPath, covRole, covReason string
@@ -152,13 +159,13 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 	if covPath != "main.go" || covRole != "primary" || covReason != "未读取" {
 		t.Fatalf("覆盖清单不符: path=%q role=%q unread_reason=%q", covPath, covRole, covReason)
 	}
-	var goal string
+	var checkpointGoal string
 	if err := service.Store.Pool().QueryRow(t.Context(),
-		`SELECT state->>'goal' FROM checkpoints WHERE run_id=$1::uuid`, runID).Scan(&goal); err != nil {
+		`SELECT state->>'goal' FROM checkpoints WHERE run_id=$1::uuid`, runID).Scan(&checkpointGoal); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(goal, "本次重点：CLI 审查重点") {
-		t.Fatalf("审查重点应并入 Agent 目标: %q", goal)
+	if !strings.Contains(checkpointGoal, "本次重点：CLI 审查重点") {
+		t.Fatalf("审查重点应并入 Agent 目标: %q", checkpointGoal)
 	}
 }
 

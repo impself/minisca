@@ -113,8 +113,13 @@ func reviewRun(args []string) error {
 	if service.LLM != nil {
 		requestTimeout = 300 * time.Second
 	}
+	// 执行目标组合任务原文与 --prompt 重点，与 HTTP 路径同语义。
+	goal := details.Task.Goal
+	if *prompt != "" {
+		goal += "\n本次重点：" + *prompt
+	}
 	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
-		"data/agent-work", *id, tools.Scope{Focus: *prompt},
+		"data/agent-work", *id, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID)
 	if err != nil {
 		return err

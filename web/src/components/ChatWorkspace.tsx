@@ -233,7 +233,7 @@ export function ChatWorkspace({
     );
   }
 
-  const goalText = detail?.goal.trim() ? detail.goal : '未填写额外需求';
+  const goalText = detail?.goal.trim() ? detail.goal : '未提供额外需求（按默认全量分析）';
   const selectedRun = detail?.runs.find((run) => run.id === selectedRunId) ?? detail?.runs[0];
   const statusSummary = detail
     ? [
@@ -279,7 +279,7 @@ export function ChatWorkspace({
                 ))}
               </div>
               <div className="ms-sample-row">
-                <span className="ms-sample-label">没有源码？试用内置样例：</span>
+                <span className="ms-sample-label">先用公开样例体验：</span>
                 {demoSamples.map((item) => (
                   <button
                     type="button"
@@ -340,48 +340,26 @@ export function ChatWorkspace({
                     avatar={{ icon: <SafetyCertificateOutlined />, className: 'ms-agent-avatar' }}
                     header={
                       <span className="ms-message-head">
-                        <strong>MiniSCA Agent</strong>
-                        <span>审查信息</span>
+                        <strong>审查边界</strong>
+                        <span>本次审查的读取与证据约束</span>
                       </span>
                     }
                     variant="borderless"
                     content={
-                      <div className="ms-boundary">
-                        <ul className="ms-boundary-list">
-                          <li>
-                            <span className="ms-boundary-key">源码快照</span>
-                            <span className="ms-boundary-value">
-                              {(detail.snapshot_digest ?? '').slice(0, 8) || '—'}
-                              {detail.file_count !== undefined && ` · ${detail.file_count} 个文件`}
-                              ；源码由工具按快照读取。
-                            </span>
-                          </li>
-                          <li>
-                            <span className="ms-boundary-key">访问限制</span>
-                            <span className="ms-boundary-value">
-                              工具读取检查快照与授权范围；Python 进程使用环境变量白名单，操作系统权限限制仍待验证。
-                            </span>
-                          </li>
-                          <li>
-                            <span className="ms-boundary-key">分析范围</span>
-                            <span className="ms-boundary-value">
-                              整个快照（默认全量）
-                            </span>
-                          </li>
-                          {detail.goal.trim() && (
-                            <li>
-                              <span className="ms-boundary-key">用户重点</span>
-                              <span className="ms-boundary-value">{detail.goal}</span>
-                            </li>
-                          )}
-                          <li>
-                            <span className="ms-boundary-key">证据要求</span>
-                            <span className="ms-boundary-value">
-                              候选必须引用实际读到的文件与行号；未读内容不得作为结论依据。
-                            </span>
-                          </li>
-                        </ul>
-                      </div>
+                      <ul className="ms-boundary-list">
+                        <li>
+                          <span className="ms-boundary-key">访问限制</span>
+                          <span className="ms-boundary-value">
+                            工具读取检查快照与授权范围；Python 进程使用环境变量白名单，操作系统权限限制仍待验证。
+                          </span>
+                        </li>
+                        <li>
+                          <span className="ms-boundary-key">证据要求</span>
+                          <span className="ms-boundary-value">
+                            候选必须引用实际读到的文件与行号；未读内容不得作为结论依据。
+                          </span>
+                        </li>
+                      </ul>
                     }
                     classNames={{ content: 'ms-agent-bubble' }}
                   />
@@ -392,8 +370,8 @@ export function ChatWorkspace({
                   avatar={{ icon: <SafetyCertificateOutlined />, className: 'ms-agent-avatar' }}
                   header={
                     <span className="ms-message-head">
-                      <strong>MiniSCA Agent</strong>
-                      {detail.file_count !== undefined && <span className="ms-mono">{detail.file_count} files</span>}
+                      <strong>审查状态</strong>
+                      <span className="ms-mono">{detail.runs.length} 次运行</span>
                     </span>
                   }
                   variant="borderless"
@@ -439,7 +417,7 @@ export function ChatWorkspace({
                         <p className="ms-chat-meta">审查运行尚未创建，当前状态不会标记为审查完成。</p>
                       ) : (
                         <div className="ms-run-list">
-                          {detail.runs.map((run) => {
+                          {detail.runs.map((run, index) => {
                             const status = runStatusView(run.status);
                             return (
                               <button
@@ -447,17 +425,15 @@ export function ChatWorkspace({
                                 key={run.id}
                                 className="ms-run-item"
                                 aria-pressed={selectedRun?.id === run.id}
-                                title={run.focus?.trim() ? `重点：${run.focus}` : undefined}
+                                title={`run ${run.id}${run.focus?.trim() ? ` · 重点：${run.focus}` : ''}`}
                                 onClick={() => {
                                   setSelectedRunId(run.id);
                                   setEvidenceSelection(null);
                                 }}
                               >
-                                <span className="ms-mono">run {run.id.slice(0, 8)}</span>
-                                <span
-                                  className="ms-run-status"
-                                  style={status.color ? { color: status.color } : undefined}
-                                >
+                                <span className="ms-run-index ms-mono">{String(index + 1).padStart(2, '0')}</span>
+                                <span className="ms-run-label">第 {index + 1} 次审查</span>
+                                <span className={`ms-run-status ms-run-status--${run.status}`}>
                                   {status.label}
                                 </span>
                                 <time className="ms-mono">{formatTime(run.started_at)}</time>

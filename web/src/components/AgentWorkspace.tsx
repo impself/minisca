@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Alert, App as AntApp, Button, Input, Select, Spin } from 'antd';
 import { LoadingOutlined, SendOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
+import { ScopeSelector, type Scope } from './ScopeSelector';
 import {
   listModelProfiles,
   listProjects,
@@ -51,11 +52,13 @@ export function AgentWorkspace({
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [conn, setConn] = useState<AgentConnStatus | null>(null);
   const { message } = AntApp.useApp();
+  const [scope, setScope] = useState<Scope>('personal');
   const [projects, setProjects] = useState<Project[]>([]);
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [configError, setConfigError] = useState<string | null>(null);
   const [savingProject, setSavingProject] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
+  const [projectsLoading, setProjectsLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const createdIdRef = useRef<string | null>(null);
@@ -63,14 +66,19 @@ export function AgentWorkspace({
 
   useEffect(() => {
     let cancelled = false;
+    setProjectsLoading(true);
     void Promise.all([listProjects(), listModelProfiles()])
       .then(([projectResult, modelProfiles]) => {
         if (cancelled) return;
         setProjects(projectResult.projects);
         setProfiles(modelProfiles);
+        setProjectsLoading(false);
       })
       .catch((err: Error) => {
-        if (!cancelled) setConfigError(err.message || '配置列表加载失败');
+        if (!cancelled) {
+          setConfigError(err.message || '配置列表加载失败');
+          setProjectsLoading(false);
+        }
       });
     return () => { cancelled = true; };
   }, []);
@@ -211,13 +219,19 @@ export function AgentWorkspace({
             <div className="ms-welcome ms-agent-home">
               <div className="ms-agent-card">
                 <span className="ms-agent-card-name">Agent 工作台</span>
-                <h1>先聊问题，再核对证据</h1>
-                <p>通用对话可直接提问；源码证据与审查报告仍在审查工作台。</p>
+                <h1>先聊问题,再核对证据</h1>
+                <p>通用对话可直接提问;源码证据与审查报告仍在审查工作台。</p>
               </div>
+              <ScopeSelector
+                value={scope}
+                onChange={setScope}
+                projects={projects}
+                loading={projectsLoading}
+              />
               <p className="ms-chat-meta">
-                尚未指定会话模型，将使用服务端默认模型；密钥来自服务端环境，页面不填写
+                尚未指定会话模型,将使用服务端默认模型;密钥来自服务端环境,页面不填写
                 {enabledModels.length > 0
-                  ? `。可用模型：${enabledModels.map((profile) => profile.name).join('、')}`
+                  ? `。可用模型:${enabledModels.map((profile) => profile.name).join('、')}`
                   : '。当前没有已启用的模型配置'}
                 。
               </p>

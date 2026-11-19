@@ -6,6 +6,7 @@ import {
   CodeOutlined,
   FileZipOutlined,
   MenuFoldOutlined,
+  MenuUnfoldOutlined,
   MessageOutlined,
   MoonOutlined,
   PlusOutlined,
@@ -41,6 +42,8 @@ interface HistorySidebarProps {
   view: WorkspaceView;
   onViewChange: (view: WorkspaceView) => void;
   collapsed: boolean;
+  railExpanded: boolean;
+  onToggleRail: () => void;
   onToggle: () => void;
   items: SidebarItem[];
   selectedKey?: string;
@@ -102,6 +105,8 @@ export function HistorySidebar({
   view,
   onViewChange,
   collapsed,
+  railExpanded,
+  onToggleRail,
   onToggle,
   items,
   selectedKey,
@@ -185,21 +190,25 @@ export function HistorySidebar({
 
   return (
     <div className="ms-navigation">
-      <aside className="ms-workspace-rail" aria-label="工作区工具栏">
-        <Tooltip title="MiniSCA" placement="right">
-          <button type="button" className="ms-rail-logo" onClick={newSession} aria-label={`MiniSCA ${newLabel}`}>
-            M
-          </button>
-        </Tooltip>
+      <aside id="workspace-rail" className="ms-workspace-rail" aria-label="工作区工具栏">
         <div className="ms-rail-actions">
-          <Tooltip title={newLabel} placement="right">
-            <Button type="text" icon={<PlusOutlined />} onClick={newSession} aria-label={newLabel} />
+          <Tooltip title={railExpanded ? undefined : newLabel} placement="right">
+            <Button type="text" icon={<PlusOutlined />} onClick={newSession} aria-label={newLabel}>
+              {railExpanded && newLabel}
+            </Button>
           </Tooltip>
+          {(view === 'chat' || isAgentView) && (
+            <Tooltip title={railExpanded ? undefined : '会话历史'} placement="right">
+              <Button type="text" icon={<MenuUnfoldOutlined />} onClick={onToggle} aria-label="会话历史" aria-expanded={!collapsed} aria-controls="workspace-history">
+                {railExpanded && '会话历史'}
+              </Button>
+            </Tooltip>
+          )}
           {viewGroups.map((group) => (
             <div className="ms-rail-group" key={group.label}>
               <span className="ms-rail-group-label">{group.label}</span>
               {group.items.map((item) => (
-                <Tooltip key={item.key} title={item.label} placement="right">
+                <Tooltip key={item.key} title={railExpanded ? undefined : item.label} placement="right">
                   <Button
                     type="text"
                     className="ms-rail-active"
@@ -207,13 +216,20 @@ export function HistorySidebar({
                     onClick={() => onViewChange(item.key)}
                     aria-label={item.label}
                     aria-pressed={view === item.key}
-                  />
+                  >
+                    {railExpanded && item.label}
+                  </Button>
                 </Tooltip>
               ))}
             </div>
           ))}
         </div>
         <div className="ms-rail-bottom">
+          <Tooltip title={railExpanded ? undefined : '展开导航'} placement="right">
+            <Button type="text" className="ms-rail-toggle" icon={railExpanded ? <MenuFoldOutlined /> : <MenuUnfoldOutlined />} onClick={onToggleRail} aria-label={railExpanded ? '收起导航' : '展开导航'} aria-expanded={railExpanded} aria-controls="workspace-rail">
+              {railExpanded && '收起导航'}
+            </Button>
+          </Tooltip>
           {/* 按当前实际显示模式翻转，跟随系统时也能切换到相反主题。 */}
           <Tooltip title={`主题：${mode === 'light' ? '浅色' : '深色'}${themePref === 'system' ? '（跟随系统）' : ''}`} placement="right">
             <Button
@@ -234,8 +250,7 @@ export function HistorySidebar({
         </div>
       </aside>
 
-      {!collapsed && (
-        <div className={`ms-sidebar ${sidebarStyle === 'compact' ? 'ms-sidebar--compact' : ''}`}>
+      <div id="workspace-history" inert={collapsed} aria-hidden={collapsed} className={`ms-sidebar${collapsed ? ' ms-sidebar--closed' : ''}${sidebarStyle === 'compact' ? ' ms-sidebar--compact' : ''}`}>
           <div className="ms-sidebar-top">
             <Button type="primary" icon={<PlusOutlined />} onClick={newSession} className="ms-new-chat">
               {newLabel}
@@ -309,7 +324,7 @@ export function HistorySidebar({
                           <span className="ms-history-body">
                             <span className="ms-history-title">{item.label}</span>
                             <span className="ms-history-meta">
-                              <StatusDot view={status} />
+                              <StatusDot view={status} loading={item.kind !== 'agent' && item.status === 'importing'} />
                             </span>
                           </span>
                           <time
@@ -350,8 +365,7 @@ export function HistorySidebar({
             <span>已加载会话</span>
             <span className="ms-mono">{items.length}</span>
           </div>
-        </div>
-      )}
+      </div>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import type { ScanDetail } from '../api';
 import { runStatusView } from '../format';
+import { MsLoader } from './MsLoader';
 
 const importStatus = {
   importing: { text: '导入中', color: 'var(--ms-warning-text)' },
@@ -70,7 +71,9 @@ export function ScanHeader({ scan, loading, sidebarCollapsed, onToggleSidebar, o
           const run = runStatusView(scan.runs[0].status);
           return (
             <span className="ms-header-run" style={run.color ? { color: run.color } : undefined}>
-              <i className="ms-status-dot" style={run.color ? { background: run.color } : undefined} />
+              {scan.runs[0].status === 'running'
+                ? <MsLoader kind="ring" small label={run.label} />
+                : <i className="ms-status-dot" style={run.color ? { background: run.color } : undefined} />}
               {run.label}
             </span>
           );

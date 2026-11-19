@@ -63,7 +63,9 @@ export default function App() {
   const [agentDetail, setAgentDetail] = useState<AgentDetail | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentDetailTick, setAgentDetailTick] = useState(0);
-  const [collapsed, setCollapsed] = useState(() => matchMedia('(max-width: 1279px)').matches);
+  const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 1000px)').matches);
+  const [collapsed, setCollapsed] = useState(narrow);
+  const [railExpanded, setRailExpanded] = useState(false);
   const [view, setView] = useState<WorkspaceView>(() =>
     new URLSearchParams(location.search).has('agent') ? 'agent' : 'chat',
   );
@@ -92,8 +94,12 @@ export default function App() {
   );
 
   useEffect(() => {
-    const narrow = window.matchMedia('(max-width: 1279px)');
-    const onResize = (event: MediaQueryListEvent) => setCollapsed(event.matches);
+    const narrow = window.matchMedia('(max-width: 1000px)');
+    const onResize = (event: MediaQueryListEvent) => {
+      setNarrow(event.matches);
+      setCollapsed(event.matches);
+      if (event.matches) setRailExpanded(false);
+    };
     const onNavigate = () => {
       const params = new URLSearchParams(location.search);
       setSelectedId(params.get('scan'));
@@ -309,26 +315,38 @@ export default function App() {
   const isAgentView = view === 'agent';
   const sidebarItems = isAgentView ? agentItems : conversationItems;
   const sidebarTotal = isAgentView ? agentTotal : total;
+  const hasHistory = view === 'chat' || isAgentView;
+  const historyCollapsed = collapsed || !hasHistory;
+  const railWidth = railExpanded ? layoutTokens.expandedRailWidth : layoutTokens.railWidth;
+  const siderWidth = railWidth + (historyCollapsed ? 0 : layoutTokens.sidebarWidth);
+  const toggleHistory = () => setCollapsed((value) => !value);
 
   return (
     <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>
       <AntApp>
-        <Layout hasSider className="ms-shell">
+        <Layout hasSider className={`ms-shell${railExpanded ? ' ms-shell--rail-expanded' : ''}${narrow && !historyCollapsed ? ' ms-shell--history-open' : ''}`}>
+          {narrow && !historyCollapsed && (
+            <button type="button" className="ms-history-backdrop" aria-label="关闭会话栏" onClick={toggleHistory} tabIndex={-1} />
+          )}
           <Layout.Sider
-            collapsed={collapsed}
+            collapsed={false}
             trigger={null}
-            width={layoutTokens.railWidth + layoutTokens.sidebarWidth}
-            collapsedWidth={layoutTokens.railWidth}
+            width={siderWidth}
             className="ms-sider"
           >
             <HistorySidebar
               view={view}
               onViewChange={setView}
-              collapsed={collapsed || (view !== 'chat' && view !== 'agent')}
-              onToggle={() => setCollapsed((value) => !value)}
+              collapsed={historyCollapsed}
+              railExpanded={railExpanded}
+              onToggleRail={() => setRailExpanded((value) => !value)}
+              onToggle={toggleHistory}
               items={sidebarItems}
               selectedKey={(isAgentView ? selectedAgentId : selectedId) ?? undefined}
-              onSelect={isAgentView ? selectAgent : selectScan}
+              onSelect={(id) => {
+                (isAgentView ? selectAgent : selectScan)(id);
+                if (narrow) setCollapsed(true);
+              }}
               onNewScan={startNewScan}
               onNewAgent={startNewAgent}
               onSearch={isAgentView ? handleAgentSearch : handleSearch}

@@ -9,13 +9,15 @@ import {
 } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
+import { ScopeSelector, type Scope } from './ScopeSelector';
 import { formatTime, runStatusView } from '../format';
 import { presetIcon } from '../presets';
-import { listSkills, type Skill } from '../api';
+import { listSkills, listProjects, type Project, type Skill } from '../api';
 import { ApiError, createSampleScan, startRun, type ScanDetail } from '../api';
 import { CopyButton } from './CopyButton';
 import { EvidencePanel, type EvidenceSelection } from './ReportView';
 import { ReportSwitcher } from './ReportSwitcher';
+import { MsLoader } from './MsLoader';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import { eventTone } from '../status';
 import type { SendKey } from './SettingsPanel';
@@ -100,6 +102,17 @@ export function ChatWorkspace({
   const [prompt, setPrompt] = useState('');
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
+  // 范围决定会话归属：个人会话与项目会话分离，切换范围即切换会话容器。
+  const [scope, setScope] = useState<Scope>('personal');
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(false);
+  // 品牌入场动画只在该浏览器首次访问时播放；减动效偏好直接呈现静态字标。
+  const [brandIntro] = useState<'play' | 'static'>(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'static';
+    if (localStorage.getItem('ms-brand-intro-played')) return 'static';
+    localStorage.setItem('ms-brand-intro-played', '1');
+    return 'play';
+  });
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const refreshRef = useRef(onRefreshDetail);
@@ -206,6 +219,28 @@ export function ChatWorkspace({
       cancelled = true;
     };
   }, []);
+
+  // 加载项目列表，供范围选择器使用。
+  useEffect(() => {
+    let cancelled = false;
+    setProjectsLoading(true);
+    listProjects()
+      .then((result) => {
+        if (!cancelled) {
+          setProjects(result.projects);
+          setProjectsLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProjectsLoading(false);
+          // 项目加载失败不影响功能，范围选择器仍可手动输入切换。
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   // 草稿或已选 ZIP 未处理时禁用样例入口：样例会切换工作区，当前输入随
   // 组件卸载丢失；样例请求期间同样锁定草稿编辑。
   const hasDraft = Boolean(prompt.trim()) || hasAttachment;
@@ -254,8 +289,31 @@ export function ChatWorkspace({
         <div className="ms-chat-column">
           {!hasThread && (
             <div className="ms-welcome">
-              <div className="ms-agent-card">
-                <span className="ms-agent-card-avatar"><SafetyCertificateOutlined /></span>
+              <div className={`ms-agent-card${brandIntro === 'play' ? ' ms-intro-play' : ''}`}>
+                <span className="ms-agent-card-avatar">
+                  {brandIntro === 'play' && (
+                    <svg className="ms-intro-ring" viewBox="0 0 48 48" aria-hidden="true">
+                      <defs>
+                        <linearGradient id="ms-intro-grad" x1="0" y1="0" x2="1" y2="1">
+                          <stop offset="0" stopColor="var(--ms-accent-hover)" />
+                          <stop offset="1" stopColor="var(--ms-accent)" />
+                        </linearGradient>
+                      </defs>
+                      <circle
+                        className="ms-intro-ring-arc"
+                        cx="24"
+                        cy="24"
+                        r="21"
+                        fill="none"
+                        stroke="url(#ms-intro-grad)"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        pathLength={100}
+                      />
+                    </svg>
+                  )}
+                  <SafetyCertificateOutlined />
+                </span>
                 <div className="ms-agent-card-name">MiniSCA 审查 Agent</div>
                 <h1>审查源码，逐条核对证据</h1>
                 <p>上传一个 ZIP，可填写希望重点检查的内容。</p>
@@ -265,6 +323,12 @@ export function ChatWorkspace({
                   <li><span className="ms-mono">3</span>核对报告与原文</li>
                 </ol>
               </div>
+              <ScopeSelector
+                value={scope}
+                onChange={setScope}
+                projects={projects}
+                loading={projectsLoading}
+              />
               <div className="ms-starter-grid">
                 {skills.map((item) => (
                   <button
@@ -383,7 +447,7 @@ export function ChatWorkspace({
                         {detail.import_status === 'ready'
                           ? <CheckCircleOutlined style={{ color: 'var(--ms-success-text)' }} />
                           : detail.import_status === 'importing'
-                            ? <LoadingOutlined spin />
+                            ? <MsLoader kind="ring" small label="导入中" />
                             : <CloseCircleOutlined style={{ color: 'var(--ms-error-text)' }} />}
                         <strong>{importStatusText[detail.import_status]}</strong>
                       </div>
@@ -436,6 +500,7 @@ export function ChatWorkspace({
                                 <span className="ms-run-index ms-mono">{String(index + 1).padStart(2, '0')}</span>
                                 <span className="ms-run-label">第 {index + 1} 次审查</span>
                                 <span className={`ms-run-status ms-run-status--${run.status}`}>
+                                  {run.status === 'running' && <MsLoader kind="dots" label={status.label} />}
                                   {status.label}
                                 </span>
                                 <time className="ms-mono">{formatTime(run.started_at)}</time>
@@ -445,7 +510,10 @@ export function ChatWorkspace({
                         </div>
                       )}
                       {selectedRun && (selectedRun.status === 'running' ? (
-                        <p className="ms-chat-meta">审查进行中，报告尚未保存</p>
+                        <div className="ms-run-pending">
+                          <MsLoader kind="wave" label="审查进行中" />
+                          <p className="ms-chat-meta">审查进行中，报告尚未保存</p>
+                        </div>
                       ) : (
                         <ReportSwitcher
                           key={selectedRun.id}
@@ -469,6 +537,7 @@ export function ChatWorkspace({
                         </div>
                         {importEvents.length === 0 ? (
                           <p className="ms-events-empty">
+                            {detail.import_status === 'importing' && <MsLoader kind="sweep" label="导入进行中" />}
                             {detail.import_status === 'importing' ? '正在等待导入事件…' : '暂无已保存事件'}
                           </p>
                         ) : (

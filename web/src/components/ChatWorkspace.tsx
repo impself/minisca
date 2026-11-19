@@ -12,12 +12,13 @@ import { Composer } from './Composer';
 import { ScopeSelector, type Scope } from './ScopeSelector';
 import { formatTime, runStatusView } from '../format';
 import { presetIcon } from '../presets';
-import { listSkills, listProjects, type Project, type Skill } from '../api';
+import { listSkills, type Project, type Skill } from '../api';
 import { ApiError, createSampleScan, startRun, type ScanDetail } from '../api';
 import { CopyButton } from './CopyButton';
 import { EvidencePanel, type EvidenceSelection } from './ReportView';
 import { ReportSwitcher } from './ReportSwitcher';
 import { MsLoader } from './MsLoader';
+import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
 import { eventTone } from '../status';
 import type { SendKey } from './SettingsPanel';
@@ -27,7 +28,12 @@ interface ChatWorkspaceProps {
   detailError: string | null;
   loading: boolean;
   sendKey: SendKey;
+  scope: Scope;
+  onScopeChange: (scope: Scope) => void;
+  projects: Project[];
   onSubmitted: (scanId: string) => void;
+  /** 合一工作台：纯文本首发创建通用对话后回调（App 切换到该会话）。 */
+  onAgentSubmitted: (id: string) => void;
   onNewScan: () => void;
   onRefreshDetail: () => void;
 }
@@ -95,17 +101,17 @@ export function ChatWorkspace({
   detailError,
   loading,
   sendKey,
+  scope,
+  onScopeChange,
+  projects,
   onSubmitted,
+  onAgentSubmitted,
   onNewScan,
   onRefreshDetail,
 }: ChatWorkspaceProps) {
   const [prompt, setPrompt] = useState('');
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
-  // 范围决定会话归属：个人会话与项目会话分离，切换范围即切换会话容器。
-  const [scope, setScope] = useState<Scope>('personal');
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(false);
   // 品牌入场动画只在该浏览器首次访问时播放；减动效偏好直接呈现静态字标。
   const [brandIntro] = useState<'play' | 'static'>(() => {
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return 'static';
@@ -116,6 +122,14 @@ export function ChatWorkspace({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const refreshRef = useRef(onRefreshDetail);
+
+  // 合一工作台的纯文本首发：创建通用会话（按当前范围挂项目）并发送首条消息。
+  // 失败向上抛给 Composer 的错误区；成功后交给 App 切换到该会话。
+  const submitAgentFirstMessage = async (text: string) => {
+    const session = await createAgentSession(scope === 'personal' ? undefined : scope);
+    await sendAgentMessage(session.id, text, crypto.randomUUID());
+    onAgentSubmitted(session.id);
+  };
   refreshRef.current = onRefreshDetail;
   const hasThread = Boolean(detail);
 
@@ -220,27 +234,6 @@ export function ChatWorkspace({
     };
   }, []);
 
-  // 加载项目列表，供范围选择器使用。
-  useEffect(() => {
-    let cancelled = false;
-    setProjectsLoading(true);
-    listProjects()
-      .then((result) => {
-        if (!cancelled) {
-          setProjects(result.projects);
-          setProjectsLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setProjectsLoading(false);
-          // 项目加载失败不影响功能，范围选择器仍可手动输入切换。
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   // 草稿或已选 ZIP 未处理时禁用样例入口：样例会切换工作区，当前输入随
   // 组件卸载丢失；样例请求期间同样锁定草稿编辑。
   const hasDraft = Boolean(prompt.trim()) || hasAttachment;
@@ -316,7 +309,7 @@ export function ChatWorkspace({
                 </span>
                 <div className="ms-agent-card-name">MiniSCA 审查 Agent</div>
                 <h1>审查源码，逐条核对证据</h1>
-                <p>上传一个 ZIP，可填写希望重点检查的内容。</p>
+                <p>上传 ZIP 发起源码审查，或直接输入问题开始对话。</p>
                 <ol className="ms-welcome-steps">
                   <li><span className="ms-mono">1</span>提交源码</li>
                   <li><span className="ms-mono">2</span>查看审查记录</li>
@@ -325,9 +318,8 @@ export function ChatWorkspace({
               </div>
               <ScopeSelector
                 value={scope}
-                onChange={setScope}
+                onChange={onScopeChange}
                 projects={projects}
-                loading={projectsLoading}
               />
               <div className="ms-starter-grid">
                 {skills.map((item) => (
@@ -584,6 +576,8 @@ export function ChatWorkspace({
             blockedReason={composerBlocked}
             locked={sampleLoading !== null}
             sendKey={sendKey}
+            scopeProjectId={scope === 'personal' ? undefined : scope}
+            onTextSubmit={submitAgentFirstMessage}
           />
         </div>
       </div>

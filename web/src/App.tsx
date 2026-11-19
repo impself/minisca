@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Layout } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
-import { listScans, getScan, ApiError, type ScanDetail, type ScanItem } from './api';
+import { listScans, getScan, listProjects, setScanProject, ApiError, type Project, type ScanDetail, type ScanItem } from './api';
 import {
   listAgentSessions,
   getAgentSession,
+  setAgentSessionProject,
   AgentApiError,
   type AgentDetail,
   type AgentSession,
@@ -20,6 +21,7 @@ import {
   type ThemeMode,
 } from './theme';
 import { HistorySidebar, type SidebarItem } from './components/HistorySidebar';
+import type { Scope } from './components/ScopeSelector';
 import { ScanHeader } from './components/ScanHeader';
 import { ChatWorkspace } from './components/ChatWorkspace';
 import { AgentWorkspace } from './components/AgentWorkspace';
@@ -33,8 +35,8 @@ import { SettingsPanel, type SendKey, type SidebarStyle } from './components/Set
 
 export type ThemePref = 'system' | ThemeMode;
 
-// 平台视图：通用对话、审查（聊天工作台）、任务总览，以及系统侧的配置页面。
-export type WorkspaceView = 'agent' | 'chat' | 'tasks' | 'code' | 'skills' | 'tools' | 'projects' | 'models';
+// 平台视图：工作台（对话与审查合一）、任务总览，以及系统侧的配置页面。
+export type WorkspaceView = 'chat' | 'tasks' | 'code' | 'skills' | 'tools' | 'projects' | 'models';
 
 function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
   if (pref === 'system') return systemDark ? 'dark' : 'light';
@@ -63,15 +65,30 @@ export default function App() {
   const [agentDetail, setAgentDetail] = useState<AgentDetail | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
   const [agentDetailTick, setAgentDetailTick] = useState(0);
+  // 项目与范围：范围选择决定新会话归属，项目列表供侧栏分组与移动会话使用。
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [scope, setScope] = useState<Scope>('personal');
+
+  useEffect(() => {
+    let cancelled = false;
+    listProjects()
+      .then((result) => {
+        if (!cancelled) setProjects(result.projects);
+      })
+      .catch(() => {
+        // 项目列表加载失败不阻塞会话功能；侧栏按「个人会话」展示，移动菜单为空。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [narrow, setNarrow] = useState(() => matchMedia('(max-width: 1000px)').matches);
   const [collapsed, setCollapsed] = useState(narrow);
   const [railExpanded, setRailExpanded] = useState(false);
-  const [view, setView] = useState<WorkspaceView>(() =>
-    new URLSearchParams(location.search).has('agent') ? 'agent' : 'chat',
-  );
+  const [view, setView] = useState<WorkspaceView>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [newChatId, setNewChatId] = useState(0);
-  const [newAgentId, setNewAgentId] = useState(0);
+  const newAgentId = 0;
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
     return saved === 'light' || saved === 'dark' ? saved : 'system';
@@ -137,15 +154,11 @@ export default function App() {
     setSelectedId(null);
   }, []);
 
-  const startNewScan = useCallback(() => {
+  // 合一工作台的「新建」：清空两类会话选中，回到统一欢迎态。
+  const startNewSession = useCallback(() => {
     setNewChatId((value) => value + 1);
     selectScan(null);
   }, [selectScan]);
-
-  const startNewAgent = useCallback(() => {
-    setNewAgentId((value) => value + 1);
-    selectAgent(null);
-  }, [selectAgent]);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -220,14 +233,7 @@ export default function App() {
   // SSE 终态事件到达后由工作台触发一次详情重取。
   const refreshDetail = useCallback(() => setDetailTick((tick) => tick + 1), []);
 
-  const handleSearch = useCallback(
-    (query: string) => {
-      setSearchQuery(query);
-      void refreshScans(0, query);
-    },
-    [refreshScans],
-  );
-
+  // 通用会话与审查会话同属统一列表：首屏一并加载，搜索与分页由操作触发。
   const refreshAgentSessions = useCallback(async (offset = 0, query = agentSearchQuery) => {
     setAgentListLoading(true);
     try {
@@ -243,10 +249,9 @@ export default function App() {
   }, [agentSearchQuery]);
 
   useEffect(() => {
-    if (view === 'agent') void refreshAgentSessions();
-    // 仅在进入视图时加载；搜索与分页由对应操作触发。
+    void refreshAgentSessions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
+  }, []);
 
   const prevAgentSelected = useRef(selectedAgentId);
   useEffect(() => {
@@ -278,14 +283,6 @@ export default function App() {
 
   const refreshAgentDetail = useCallback(() => setAgentDetailTick((tick) => tick + 1), []);
 
-  const handleAgentSearch = useCallback(
-    (query: string) => {
-      setAgentSearchQuery(query);
-      void refreshAgentSessions(0, query);
-    },
-    [refreshAgentSessions],
-  );
-
   const conversationItems = useMemo(() => {
     // 无需求原文时按创建日期命名；同日多条依次编号，避免成排同名条目。
     const perDay = new Map<string, number>();
@@ -301,6 +298,7 @@ export default function App() {
         timestamp: created.getTime(),
         status: scan.import_status,
         kind: 'scan' as const,
+        projectId: scan.project_id,
       };
     });
   }, [scans]);
@@ -310,12 +308,40 @@ export default function App() {
     label: session.title || '未命名对话',
     timestamp: new Date(session.updated_at).getTime(),
     kind: 'agent',
+    projectId: session.project_id ?? undefined,
   })), [agentSessions]);
 
-  const isAgentView = view === 'agent';
-  const sidebarItems = isAgentView ? agentItems : conversationItems;
-  const sidebarTotal = isAgentView ? agentTotal : total;
-  const hasHistory = view === 'chat' || isAgentView;
+  // 统一会话列表：审查会话与通用对话混排，按时间倒序；侧栏范围分组按
+  // projectId 归组，与 kind 无关。行内图标由 kind 区分（LoopForge 式合一工作台）。
+  const sidebarItems = useMemo(
+    () => [...conversationItems, ...agentItems].sort((a, b) => b.timestamp - a.timestamp),
+    [conversationItems, agentItems],
+  );
+  // 会话归属移动：成功后刷新对应列表；目标为 null 表示移出项目回到个人。
+  // 失败向上抛给侧栏，由界面层向用户说明原因。
+  const moveToProject = useCallback(async (item: SidebarItem, projectId: string | null) => {
+    if (item.kind === 'agent') {
+      await setAgentSessionProject(item.key, projectId ?? '');
+      void refreshAgentSessions(0);
+    } else {
+      await setScanProject(item.key, projectId ?? '');
+      void refreshScans(0);
+    }
+  }, [refreshAgentSessions, refreshScans]);
+  // 搜索与分页对两类会话同时生效：任一列表还有更多即显示「加载更多」。
+  const unifiedSearch = useCallback((query: string) => {
+    setSearchQuery(query);
+    setAgentSearchQuery(query);
+    void refreshScans(0, query);
+    void refreshAgentSessions(0, query);
+  }, [refreshScans, refreshAgentSessions]);
+  const hasMoreSessions = (scans?.length ?? 0) < total || (agentSessions?.length ?? 0) < agentTotal;
+  const loadMoreSessions = useCallback(() => {
+    void refreshScans(scans?.length ?? 0);
+    void refreshAgentSessions(agentSessions?.length ?? 0);
+  }, [refreshScans, refreshAgentSessions, scans, agentSessions]);
+  const listBusy = listLoading || agentListLoading;
+  const hasHistory = view === 'chat';
   const historyCollapsed = collapsed || !hasHistory;
   const railWidth = railExpanded ? layoutTokens.expandedRailWidth : layoutTokens.railWidth;
   const siderWidth = railWidth + (historyCollapsed ? 0 : layoutTokens.sidebarWidth);
@@ -342,27 +368,29 @@ export default function App() {
               onToggleRail={() => setRailExpanded((value) => !value)}
               onToggle={toggleHistory}
               items={sidebarItems}
-              selectedKey={(isAgentView ? selectedAgentId : selectedId) ?? undefined}
-              onSelect={(id) => {
-                (isAgentView ? selectAgent : selectScan)(id);
+              selectedKey={(selectedAgentId ?? selectedId) ?? undefined}
+              onSelect={(item) => {
+                (item.kind === 'agent' ? selectAgent : selectScan)(item.key);
                 if (narrow) setCollapsed(true);
               }}
-              onNewScan={startNewScan}
-              onNewAgent={startNewAgent}
-              onSearch={isAgentView ? handleAgentSearch : handleSearch}
+              onNewSession={startNewSession}
+              projects={projects}
+              onMoveToProject={moveToProject}
+              onSearch={unifiedSearch}
               mode={mode}
               themePref={themePref}
               onThemePref={setThemePref}
               onOpenSettings={() => setSettingsOpen(true)}
               searchShortcutEnabled={!settingsOpen}
               sidebarStyle={sidebarStyle}
-              listError={isAgentView ? agentListError : listError}
-              onRetryList={() => void (isAgentView ? refreshAgentSessions(0) : refreshScans(0))}
-              loading={isAgentView ? agentListLoading : listLoading}
-              hasMore={(isAgentView ? agentSessions?.length ?? 0 : scans?.length ?? 0) < sidebarTotal}
-              onLoadMore={() => void (isAgentView
-                ? refreshAgentSessions(agentSessions?.length ?? 0)
-                : refreshScans(scans?.length ?? 0))}
+              listError={listError ?? agentListError}
+              onRetryList={() => {
+                void refreshScans(0);
+                void refreshAgentSessions(0);
+              }}
+              loading={listBusy}
+              hasMore={hasMoreSessions}
+              onLoadMore={loadMoreSessions}
             />
           </Layout.Sider>
           <Layout className="ms-workspace">
@@ -370,7 +398,8 @@ export default function App() {
               {view === 'chat' ? (
                 <ScanHeader
                   scan={detail}
-                  loading={Boolean(selectedId && !detail && !detailError)}
+                  agentSession={selectedAgentId ? agentDetail?.session ?? null : null}
+                  loading={Boolean((selectedId || selectedAgentId) && !detail && !detailError && !agentDetail && !agentError)}
                   sidebarCollapsed={collapsed}
                   onToggleSidebar={() => setCollapsed((value) => !value)}
                   onOpenSettings={() => setSettingsOpen(true)}
@@ -378,37 +407,38 @@ export default function App() {
               ) : <span />}
             </Layout.Header>
             <Layout.Content className="ms-content">
-              {view === 'chat' && (
+              {view === 'chat' && selectedAgentId && (
+                <AgentWorkspace
+                  key={`agent-${selectedAgentId}-${newAgentId}`}
+                  detail={agentDetail}
+                  detailError={agentError}
+                  loading={Boolean(!agentDetail && !agentError)}
+                  sendKey={sendKey}
+                  projects={projects}
+                  onRefresh={refreshAgentDetail}
+                  onNew={startNewSession}
+                />
+              )}
+              {view === 'chat' && !selectedAgentId && (
                 <ChatWorkspace
                   key={`${selectedId ?? 'new'}-${newChatId}`}
                   detail={selectedId ? detail : null}
                   detailError={selectedId ? detailError : null}
                   loading={Boolean(selectedId && !detail && !detailError)}
                   sendKey={sendKey}
+                  scope={scope}
+                  onScopeChange={setScope}
+                  projects={projects}
                   onSubmitted={(scanId) => {
                     void refreshScans();
                     selectScan(scanId);
                   }}
-                  onNewScan={() => {
-                    setView('chat');
-                    startNewScan();
-                  }}
-                  onRefreshDetail={refreshDetail}
-                />
-              )}
-              {view === 'agent' && (
-                <AgentWorkspace
-                  key={`${selectedAgentId ?? 'new'}-${newAgentId}`}
-                  detail={selectedAgentId ? agentDetail : null}
-                  detailError={selectedAgentId ? agentError : null}
-                  loading={Boolean(selectedAgentId && !agentDetail && !agentError)}
-                  sendKey={sendKey}
-                  onRefresh={refreshAgentDetail}
-                  onNew={startNewAgent}
-                  onSubmitted={(id) => {
+                  onAgentSubmitted={(id) => {
                     void refreshAgentSessions();
                     selectAgent(id);
                   }}
+                  onNewScan={startNewSession}
+                  onRefreshDetail={refreshDetail}
                 />
               )}
               {view === 'tasks' && (

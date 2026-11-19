@@ -30,8 +30,31 @@ func limitAgentBody() gin.HandlerFunc {
 }
 
 // createAgentSession 新建一条不依赖源码快照的通用会话。
+// 请求体可省略；携带 {"project_id": "..."} 时新会话直接挂在对应项目下。
 func (a api) createAgentSession(c *gin.Context) {
-	session, err := a.svc.Store.CreateAgentSession(c.Request.Context())
+	var projectID *string
+	if c.Request.ContentLength != 0 {
+		var body struct {
+			ProjectID string `json:"project_id"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+			return
+		}
+		if body.ProjectID != "" {
+			if !validUUID(body.ProjectID) {
+				respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
+				return
+			}
+			if _, err := a.svc.Store.GetProject(c.Request.Context(), body.ProjectID); err != nil {
+				respondError(c, http.StatusBadRequest, "project_not_found", "项目不存在或已删除")
+				return
+			}
+			id := body.ProjectID
+			projectID = &id
+		}
+	}
+	session, err := a.svc.Store.CreateAgentSession(c.Request.Context(), projectID)
 	if err != nil {
 		respondInternal(c, err)
 		return

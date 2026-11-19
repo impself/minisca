@@ -49,6 +49,23 @@ textarea {
   background-clip: content-box;
 }
 
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ant-color-text-tertiary);
+  background-clip: content-box;
+}
+
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ms-border-strong) transparent;
+}
+
+/* 输入插入符与选区同属品牌表面，从强调色出。 */
+input,
+textarea,
+[contenteditable='true'] {
+  caret-color: var(--ms-accent);
+}
+
 ::selection {
   background: var(--ms-selection-bg);
 }
@@ -151,7 +168,7 @@ textarea {
   min-width: 40px;
   height: 36px;
   border-radius: 8px;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ant-color-text-secondary);
   font-size: 15px;
   transition: color 150ms ease, background-color 150ms ease, width 220ms ease;
 }
@@ -279,6 +296,77 @@ kbd {
   font-size: 11px;
   font-weight: 600;
   line-height: 18px;
+}
+
+/* 范围分组组头：可折叠，名称+计数；折叠组内含当前会话时显示提示点。 */
+.ms-scope-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ms-scope-head:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-scope-caret {
+  flex: none;
+  font-size: 10px;
+  color: var(--ant-color-text-tertiary);
+  transition: transform 150ms ease;
+}
+
+.ms-scope-caret--open {
+  transform: rotate(90deg);
+}
+
+.ms-scope-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-scope-count {
+  margin-left: auto;
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-scope-hint {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ms-accent);
+}
+
+.ms-scope-more {
+  margin: 2px 8px;
+  padding-inline: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  justify-content: flex-start;
+}
+
+.ms-scope-more:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
 }
 
 .ms-history-item {
@@ -1398,75 +1486,159 @@ kbd {
 }
 
 
+/* ── 输入区（依 LoopForge composer 体例）────────────
+   一体化 18px 圆角容器；textarea 裸写无边框；工具栏透明
+   胶囊按钮 hover 才有底；发送钮 32px 圆角 10；hint 移容器外。 */
 .ms-composer {
   position: relative;
   width: 100%;
+  border: 1px solid var(--ms-border);
+  border-radius: 18px;
+  background: var(--ms-composer-bg);
+  box-shadow: var(--ms-shadow-sm), var(--ms-panel-shadow);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
-.ms-composer-input {
-  overflow: hidden;
-  border: 1px solid var(--ms-border-strong) !important;
-  border-radius: 16px !important;
-  background: var(--ms-composer-bg) !important;
-  box-shadow: var(--ms-shadow-sm) !important;
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+.ms-composer:focus-within {
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 3px var(--ms-ring-soft), var(--ms-shadow-sm);
 }
 
-.ms-composer-input:focus-within,
-.ms-composer--dragging .ms-composer-input {
-  border-color: var(--ms-accent) !important;
-  box-shadow: 0 0 0 2px var(--ms-ring-soft), var(--ms-shadow-sm) !important;
+.ms-composer--dragging {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 5%, var(--ms-composer-bg));
 }
 
-.ms-sender-input {
-  max-height: 240px;
-  padding: 12px 16px 4px !important;
+.ms-composer-area {
+  display: block;
+  padding: 13px 14px 6px !important;
   color: var(--ant-color-text);
   font-size: var(--ms-chat-font-size) !important;
   line-height: 1.65 !important;
+  resize: none;
+  background: transparent !important;
 }
 
-.ms-sender-input::placeholder {
+.ms-composer-area::placeholder {
   color: var(--ant-color-text-tertiary);
 }
 
-.ms-sender-footer {
-  width: 100%;
-  padding: 0 8px 8px !important;
-}
-
-.ms-composer-attachment {
-  padding: 12px 12px 0;
-}
-
-.ms-composer-toolbar,
-.ms-composer-tools,
-.ms-composer-send-area {
+/* 附件胶囊卡：ZIP 名称/大小/移除，替代表单式附件列表 */
+.ms-composer-file {
   display: flex;
   align-items: center;
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  gap: 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface-muted);
 }
 
-.ms-composer-toolbar {
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.ms-composer-tools {
-  min-width: 0;
-  gap: 4px;
-}
-
-.ms-tool-button {
+.ms-composer-file-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  flex: none;
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
+  color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 10%, transparent);
+  font-size: 15px;
+}
+
+.ms-composer-file-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.ms-composer-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-composer-file-meta {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-composer-file-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.ms-composer-file-remove:hover {
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+/* 工具栏：透明胶囊，hover 才有底（LoopForge toolbar 体例） */
+.ms-composer-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px 9px;
+  gap: 2px;
+}
+
+.ms-composer-spacer {
+  flex: 1;
+}
+
+.ms-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  width: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
   color: var(--ant-color-text-secondary);
   cursor: pointer;
-  font-size: 16px;
+  font-size: 15px;
+  white-space: nowrap;
   transition: color 150ms ease, background-color 150ms ease;
+}
+
+.ms-tool-pill--text {
+  width: auto;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ms-tool-pill:hover:not(:disabled),
+.ms-tool-pill:active {
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+.ms-tool-pill:disabled {
+  color: var(--ant-color-text-quaternary);
+  cursor: not-allowed;
+}
+
+.ms-tool-pill .anticon {
+  font-size: 14px;
 }
 
 .ms-tool-chip {
@@ -1485,41 +1657,110 @@ kbd {
   transition: color 150ms ease, background-color 150ms ease;
 }
 
-.ms-tool-button:hover,
-button.ms-tool-chip:hover {
-  color: var(--ant-color-text);
-  background: var(--ms-hover-bg);
-}
-
 .ms-tool-chip--static {
   color: var(--ant-color-text-tertiary);
   cursor: default;
 }
 
-.ms-composer-send-area {
+/* 发送按钮：32px、圆角 10、实心紫；禁用为中性底（非表单灰蓝） */
+.ms-composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  gap: 8px;
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ms-accent-solid);
+  color: #fff;
+  cursor: pointer;
+  font-size: 15px;
+  transition: background-color 150ms ease;
+}
+
+.ms-composer-send:hover:not(:disabled) {
+  background: var(--ms-accent-solid-hover);
+}
+
+.ms-composer-send:disabled {
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-tertiary);
+  cursor: not-allowed;
+}
+
+.ms-composer-send-loading {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: ms-ld-rotate 0.8s linear infinite;
+}
+
+/* 技能选择弹层：名称+描述两行，替代常驻表单多选 */
+.ms-skill-pop {
+  width: 280px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.ms-skill-pop-title {
+  margin: 2px 0 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-skill-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.ms-skill-pop-item {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  transition: background-color 150ms ease;
+}
+
+.ms-skill-pop-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-skill-pop-item .ant-checkbox {
+  margin-top: 3px;
+}
+
+.ms-skill-pop-name {
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-skill-pop-desc {
+  display: block;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .ms-char-count {
+  flex: none;
+  margin-right: 2px;
   color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-}
-
-.ms-composer-toolbar .ant-btn-primary.ms-composer-send {
-  width: 36px;
-  min-width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  box-shadow: none;
+  font-size: 11px;
 }
 
 .ms-composer-bottom {
-  padding-top: 8px;
-  color: var(--ant-color-text-tertiary);
+  padding-top: 9px;
+  color: var(--ant-color-text-quaternary);
   text-align: center;
-  font-size: 11px;
-  line-height: 1.5;
+  font-size: 10px;
+  line-height: 1.4;
 }
 
 .ms-composer-error {
@@ -3384,16 +3625,7 @@ button.ms-ft-row--dir {
   font-size: 11px;
 }
 
-/* 技能多选与快捷卡片选中态 */
-.ms-skill-select {
-  min-width: 140px;
-  max-width: 260px;
-}
-
-.ms-skill-select .ant-select-selection-item {
-  font-size: 12px;
-}
-
+/* 快捷卡片选中态 */
 .ms-starter--active {
   border-color: var(--ms-accent);
   background: var(--ms-active-bg);

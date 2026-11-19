@@ -1,17 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Alert, App as AntApp, Button, Input, Select, Spin } from 'antd';
-import { LoadingOutlined, SendOutlined } from '@ant-design/icons';
+import { ArrowUpOutlined, LoadingOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
-import { ScopeSelector, type Scope } from './ScopeSelector';
 import {
   listModelProfiles,
-  listProjects,
   type ModelProfile,
   type Project,
 } from '../api';
 import {
   AgentApiError,
-  createAgentSession,
   sendAgentMessage,
   setAgentSessionModel,
   setAgentSessionProject,
@@ -26,25 +23,19 @@ interface AgentWorkspaceProps {
   detailError: string | null;
   loading: boolean;
   sendKey: SendKey;
+  projects: Project[];
   onRefresh: () => void;
   onNew: () => void;
-  onSubmitted: (id: string) => void;
 }
-
-const starters = [
-  '帮我梳理一次源码审查应该先看哪些位置',
-  '解释一下候选、排除项和未决项的区别',
-  '把下面这段需求整理成可执行的检查清单',
-];
 
 export function AgentWorkspace({
   detail,
   detailError,
   loading,
   sendKey,
+  projects,
   onRefresh,
   onNew,
-  onSubmitted,
 }: AgentWorkspaceProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -52,33 +43,22 @@ export function AgentWorkspace({
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [conn, setConn] = useState<AgentConnStatus | null>(null);
   const { message } = AntApp.useApp();
-  const [scope, setScope] = useState<Scope>('personal');
-  const [projects, setProjects] = useState<Project[]>([]);
   const [profiles, setProfiles] = useState<ModelProfile[]>([]);
   const [configError, setConfigError] = useState<string | null>(null);
   const [savingProject, setSavingProject] = useState(false);
   const [savingModel, setSavingModel] = useState(false);
-  const [projectsLoading, setProjectsLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
-  const createdIdRef = useRef<string | null>(null);
   const sessionId = detail?.session.id;
 
   useEffect(() => {
     let cancelled = false;
-    setProjectsLoading(true);
-    void Promise.all([listProjects(), listModelProfiles()])
-      .then(([projectResult, modelProfiles]) => {
-        if (cancelled) return;
-        setProjects(projectResult.projects);
-        setProfiles(modelProfiles);
-        setProjectsLoading(false);
+    void listModelProfiles()
+      .then((modelProfiles) => {
+        if (!cancelled) setProfiles(modelProfiles);
       })
       .catch((err: Error) => {
-        if (!cancelled) {
-          setConfigError(err.message || '配置列表加载失败');
-          setProjectsLoading(false);
-        }
+        if (!cancelled) setConfigError(err.message || '模型配置加载失败');
       });
     return () => { cancelled = true; };
   }, []);
@@ -102,8 +82,6 @@ export function AgentWorkspace({
     ],
     [profiles],
   );
-
-  const enabledModels = useMemo(() => profiles.filter((profile) => profile.enabled), [profiles]);
 
   const changeProject = async (value: string) => {
     if (!sessionId || savingProject) return;
@@ -161,19 +139,12 @@ export function AgentWorkspace({
 
   const submit = async () => {
     const content = draft.trim();
-    if (!content || sending) return;
+    if (!content || sending || !sessionId) return;
     setDraft('');
     setSending(true);
     setError(null);
     try {
-      const id = sessionId ?? createdIdRef.current ?? (await createAgentSession()).id;
-      createdIdRef.current = sessionId ? null : id;
-      const result = await sendAgentMessage(id, content, crypto.randomUUID());
-      if (!sessionId) {
-        createdIdRef.current = null;
-        onSubmitted(id);
-        return;
-      }
+      const result = await sendAgentMessage(sessionId, content, crypto.randomUUID());
       setMessages((current) => current.some((item) => item.id === result.message.id)
         ? current
         : [...current, result.message].sort((a, b) => a.seq - b.seq));
@@ -211,55 +182,12 @@ export function AgentWorkspace({
     );
   }
 
+  // 合一工作台：本组件只在已有通用会话时渲染；欢迎态由 ChatWorkspace 统一承担。
   if (!detail) {
     return (
-      <div className="ms-chat ms-chat--welcome">
-        <div className="ms-chat-messages">
-          <div className="ms-chat-column">
-            <div className="ms-welcome ms-agent-home">
-              <div className="ms-agent-card">
-                <span className="ms-agent-card-name">Agent 工作台</span>
-                <h1>先聊问题,再核对证据</h1>
-                <p>通用对话可直接提问;源码证据与审查报告仍在审查工作台。</p>
-              </div>
-              <ScopeSelector
-                value={scope}
-                onChange={setScope}
-                projects={projects}
-                loading={projectsLoading}
-              />
-              <p className="ms-chat-meta">
-                尚未指定会话模型,将使用服务端默认模型;密钥来自服务端环境,页面不填写
-                {enabledModels.length > 0
-                  ? `。可用模型:${enabledModels.map((profile) => profile.name).join('、')}`
-                  : '。当前没有已启用的模型配置'}
-                。
-              </p>
-              {configError && <p className="ms-composer-error" role="alert">{configError}</p>}
-              <div className="ms-starter-grid">
-                {starters.map((text) => (
-                  <button type="button" className="ms-starter" key={text} onClick={() => setDraft(text)}>
-                    <span className="ms-starter-desc">{text}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </div>
-        <div className="ms-chat-input-area">
-          <div className="ms-chat-column">
-            <AgentComposer
-              draft={draft}
-              onDraft={setDraft}
-              onKeyDown={onKeyDown}
-              onSend={() => void submit()}
-              sending={sending}
-              sendKey={sendKey}
-              placeholder="输入问题，发送后创建一条新的通用会话"
-            />
-            {error && <p className="ms-composer-error" role="alert">{error}</p>}
-          </div>
-        </div>
+      <div className="ms-chat-state">
+        <Spin indicator={<LoadingOutlined spin />} />
+        <p>正在读取会话…</p>
       </div>
     );
   }
@@ -358,30 +286,30 @@ function AgentComposer({
 }: AgentComposerProps) {
   return (
     <div className="ms-composer ms-agent-composer">
-      <div className="ms-composer-input">
-        <Input.TextArea
-          value={draft}
-          onChange={(event) => onDraft(event.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={placeholder}
-          autoSize={{ minRows: 2, maxRows: 8 }}
-          aria-label="对话消息"
-        />
-      </div>
+      <Input.TextArea
+        value={draft}
+        onChange={(event) => onDraft(event.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={placeholder}
+        autoSize={{ minRows: 2, maxRows: 8 }}
+        variant="borderless"
+        aria-label="对话消息"
+        className="ms-composer-area"
+      />
       <div className="ms-composer-toolbar">
-        <span className="ms-chat-meta">
-          {sendKey === 'enter' ? 'Enter 发送 · Shift+Enter 换行' : 'Ctrl/⌘+Enter 发送'}
-        </span>
-        <Button
-          type="primary"
-          icon={<SendOutlined />}
-          loading={sending}
-          disabled={!draft.trim()}
-          onClick={onSend}
+        <span className="ms-composer-spacer" />
+        <button
+          type="button"
           className="ms-composer-send"
+          aria-label="发送"
+          disabled={sending || !draft.trim()}
+          onClick={onSend}
         >
-          发送
-        </Button>
+          {sending ? <span className="ms-composer-send-loading" /> : <ArrowUpOutlined />}
+        </button>
+      </div>
+      <div className="ms-composer-bottom">
+        {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
       </div>
     </div>
   );

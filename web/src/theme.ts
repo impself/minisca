@@ -15,7 +15,6 @@ const fontFamily =
 const codeFont = '"JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace';
 
 const baseTokens = {
-  colorPrimary: '#7B61FF',
   colorTextLightSolid: '#FFFFFF',
   fontFamily,
   fontFamilyCode: codeFont,
@@ -50,6 +49,9 @@ export const lightTheme: ThemeConfig = {
   algorithm: theme.defaultAlgorithm,
   token: {
     ...baseTokens,
+    // 实心操作底用 accent-solid（白字 5.5:1 达 AA）；#7B61FF 仅作图形强调（--ms-accent）。
+    colorPrimary: '#684CE9',
+    colorPrimaryHover: '#5A3FD8',
     colorLink: '#684CE9',
     colorBgLayout: '#FAFAFB',
     colorBgContainer: '#FFFFFF',
@@ -68,6 +70,8 @@ export const darkTheme: ThemeConfig = {
   algorithm: theme.darkAlgorithm,
   token: {
     ...baseTokens,
+    colorPrimary: '#6E56F5',
+    colorPrimaryHover: '#5E48E0',
     colorLink: '#B2A0FF',
     colorBgLayout: '#111114',
     colorBgContainer: '#141417',

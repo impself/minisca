@@ -122,12 +122,13 @@ export interface CreateScanResult {
 }
 
 // createScan 提交一个 ZIP 与可选需求。同一次明确提交复用同一 idempotencyKey，
-// 服务端按相同键返回原任务或 409。
+// 服务端按相同键返回原任务或 409。projectId 非空时新会话直接挂到该项目下。
 export async function createScan(
   archive: File,
   prompt: string,
   idempotencyKey: string,
   skillIds: string[] = [],
+  projectId?: string,
 ): Promise<CreateScanResult> {
   const form = new FormData();
   form.append('archive', archive);
@@ -136,6 +137,9 @@ export async function createScan(
   }
   if (skillIds.length > 0) {
     form.append('skills', skillIds.join(','));
+  }
+  if (projectId) {
+    form.append('project_id', projectId);
   }
   const resp = await fetch('/api/scans', {
     method: 'POST',

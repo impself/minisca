@@ -19,15 +19,21 @@ const importStatus = {
 
 interface ScanHeaderProps {
   scan: ScanDetail | null;
+  /** 打开的是通用对话时，提供会话标题与运行无关的状态。 */
+  agentSession?: { title: string } | null;
   loading: boolean;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   onOpenSettings: () => void;
 }
 
-export function ScanHeader({ scan, loading, sidebarCollapsed, onToggleSidebar, onOpenSettings }: ScanHeaderProps) {
+export function ScanHeader({ scan, agentSession = null, loading, sidebarCollapsed, onToggleSidebar, onOpenSettings }: ScanHeaderProps) {
   const status = scan ? importStatus[scan.import_status] : null;
-  const title = loading ? '正在打开会话…' : scan?.goal || (scan ? '未填写需求的审查' : '新审查');
+  const title = loading
+    ? '正在打开会话…'
+    : agentSession
+      ? (agentSession.title || '未命名对话')
+      : scan?.goal || (scan ? '未填写需求的审查' : '新会话');
   return (
     <div className="ms-scan-header">
       <div className="ms-scan-heading">

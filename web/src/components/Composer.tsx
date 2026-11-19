@@ -1,13 +1,14 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { App as AntApp, Button, Select, Tooltip, Typography } from 'antd';
+import { App as AntApp, Checkbox, Input, Popover, Tooltip, Typography } from 'antd';
 import {
   ArrowUpOutlined,
+  CloseOutlined,
   FileZipOutlined,
-  LockOutlined,
-  PaperClipOutlined,
+  ThunderboltOutlined,
+  UploadOutlined,
 } from '@ant-design/icons';
-import { Attachments, Sender } from '@ant-design/x';
 import { ApiError, createScan, type Skill } from '../api';
+import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
@@ -27,6 +28,10 @@ interface ComposerProps {
   blockedReason?: string;
   locked?: boolean;
   sendKey: SendKey;
+  /** 新会话挂入的项目编号；个人范围时不带。 */
+  scopeProjectId?: string;
+  /** 合一工作台：无附件的纯文本发送创建通用对话；失败时 reject。 */
+  onTextSubmit?: (text: string) => Promise<void>;
 }
 
 export function Composer({
@@ -42,6 +47,8 @@ export function Composer({
   blockedReason,
   locked = false,
   sendKey,
+  scopeProjectId,
+  onTextSubmit,
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [file, setFile] = useState<File | null>(null);
@@ -53,17 +60,13 @@ export function Composer({
   // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
   const idemKey = useRef(crypto.randomUUID());
   const lastSignature = useRef<string | null>(null);
-  const skillOptions = skills.map((item) => ({
-    value: item.id,
-    label: item.title,
-  }));
 
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
   const localIssue = invalidType ? '只支持 ZIP 压缩包' : oversize ? '文件超过 100 MiB 上限' : null;
   const blocked = Boolean(blockedReason) || locked;
   const sendDisabled = submitting || localIssue !== null || blocked
-    || (allowAttachment ? !file : !prompt.trim());
+    || (allowAttachment ? (!file && (!onTextSubmit || !prompt.trim())) : !prompt.trim());
   const bottomHint = blockedReason ?? (allowAttachment ? 'ZIP 最大 100 MiB，分析范围为整个快照' : '');
 
   const chooseFile = (selected: File | null) => {
@@ -90,7 +93,22 @@ export function Composer({
       return;
     }
     const zip = file;
-    if (!zip) return;
+    // 无附件的纯文本发送：附件驱动的模式二分——直接开始通用对话（LoopForge 式）。
+    if (!zip) {
+      const text = prompt.trim();
+      if (!text || !onTextSubmit) return;
+      setSubmitting(true);
+      setError(null);
+      try {
+        await onTextSubmit(text);
+        onPromptChange('');
+      } catch (err) {
+        setError(err instanceof Error && err.message ? err.message : '发送失败，请重试');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
     setSubmitting(true);
     setError(null);
     const signature = `${zip.name}:${zip.size}:${zip.lastModified}:${prompt}:${selectedSkillIds.join(',')}`;
@@ -99,7 +117,7 @@ export function Composer({
       lastSignature.current = signature;
     }
     try {
-      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds);
+      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds, scopeProjectId);
       message.success('已提交，源码导入中');
       setFile(null);
       onAttachmentChange?.(false);
@@ -133,7 +151,7 @@ export function Composer({
 
   return (
     <div
-      className={`ms-composer ${dragging ? 'ms-composer--dragging' : ''}`}
+      className={`ms-composer${dragging ? ' ms-composer--dragging' : ''}`}
       onDragEnter={(event) => {
         if (!allowAttachment) return;
         event.preventDefault();
@@ -147,100 +165,112 @@ export function Composer({
       }}
       onDrop={handleDrop}
     >
-      <Sender
+      {file !== null && (
+        <div className="ms-composer-file" aria-label={`已选择压缩包 ${file.name}`}>
+          <span className="ms-composer-file-icon"><FileZipOutlined /></span>
+          <span className="ms-composer-file-body">
+            <span className="ms-composer-file-name">{file.name}</span>
+            <span className="ms-composer-file-meta ms-mono">
+              {Math.max(1, Math.round(file.size / 1024))} KB
+              {localIssue ? ` · ${localIssue}` : ''}
+            </span>
+          </span>
+          <button
+            type="button"
+            className="ms-composer-file-remove"
+            aria-label={`移除 ${file.name}`}
+            onClick={() => chooseFile(null)}
+          >
+            <CloseOutlined />
+          </button>
+        </div>
+      )}
+      <Input.TextArea
         value={prompt}
-        onChange={onPromptChange}
-        onSubmit={() => void submit()}
+        onChange={(event) => onPromptChange(event.target.value)}
         onKeyDown={handleKeyDown}
-        submitType={false}
         disabled={submitting || blocked}
         autoSize={{ minRows: 2, maxRows: 9 }}
+        variant="borderless"
         placeholder={allowAttachment
           ? '输入审查需求，或将 ZIP 源码包拖拽到此处…'
           : '补充审查重点，发送后基于同一快照再次审查'}
-        className="ms-composer-input"
-        classNames={{ input: 'ms-sender-input', footer: 'ms-sender-footer' }}
-        actions={false}
-        header={
-          file !== null && (
-            <Attachments
-              className="ms-composer-attachment"
-              items={[{
-                uid: '1',
-                name: file.name,
-                size: file.size,
-                status: 'done',
-                description: localIssue ?? undefined,
-              }]}
-              onRemove={() => chooseFile(null)}
-            />
-          )
-        }
-        footer={
-          <div className="ms-composer-toolbar">
-            <div className="ms-composer-tools">
-              {allowAttachment && (
-                <Tooltip title="添加 ZIP 源码包">
-                  <label
-                    aria-label="选择 ZIP 压缩包"
-                    className="ms-tool-button"
-                    tabIndex={0}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
-                        event.preventDefault();
-                        fileInput.current?.click();
-                      }
-                    }}
-                  >
-                    <PaperClipOutlined />
-                    <input
-                      ref={fileInput}
-                      type="file"
-                      accept=".zip"
-                      hidden
-                      onChange={(event) => {
-                        chooseFile(event.target.files?.[0] ?? null);
-                        event.target.value = '';
-                      }}
-                    />
-                  </label>
-                </Tooltip>
-              )}
-              <Select
-                mode="multiple"
-                size="small"
-                maxCount={3}
-                value={selectedSkillIds}
-                onChange={onSkillChange}
-                options={skillOptions}
-                placeholder="选用技能"
-                aria-label="选用 Agent 技能（最多三个）"
-                disabled={blocked}
-                className="ms-skill-select"
-                popupMatchSelectWidth={false}
-              />
-              <span className="ms-tool-chip ms-tool-chip--static">
-                {allowAttachment ? <LockOutlined /> : <FileZipOutlined />}
-                {allowAttachment ? '整个源码快照' : '快照已固定'}
-              </span>
-            </div>
-            <div className="ms-composer-send-area">
-              <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
-              <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : '发送'}>
-                <Button
-                  type="primary"
-                  className="ms-composer-send"
-                  icon={<ArrowUpOutlined />}
-                  disabled={sendDisabled}
-                  loading={submitting}
-                  aria-label="发送"
-                  onClick={() => void submit()}
-                />
-              </Tooltip>
-            </div>
-          </div>
-        }
+        aria-label="审查需求输入框"
+        className="ms-composer-area"
       />
+      <div className="ms-composer-toolbar">
+        {allowAttachment && (
+          <Tooltip title="添加 ZIP 源码包" placement="top">
+            <button
+              type="button"
+              className="ms-tool-pill"
+              aria-label="选择 ZIP 压缩包"
+              onClick={() => fileInput.current?.click()}
+            >
+              <UploadOutlined />
+              <input
+                ref={fileInput}
+                type="file"
+                accept=".zip"
+                hidden
+                onChange={(event) => {
+                  chooseFile(event.target.files?.[0] ?? null);
+                  event.target.value = '';
+                }}
+              />
+            </button>
+          </Tooltip>
+        )}
+        <Popover
+          trigger="click"
+          placement="topLeft"
+          arrow={false}
+          content={
+            <div className="ms-skill-pop">
+              <p className="ms-skill-pop-title">选用技能（最多三个）</p>
+              <Checkbox.Group
+                value={selectedSkillIds}
+                onChange={(values) => onSkillChange(values.map(String).slice(0, 3))}
+                className="ms-skill-pop-group"
+                disabled={blocked}
+              >
+                {skills.map((skill) => (
+                  <Checkbox key={skill.id} value={skill.id} className="ms-skill-pop-item">
+                    <span className="ms-skill-pop-name">{presetIcon(skill.icon_key)} {skill.title}</span>
+                    <span className="ms-skill-pop-desc">{skill.description}</span>
+                  </Checkbox>
+                ))}
+              </Checkbox.Group>
+            </div>
+          }
+        >
+          <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="选用 Agent 技能" disabled={blocked}>
+            <ThunderboltOutlined />
+            技能{selectedSkillIds.length > 0 ? ` ${selectedSkillIds.length}/3` : ''}
+          </button>
+        </Popover>
+        {!allowAttachment && (
+          <span className="ms-tool-chip ms-tool-chip--static">
+            <FileZipOutlined />
+            快照已固定
+          </span>
+        )}
+        <span className="ms-composer-spacer" />
+        {prompt.length > 0 && (
+          <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
+        )}
+        <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : '发送'} placement="top">
+          <button
+            type="button"
+            className="ms-composer-send"
+            aria-label="发送"
+            disabled={sendDisabled}
+            onClick={() => void submit()}
+          >
+            {submitting ? <span className="ms-composer-send-loading" /> : <ArrowUpOutlined />}
+          </button>
+        </Tooltip>
+      </div>
       {(localIssue || error) && (
         <Typography.Text type="danger" className="ms-composer-error" role="alert">
           {error ?? localIssue}

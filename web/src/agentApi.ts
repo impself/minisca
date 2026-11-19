@@ -87,8 +87,13 @@ function parseMessage(value: unknown): AgentMessage {
   };
 }
 
-export function createAgentSession(): Promise<AgentSession> {
-  return requestJSON<AgentSession>('/api/agent/sessions', { method: 'POST' }).then((body) => {
+// createAgentSession 新建一条空会话；projectId 非空时直接挂到该项目下。
+export function createAgentSession(projectId?: string): Promise<AgentSession> {
+  return requestJSON<AgentSession>('/api/agent/sessions', {
+    method: 'POST',
+    ...(projectId ? { body: JSON.stringify({ project_id: projectId }) } : {}),
+    headers: { 'Content-Type': 'application/json' },
+  }).then((body) => {
     if (typeof body.id !== 'string' || typeof body.title !== 'string') {
       throw new AgentApiError('invalid_response', '会话响应无效', 0);
     }

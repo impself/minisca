@@ -63,11 +63,13 @@ func scanAgentMessage(rows pgx.Rows) (AgentMessage, error) {
 }
 
 // CreateAgentSession 新建一条空会话；标题在首条用户消息落库时生成。
-func (s *Store) CreateAgentSession(ctx context.Context) (AgentSession, error) {
+// projectID 为 nil 时归属个人，否则挂在对应项目下。
+func (s *Store) CreateAgentSession(ctx context.Context, projectID *string) (AgentSession, error) {
 	var session AgentSession
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO agent_sessions DEFAULT VALUES
+		`INSERT INTO agent_sessions (project_id) VALUES ($1::uuid)
 		 RETURNING id::text, title, project_id::text, model_profile_id::text, created_at, updated_at`,
+		projectID,
 	).Scan(&session.ID, &session.Title, &session.ProjectID, &session.ModelProfileID,
 		&session.CreatedAt, &session.UpdatedAt)
 	if err != nil {

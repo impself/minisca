@@ -74,6 +74,19 @@ func (a api) createScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
 		return
 	}
+	// 可选项目归属：选中项目范围时新会话直接挂到该项目下。
+	var projectID *string
+	if id := c.PostForm("project_id"); id != "" {
+		if !validUUID(id) {
+			respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
+			return
+		}
+		if _, err := a.svc.Store.GetProject(c.Request.Context(), id); err != nil {
+			respondError(c, http.StatusBadRequest, "project_not_found", "项目不存在或已删除")
+			return
+		}
+		projectID = &id
+	}
 
 	path, err := saveUpload(file)
 	if err != nil {
@@ -94,6 +107,13 @@ func (a api) createScan(c *gin.Context) {
 	result, err := a.svc.ImportTask(c.Request.Context(), path, prompt, idem, skillIDs)
 	switch {
 	case err == nil:
+		// 归属在任务落库后单独写入：导入事务保持不变，幂等命中时同步为本次选择。
+		if projectID != nil {
+			if err := a.svc.Store.SetTaskProject(c.Request.Context(), result.Task.ID, projectID); err != nil {
+				respondInternal(c, err)
+				return
+			}
+		}
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")

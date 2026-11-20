@@ -63,7 +63,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans/:id/runs/:run_id/report.json", a.runDownload("json"))
 	r.GET("/api/scans/:id/runs/:run_id/report.md", a.runDownload("md"))
 	r.POST("/api/scans/:id/runs/:run_id/annotations", limitBody(), a.annotateRunItem)
-	r.GET("/api/scans/:id/evidence/:evidence_id", a.scanEvidence)
+	r.GET("/api/scans/:id/runs/:run_id/evidence/:evidence_id", a.scanEvidence)
 	r.POST("/api/agent/sessions", limitAgentBody(), a.createAgentSession)
 	r.GET("/api/agent/sessions", a.listAgentSessions)
 	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
@@ -199,6 +199,8 @@ type scanDetail struct {
 	ImportError    *string   `json:"import_error,omitzero"`
 	SnapshotDigest *string   `json:"snapshot_digest,omitzero"`
 	ProjectID      *string   `json:"project_id,omitzero"`
+	AnalyzePaths   []string  `json:"analyze_paths,omitempty"`
+	DenyReadPaths  []string  `json:"deny_read_paths,omitempty"`
 	FileCount      int       `json:"file_count,omitzero"`
 	Runs           []runItem `json:"runs"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -227,13 +229,15 @@ func (a api) scanDetails(c *gin.Context) {
 	}
 	// source_path 属于服务端内部信息，接口只返回摘要与文件数。
 	body := scanDetail{
-		ID:           details.Task.ID,
-		Goal:         details.Task.Goal,
-		ImportStatus: details.Task.ImportStatus,
-		ImportError:  details.Task.ImportError,
-		ProjectID:    details.Task.ProjectID,
-		Runs:         make([]runItem, 0, len(runs)),
-		CreatedAt:    details.Task.CreatedAt,
+		ID:            details.Task.ID,
+		Goal:          details.Task.Goal,
+		ImportStatus:  details.Task.ImportStatus,
+		ImportError:   details.Task.ImportError,
+		ProjectID:     details.Task.ProjectID,
+		AnalyzePaths:  details.Task.AnalyzePaths,
+		DenyReadPaths: details.Task.DenyReadPaths,
+		Runs:          make([]runItem, 0, len(runs)),
+		CreatedAt:     details.Task.CreatedAt,
 	}
 	if details.Task.ImportStatus == "ready" {
 		body.SnapshotDigest = details.Task.SourceDigest

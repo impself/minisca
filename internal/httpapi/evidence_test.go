@@ -28,8 +28,12 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := "package main\n"
+	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	sum := sha256.Sum256([]byte(content))
-	evID, err := svc.Store.RecordEvidence(t.Context(), store.Evidence{
+	evID, err := svc.Store.RecordEvidence(t.Context(), runID, store.Evidence{
 		SnapshotDigest: *task.SourceDigest,
 		Path:           "main.go",
 		StartLine:      1,
@@ -43,7 +47,7 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 	get := func(scan, evidence string) (int, string) {
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
-			"/api/scans/"+scan+"/evidence/"+evidence, nil))
+			"/api/scans/"+scan+"/runs/"+runID+"/evidence/"+evidence, nil))
 		return w.Code, w.Body.String()
 	}
 
@@ -101,6 +105,21 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		}
 		if code, _ := get(scanID, evID); code != http.StatusConflict {
 			t.Fatalf("漂移应 409: %d", code)
+		}
+	})
+
+	t.Run("同一快照的其他运行无法读取", func(t *testing.T) {
+		if _, err := svc.Store.FinishRunReport(t.Context(), runID, "completed", []byte(`{}`), nil); err != nil {
+			t.Fatal(err)
+		}
+		next, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/scans/"+scanID+"/runs/"+next+"/evidence/"+evID, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("得到 %d: %s", w.Code, w.Body.String())
 		}
 	})
 }

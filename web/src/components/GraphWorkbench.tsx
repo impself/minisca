@@ -141,6 +141,7 @@ export function GraphWorkbench({ scanId, report }: { scanId: string; report: Run
       <div className={`ms-graph-side ms-graph-side--right${rightOpen ? '' : ' ms-graph-side--closed'}`}>
         <GraphDetail
           scanId={scanId}
+          runId={report.run.id}
           candidate={candidate}
           activeRef={activeRef}
           onRefSelect={setActiveRef}

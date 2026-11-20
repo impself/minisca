@@ -195,9 +195,9 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, runID, svc, runCov, msg)
+			return s.handleRunFinish(ctx, scanID, runID, runCov, msg)
 		default:
-			return s.handleToolRequest(ctx, svc, snapshotDigest, runCov, msg)
+			return s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
 		}
 	}
 }
@@ -304,7 +304,7 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 // （注入单运行覆盖清单）、运行终态与唯一 run.finished 事件在同一事务保存；
 // 重复完成返回既有记录。stop_reason 不是 model_concluded 时按失败归档
 // （模型不可用、轮次用尽等中止不得标成功），报告与原因原样保留。
-func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.Service, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -312,50 +312,43 @@ func (s *Service) handleRunFinish(ctx context.Context, runID string, svc *tools.
 		// 终态已在 report.submit 保存；确认即可。
 		return map[string]any{"type": "run.finish.ack"}
 	}
+	type sourceRef struct {
+		EvidenceID string `json:"evidence_id"`
+		Path       string `json:"path"`
+		Start      int    `json:"start"`
+		End        int    `json:"end"`
+	}
+	type finding struct {
+		Refs []sourceRef `json:"refs"`
+	}
 	var report struct {
-		FormatVersion string `json:"format_version"`
-		StopReason    string `json:"stop_reason"`
-		Candidates    []struct {
-			Refs []struct {
-				Path  string `json:"path"`
-				Start int    `json:"start"`
-				End   int    `json:"end"`
-			} `json:"refs"`
-		} `json:"candidates"`
-		Excluded []struct {
-			Refs []struct {
-				Path  string `json:"path"`
-				Start int    `json:"start"`
-				End   int    `json:"end"`
-			} `json:"refs"`
-		} `json:"excluded"`
+		FormatVersion string            `json:"format_version"`
+		StopReason    string            `json:"stop_reason"`
+		Candidates    []finding         `json:"candidates"`
+		Excluded      []finding         `json:"excluded"`
+		OpenItems     []json.RawMessage `json:"open_items"`
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil ||
-		report.FormatVersion == "" || report.StopReason == "" {
-		return failResult("report requires format_version and stop_reason")
+		report.FormatVersion != "1" || report.StopReason == "" ||
+		report.Candidates == nil || report.Excluded == nil || report.OpenItems == nil {
+		return failResult("report requires version 1, stop_reason and result lists")
 	}
-	for i, cand := range report.Candidates {
-		// 无引用候选直接拒绝：引用核验的前提是存在可核验区间。
-		if len(cand.Refs) == 0 {
-			return failResult(fmt.Sprintf("candidate %d requires source references", i))
-		}
-		for _, ref := range cand.Refs {
-			if !svc.VerifyRef(ref.Path, ref.Start, ref.End) {
-				return failResult(fmt.Sprintf(
-					"candidate %d reference outside read evidence: %s %d-%d", i, ref.Path, ref.Start, ref.End))
+	for _, group := range []struct {
+		name  string
+		items []finding
+	}{{"candidate", report.Candidates}, {"excluded", report.Excluded}} {
+		for i, item := range group.items {
+			if len(item.Refs) == 0 {
+				return failResult(fmt.Sprintf("%s %d requires source references", group.name, i))
 			}
-		}
-	}
-	for i, item := range report.Excluded {
-		// 排除项同样必须引用已读取区间（排除理由要有可核对的保护
-		// 措施引用）；缺依据的疑点由 Python 侧降级为未决，不进排除列表。
-		if len(item.Refs) == 0 {
-			return failResult(fmt.Sprintf("excluded %d requires source references", i))
-		}
-		for _, ref := range item.Refs {
-			if !svc.VerifyRef(ref.Path, ref.Start, ref.End) {
-				return failResult(fmt.Sprintf(
-					"excluded %d reference outside read evidence: %s %d-%d", i, ref.Path, ref.Start, ref.End))
+			for _, ref := range item.Refs {
+				if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
+					return failResult(fmt.Sprintf("%s %d has an invalid source reference", group.name, i))
+				}
+				evidence, err := s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
+				if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
+					return failResult(fmt.Sprintf("%s %d reference outside run evidence", group.name, i))
+				}
 			}
 		}
 	}
@@ -414,7 +407,7 @@ func injectRunCoverage(report json.RawMessage, cov *tools.Coverage) (json.RawMes
 	return json.Marshal(doc)
 }
 
-func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest, runID string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
 	var tool string
 	if err := json.Unmarshal(msg["tool"], &tool); err != nil {
 		return failResult("bad tool name")
@@ -471,10 +464,7 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
-		if runCov != nil {
-			runCov.Record(result.Path, result.Start, result.End, result.TotalLines)
-		}
-		evidenceID, err := s.Store.RecordEvidence(ctx, store.Evidence{
+		evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
 			SnapshotDigest: snapshotDigest,
 			Path:           result.Path,
 			StartLine:      result.Start,
@@ -483,6 +473,9 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		})
 		if err != nil {
 			return failResult(err.Error())
+		}
+		if runCov != nil {
+			runCov.Record(result.Path, result.Start, result.End, result.TotalLines)
 		}
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "read",
 			"path": result.Path, "start": result.Start, "end": result.End,

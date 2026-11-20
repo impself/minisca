@@ -19,10 +19,11 @@ type evidenceBody struct {
 	Lines      []string `json:"lines"`
 }
 
-// scanEvidence 实现 GET /api/scans/{id}/evidence/{evidence_id}：按已登记
+// scanEvidence 按本次运行已登记的
 // 读取记录返回授权原文与行号。查询只读快照，不触发工具或模型。
 func (a api) scanEvidence(c *gin.Context) {
 	scanID := c.Param("id")
+	runID := c.Param("run_id")
 	evidenceID := c.Param("evidence_id")
 	if !validUUID(scanID) {
 		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
@@ -32,12 +33,16 @@ func (a api) scanEvidence(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_evidence_id", "证据编号须为 36 位 UUID")
 		return
 	}
-	ev, lines, total, err := a.svc.EvidenceDetail(c.Request.Context(), scanID, evidenceID)
+	if !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+		return
+	}
+	ev, lines, total, err := a.svc.EvidenceDetail(c.Request.Context(), scanID, runID, evidenceID)
 	switch {
 	case err == nil:
 	case errors.Is(err, app.ErrEvidenceUnavailable),
 		errors.Is(err, store.ErrEvidenceNotFound):
-		respondError(c, http.StatusNotFound, "evidence_not_found", "证据不存在或与该会话不匹配")
+		respondError(c, http.StatusNotFound, "evidence_not_found", "本次运行没有这条证据")
 		return
 	case errors.Is(err, app.ErrEvidenceDrift):
 		respondError(c, http.StatusConflict, "evidence_drift", "快照内容与取证登记不一致，原文不可回查")

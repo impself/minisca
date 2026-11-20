@@ -26,7 +26,7 @@ var ErrEvidenceDrift = errors.New("evidence snapshot drift")
 // 属于该会话的快照（跨快照按不可查处理，不泄露其他快照的存在性）；路径
 // 由 os.Root 约束在快照目录内，宿主绝对路径无法表达；文件摘要与登记值
 // 不一致返回漂移错误。切行语义与 tools.readLines 相同，保证行号对齐。
-func (s *Service) EvidenceDetail(ctx context.Context, taskID, evidenceID string) (store.Evidence, []string, int, error) {
+func (s *Service) EvidenceDetail(ctx context.Context, taskID, runID, evidenceID string) (store.Evidence, []string, int, error) {
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return store.Evidence{}, nil, 0, err
@@ -35,8 +35,11 @@ func (s *Service) EvidenceDetail(ctx context.Context, taskID, evidenceID string)
 		// 导入中/失败的会话没有快照，证据一律按不可查处理（404）。
 		return store.Evidence{}, nil, 0, ErrEvidenceUnavailable
 	}
-	ev, err := s.Store.GetEvidence(ctx, evidenceID)
-	if err != nil || ev.SnapshotDigest != *details.Task.SourceDigest {
+	ev, err := s.Store.GetEvidence(ctx, taskID, runID, evidenceID)
+	if err != nil {
+		return store.Evidence{}, nil, 0, err
+	}
+	if ev.SnapshotDigest != *details.Task.SourceDigest {
 		return store.Evidence{}, nil, 0, ErrEvidenceUnavailable
 	}
 	root, err := os.OpenRoot(filepath.FromSlash(*details.Task.SourcePath))

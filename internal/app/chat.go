@@ -91,7 +91,7 @@ func (s *Service) runAgentCall(ctx context.Context, sessionID string, client *ll
 		answer, sendErr = client.ChatTurns(ctx, turns)
 	}
 	if sendErr != nil {
-		return llm.Reply{Content: "未收到完整的模型回复，本次请求未自动重试。"}, "unknown"
+		return llm.Reply{Content: "未收到完整的模型回复，本次请求未自动重试。", Usage: answer.Usage}, "unknown"
 	}
 	return answer, "completed"
 }

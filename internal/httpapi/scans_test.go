@@ -19,6 +19,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/modelgate"
 	"github.com/impself/minisca/internal/store"
 	"github.com/jackc/pgx/v5"
 )
@@ -619,6 +620,14 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gate := modelgate.New(svc.Store.Pool())
+	decision, err := gate.Authorize(t.Context(), imported.Task.ID, runID, "scan-delete-1", "investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Complete(t.Context(), decision.CallID, new(3), new(1)); err != nil {
+		t.Fatal(err)
+	}
 
 	// 运行中不允许删除（409）。
 	busy := httptest.NewRecorder()
@@ -638,6 +647,12 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 	getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusNotFound)
 	if _, err := os.Stat(filepath.Join(svc.DataDir, "tasks", imported.Task.ID)); !os.IsNotExist(err) {
 		t.Fatalf("快照目录应已删除: %v", err)
+	}
+	var retained string
+	if err := svc.Store.Pool().QueryRow(t.Context(),
+		`SELECT status FROM model_calls WHERE call_id=$1::uuid AND run_id=$2::uuid`, decision.CallID, runID,
+	).Scan(&retained); err != nil || retained != "completed" {
+		t.Fatalf("审查调用应保留，得到 %q: %v", retained, err)
 	}
 
 	// 通用会话删除。

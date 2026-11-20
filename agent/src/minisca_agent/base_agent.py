@@ -1,11 +1,3 @@
-"""BaseAgent：模型驱动的调查循环、行动执行与报告组织。
-
-V1 行动协议：模型每轮回复一个 JSON 对象——actions（继续调查）或
-report（最终结论）。候选引用必须完全落在已成功读取的区间内（区间
-以 Go 返回的实际读取结果为准）；请求失败（未配置模型、发送失败等）、
-回复不可解析或轮次用尽时如实组织停止报告，不虚构候选。
-"""
-
 import json
 
 from . import protocol
@@ -46,6 +38,7 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 - 先用 tree 了解文件布局，再按目标 search/read；read 建议每次不超过 200 行。
 - search 结果超过一页时，返回的 from_path/from_line 是继续位置；下一次 search 带上这两个参数即可看到后续命中。
 - 候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行；排除项必须引用读到的保护措施。
+- 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可以提供证据。
 - 跨文件问题把链路写进 trace（含各文件的行号）。
 - 证据不足的问题写进 open_items，不要虚构候选；没有发现时 candidates 为空数组。
 - 路径与代码标识符保持英文原文，说明用中文。
@@ -183,6 +176,7 @@ class BaseAgent:
         span = {"path": str(result.get("path", "")),
                 "start": int(result.get("start", 0)),
                 "end": int(result.get("end", 0)),
+                "role": result["role"],
                 "evidence_id": str(result.get("evidence_id", ""))}
         self._read_spans.append(span)
         lines = result.get("lines") or []
@@ -191,7 +185,7 @@ class BaseAgent:
         note = ""
         if result.get("truncated"):
             note = f"\n（结果被截断，续读起始行：{result.get('continue_line')}）"
-        return (f"read {span['path']} {span['start']}-{span['end']}"
+        return (f"read {span['path']} {span['start']}-{span['end']} [{span['role']}]"
                 f"（共 {result.get('total_lines', '?')} 行，evidence {result.get('evidence_id', '')}）:\n"
                 f"{numbered}{note}")
 
@@ -272,6 +266,9 @@ class BaseAgent:
                 continue
             if not self._in_read_span(path, start, end):
                 demoted.append(f"候选「{title}」引用 {path}:{start}-{end} 未落在已读取区间，降级为未决")
+                continue
+            if not any(s["path"] == path and s["role"] == "primary" for s in self._read_spans):
+                demoted.append(f"候选「{title}」的位置不属于分析对象")
                 continue
             entry = {
                 "title": title,

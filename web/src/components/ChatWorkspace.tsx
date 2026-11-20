@@ -36,7 +36,6 @@ import { CopyButton } from './CopyButton';
 import type { CodeInspectionTarget } from './ReportView';
 import { ReportSwitcher, SnapshotBrowserPane, type ReportTab } from './ReportSwitcher';
 import { ExecutionTimeline } from './ExecutionTimeline';
-import { ReasoningBlock } from './ReasoningBlock';
 import { MsLoader } from './MsLoader';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
@@ -154,12 +153,6 @@ export function ChatWorkspace({
   const [prompt, setPrompt] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
-  const [liveStream, setLiveStream] = useState<{
-    callId: string;
-    reasoning: string;
-    content: string;
-    phase: 'thinking' | 'answering';
-  } | null>(null);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
   const [hasNewProgress, setHasNewProgress] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -242,10 +235,10 @@ export function ChatWorkspace({
     if (!element) return;
     if (stickToBottom.current) {
       element.scrollTop = element.scrollHeight;
-    } else if (importEvents.length > 0 || liveStream) {
+    } else if (importEvents.length > 0) {
       setHasNewProgress(true);
     }
-  }, [detail, importEvents.length, liveStream]);
+  }, [detail, importEvents.length]);
 
   const scanId = detail?.id;
   const terminalSeen = useRef(new Set<number>());
@@ -253,7 +246,6 @@ export function ChatWorkspace({
     if (!scanId) return;
     terminalSeen.current.clear();
     setImportEvents([]);
-    setLiveStream(null);
     setConn(null);
     const close = subscribeScanEvents(
       scanId,
@@ -263,9 +255,6 @@ export function ChatWorkspace({
             ? current
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
-        if (event.type === 'run.round' || event.type === 'run.finished' || event.type === 'run.failed') {
-          setLiveStream(null);
-        }
         if (
           ['import.completed', 'import.failed', 'scan.failed', 'run.finished', 'run.failed'].includes(event.type) &&
           !terminalSeen.current.has(event.seq)
@@ -275,22 +264,6 @@ export function ChatWorkspace({
         }
       },
       setConn,
-      (delta) => {
-        setLiveStream((current) => {
-          const sameCall = current && current.callId === delta.callId;
-          const baseReasoning = sameCall ? current.reasoning : '';
-          const baseContent = sameCall ? current.content : '';
-          const nextReasoning = baseReasoning + delta.reasoning;
-          const nextContent = baseContent + delta.content;
-          const nextPhase = delta.content ? 'answering' : (sameCall ? current.phase : 'thinking');
-          return {
-            callId: delta.callId,
-            reasoning: nextReasoning,
-            content: nextContent,
-            phase: nextPhase,
-          };
-        });
-      },
     );
     return close;
   }, [scanId]);
@@ -635,6 +608,8 @@ export function ChatWorkspace({
                       <div className="ms-user-content">
                         <div className="ms-message-file"><FileZipOutlined /> ZIP 源码快照</div>
                         <div className="ms-message-text">{goalText}</div>
+                        {detail.analyze_paths.length > 0 && <p>分析对象：{detail.analyze_paths.join('、')}</p>}
+                        {detail.deny_read_paths.length > 0 && <p>禁止读取：{detail.deny_read_paths.join('、')}</p>}
                       </div>
                     }
                     footer={<CopyButton text={goalText} label="复制需求" />}
@@ -736,9 +711,6 @@ export function ChatWorkspace({
                         const statusKey = typeof payload.status === 'string' ? payload.status : '';
                         const note = typeof payload.note === 'string' ? payload.note : '';
                         const errText = typeof payload.error === 'string' ? payload.error : '';
-                        const reasoningText = typeof payload.reasoning === 'string' && payload.reasoning.trim()
-                          ? payload.reasoning
-                          : (typeof payload.reasoning_excerpt === 'string' ? payload.reasoning_excerpt : '');
                         const actions = parseRoundActions(payload);
                         const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
                         const tokStr = usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number'
@@ -753,9 +725,6 @@ export function ChatWorkspace({
                               {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
                               <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
                             </div>
-                            {reasoningText && (
-                              <ReasoningBlock reasoning={reasoningText} />
-                            )}
                             {note && <p className="ms-round-note">{note}</p>}
                             {errText && <p className="ms-round-err">{errText}</p>}
                             {actions.length > 0 && (
@@ -794,30 +763,7 @@ export function ChatWorkspace({
                     </ol>
                   )}
 
-                  {liveStream && (
-                    <div className="ms-round-card ms-round-card--live">
-                      <div className="ms-round-card-head">
-                        <MsLoader kind="ring" small label="模型流式输出中" />
-                        <span className="ms-round-status">
-                          {liveStream.phase === 'thinking' ? '模型正在深度思考…' : '正在流式生成本轮决策…'}
-                        </span>
-                      </div>
-                      {(liveStream.reasoning || liveStream.phase === 'thinking') && (
-                        <ReasoningBlock
-                          reasoning={liveStream.reasoning}
-                          streaming={liveStream.phase === 'thinking'}
-                        />
-                      )}
-                      {liveStream.content && (
-                        <pre className="ms-mono ms-stream-preview">
-                          {liveStream.content}
-                          <span className="ms-stream-cursor" aria-hidden="true" />
-                        </pre>
-                      )}
-                    </div>
-                  )}
-
-                  {runInProgress && !liveStream && (
+                  {runInProgress && (
                     <div className="ms-stream-live-row">
                       <MsLoader kind="dots" label="审查调查中" />
                       <span>Agent 正在调取源码并验证上下文…</span>

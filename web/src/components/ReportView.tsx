@@ -153,12 +153,14 @@ export function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; 
 // 回查原文；无 evidence_id 时仍支持通过只读快照浏览查看对应文件位置。
 function RefLink({
   scanId,
+  runId,
   ref: item,
   active = false,
   onOpen,
   onInspectTarget,
 }: {
   scanId: string;
+  runId: string;
   ref: ReportRef;
   active?: boolean;
   onOpen: (selection: EvidenceSelection) => void;
@@ -197,7 +199,7 @@ function RefLink({
         onClick={async () => {
           setLoading(true);
           try {
-            const detail = await getEvidence(scanId, item.evidence_id!);
+            const detail = await getEvidence(scanId, runId, item.evidence_id!);
             onOpen({ detail, reference: item });
             onInspectTarget?.({
               path: detail.path,
@@ -503,6 +505,7 @@ function CandidateCard({
               <RefLink
                 key={i}
                 scanId={scanId}
+                runId={runId}
                 ref={ref}
                 active={isActive}
                 onOpen={onOpenRef}
@@ -907,6 +910,7 @@ export function ReportView({
                   <RefLink
                     key={idx}
                     scanId={scanId}
+                    runId={runId}
                     ref={ref}
                     onOpen={handleOpenRef}
                     onInspectTarget={onInspectTarget}

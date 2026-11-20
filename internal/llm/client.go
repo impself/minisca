@@ -260,16 +260,16 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 		}
 		if data == "[DONE]" {
 			if contentBuf.Len() == 0 {
-				return Reply{}, fmt.Errorf("llm stream completed without content")
+				return Reply{Usage: usage}, fmt.Errorf("llm stream completed without content")
 			}
 			return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), Usage: usage}, nil
 		}
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return Reply{}, fmt.Errorf("parse llm stream chunk: %w", err)
+			return Reply{Usage: usage}, fmt.Errorf("parse llm stream chunk: %w", err)
 		}
 		if chunk.Choices == nil && chunk.Usage == nil {
-			return Reply{}, fmt.Errorf("llm stream chunk has no choices or usage")
+			return Reply{Usage: usage}, fmt.Errorf("llm stream chunk has no choices or usage")
 		}
 		if chunk.Usage != nil {
 			usage = chunk.Usage
@@ -293,9 +293,9 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Reply{}, fmt.Errorf("read stream response: %w", err)
+		return Reply{Usage: usage}, fmt.Errorf("read stream response: %w", err)
 	}
-	return Reply{}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
+	return Reply{Usage: usage}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
 }
 
 func parseAPIError(statusCode int, body []byte) error {

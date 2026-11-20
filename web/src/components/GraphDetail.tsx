@@ -9,8 +9,9 @@ type DetailTab = 'detail' | 'evidence' | 'trace';
 // GraphDetail 是图谱右侧详情面板：候选五字段、证据原文（经证据接口
 // 懒加载，唯一允许的网络请求）与链路 Trace 时间轴。无 evidence_id 的
 // 引用渲染为不可点击的纯文本。
-export function GraphDetail({ scanId, candidate, activeRef, onRefSelect }: {
+export function GraphDetail({ scanId, runId, candidate, activeRef, onRefSelect }: {
   scanId: string;
+  runId: string;
   candidate: ReportCandidate | null;
   activeRef: ReportRef | null;
   onRefSelect: (ref: ReportRef) => void;
@@ -29,7 +30,7 @@ export function GraphDetail({ scanId, candidate, activeRef, onRefSelect }: {
     let cancelled = false;
     setEvidence(null);
     setEvidenceError(null);
-    getEvidence(scanId, id)
+    getEvidence(scanId, runId, id)
       .then((detail) => {
         if (!cancelled) setEvidence(detail);
       })
@@ -39,7 +40,7 @@ export function GraphDetail({ scanId, candidate, activeRef, onRefSelect }: {
     return () => {
       cancelled = true;
     };
-  }, [scanId, activeRef?.evidence_id]);
+  }, [scanId, runId, activeRef?.evidence_id]);
 
   // 选中引用即切到证据页签；换候选回到详情页签。
   useEffect(() => {

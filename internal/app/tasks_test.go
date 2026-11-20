@@ -12,17 +12,18 @@ import (
 	"testing"
 
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 	"github.com/jackc/pgx/v5"
 )
 
 func TestImportTaskIntegration(t *testing.T) {
 	service := newTestService(t)
 	archive := writeSourceZip(t)
-	first, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "检查源码导入"})
+	first, err := service.ImportTask(t.Context(), archive, ScanInput{Goal: "检查源码导入"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "重复导入同一文件"})
+	second, err := service.ImportTask(t.Context(), archive, ScanInput{Goal: "重复导入同一文件"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestImportFailureIntegration(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "检查无效压缩包"})
+	result, err := service.ImportTask(t.Context(), archive, ScanInput{Goal: "检查无效压缩包"})
 	if err == nil || result.Task.ID == "" {
 		t.Fatalf("导入失败应返回错误与任务编号：%+v，%v", result, err)
 	}
@@ -92,6 +93,38 @@ func TestTaskDetailsIntegration(t *testing.T) {
 	}
 	if _, err := service.TaskDetails(t.Context(), "00000000-0000-0000-0000-000000000000"); !errors.Is(err, store.ErrTaskNotFound) {
 		t.Fatalf("应返回任务不存在：%v", err)
+	}
+}
+
+func TestPersistedScopeIntegration(t *testing.T) {
+	service := newTestService(t)
+	ctx := t.Context()
+	archive := writeSourceZip(t)
+	imported, err := service.ImportTask(ctx, archive, ScanInput{
+		Key: "restricted-scan", Scope: tools.Scope{DenyRead: []string{"main.go"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := imported.Task
+	source, err := service.SourceTools(ctx, task.ID, tools.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if _, err := source.Read("main.go", 1, 1); !errors.Is(err, tools.ErrReadDenied) {
+		t.Fatalf("应拒绝读取禁止路径：%v", err)
+	}
+	if _, err := service.BrowseFile(ctx, task.ID, "main.go"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("快照浏览应隐藏禁止路径：%v", err)
+	}
+	if _, err := service.ImportTask(ctx, archive, ScanInput{Key: "restricted-scan"}); !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("提交键不得匹配不同范围：%v", err)
+	}
+	if _, err := service.ImportTask(ctx, archive, ScanInput{Scope: tools.Scope{
+		DenyRead: []string{"missing.go"},
+	}}); !errors.Is(err, tools.ErrInvalidScope) {
+		t.Fatalf("应拒绝不存在的禁止路径：%v", err)
 	}
 }
 

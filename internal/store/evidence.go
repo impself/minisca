@@ -20,14 +20,21 @@ type Evidence struct {
 }
 
 // RecordEvidence 登记一次读取，返回 evidence_id；同一快照同一区间幂等。
-func (s *Store) RecordEvidence(ctx context.Context, e Evidence) (string, error) {
+func (s *Store) RecordEvidence(ctx context.Context, runID string, e Evidence) (string, error) {
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO evidence_reads (snapshot_digest, path, start_line, end_line, content_sha256)
-		 VALUES ($1, $2, $3, $4, $5)
-		 ON CONFLICT (snapshot_digest, path, start_line, end_line)
-		 DO UPDATE SET content_sha256 = EXCLUDED.content_sha256
-		 RETURNING evidence_id::text`,
-		e.SnapshotDigest, e.Path, e.StartLine, e.EndLine, e.ContentSHA256,
+		`WITH evidence AS (
+			INSERT INTO evidence_reads (snapshot_digest, path, start_line, end_line, content_sha256)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (snapshot_digest, path, start_line, end_line)
+			DO UPDATE SET content_sha256 = EXCLUDED.content_sha256
+			RETURNING evidence_id
+		), associated AS (
+			INSERT INTO run_evidence (run_id, evidence_id)
+			SELECT NULLIF($6, '')::uuid, evidence_id FROM evidence WHERE $6 <> ''
+			ON CONFLICT DO NOTHING
+		)
+		SELECT evidence_id::text FROM evidence`,
+		e.SnapshotDigest, e.Path, e.StartLine, e.EndLine, e.ContentSHA256, runID,
 	)
 	var id string
 	if err := row.Scan(&id); err != nil {
@@ -37,10 +44,14 @@ func (s *Store) RecordEvidence(ctx context.Context, e Evidence) (string, error) 
 }
 
 // GetEvidence 按编号回查；不存在返回 ErrEvidenceNotFound。
-func (s *Store) GetEvidence(ctx context.Context, evidenceID string) (Evidence, error) {
+func (s *Store) GetEvidence(ctx context.Context, scanID, runID, evidenceID string) (Evidence, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT evidence_id::text, snapshot_digest, path, start_line, end_line, content_sha256
-		 FROM evidence_reads WHERE evidence_id = $1::uuid`, evidenceID,
+		`SELECT e.evidence_id::text, e.snapshot_digest, e.path, e.start_line, e.end_line, e.content_sha256
+		 FROM run_evidence re
+		 JOIN review_runs r ON r.id = re.run_id
+		 JOIN evidence_reads e ON e.evidence_id = re.evidence_id AND e.snapshot_digest = r.snapshot_digest
+		 WHERE r.task_id = $1::uuid AND re.run_id = $2::uuid AND re.evidence_id = $3::uuid`,
+		scanID, runID, evidenceID,
 	)
 	var e Evidence
 	err := row.Scan(&e.ID, &e.SnapshotDigest, &e.Path, &e.StartLine, &e.EndLine, &e.ContentSHA256)

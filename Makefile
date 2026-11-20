@@ -25,7 +25,8 @@ fmt-check:
 	$(if $(strip $(shell gofmt -l ./cmd ./internal)),$(error Go files require gofmt),$(info gofmt OK))
 
 agent-check:
-	cd agent && uv run --locked python -m compileall -q src
+	cd agent && uv run --locked python -m compileall -q src tests
+	cd agent && uv run --locked python -B -m unittest discover -s tests
 
 web-check:
 	cd web && npm run typecheck

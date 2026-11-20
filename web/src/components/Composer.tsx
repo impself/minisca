@@ -22,18 +22,6 @@ const scopeTemplates = [
     snippet: '重点检查身份认证、权限校验与敏感操作越权风险。',
   },
   {
-    key: 'analyze-dir',
-    label: '限定分析模块（允许辅助取证）',
-    desc: '只对指定目录形成结论，可读取其他文件核对调用与保护',
-    snippet: '只分析 src/ 目录（可读取其他相关文件作为调用链或保护措施的辅助证据）。',
-  },
-  {
-    key: 'deny-dir',
-    label: '禁止读取指定目录',
-    desc: '工具严格拒绝对禁止路径的访问，缺失材料记为未决',
-    snippet: '禁止读取 private/ 与 test/ 目录。',
-  },
-  {
     key: 'trace-sink',
     label: '跨文件污点与输入验证',
     desc: '核查入口参数到执行汇聚点的传递路径与已有净化保护',
@@ -87,6 +75,8 @@ export function Composer({
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scopePopOpen, setScopePopOpen] = useState(false);
+  const [analyzePaths, setAnalyzePaths] = useState('');
+  const [denyReadPaths, setDenyReadPaths] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
 
@@ -105,9 +95,11 @@ export function Composer({
   const oversize = file !== null && file.size > maxZipBytes;
   const localIssue = invalidType ? '只支持 ZIP 压缩包' : oversize ? '文件超过 100 MiB 上限' : null;
   const blocked = Boolean(blockedReason) || locked;
+  const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim());
   const sendDisabled = submitting || localIssue !== null || blocked
-    || (allowAttachment ? (!file && (!onTextSubmit || !prompt.trim())) : !prompt.trim());
-  const bottomHint = blockedReason ?? (allowAttachment ? 'ZIP 最大 100 MiB，默认分析并可读取整个快照' : '');
+    || (allowAttachment ? (!file && (hasSourceScope || !onTextSubmit || !prompt.trim())) : !prompt.trim());
+  const bottomHint = blockedReason ?? (hasSourceScope ? '已填写限定路径，上传 ZIP 时提交'
+    : allowAttachment ? 'ZIP 最大 100 MiB，默认分析并可读取整个快照' : '');
 
   const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
 
@@ -161,15 +153,21 @@ export function Composer({
     }
     setSubmitting(true);
     setError(null);
-    const signature = `${zip.name}:${zip.size}:${zip.lastModified}:${prompt}:${selectedSkillIds.join(',')}`;
+    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths]);
     if (lastSignature.current !== signature) {
       idemKey.current = crypto.randomUUID();
       lastSignature.current = signature;
     }
     try {
-      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds, scopeProjectId);
+      const toPaths = (value: string) => value.split('\n').map((path) => path.trim()).filter(Boolean);
+      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds, scopeProjectId, {
+        analyze: toPaths(analyzePaths),
+        denyRead: toPaths(denyReadPaths),
+      });
       message.success('已提交，源码导入中');
       setFile(null);
+      setAnalyzePaths('');
+      setDenyReadPaths('');
       onAttachmentChange?.(false);
       onPromptChange('');
       lastSignature.current = null;
@@ -301,7 +299,25 @@ export function Composer({
           onOpenChange={setScopePopOpen}
           content={
             <div className="ms-scope-pop">
-              <p className="ms-skill-pop-title">插入审查范围与目标模板</p>
+              <p className="ms-skill-pop-title">审查范围与目标</p>
+              {allowAttachment && (
+                <>
+                  <Input.TextArea
+                    aria-label="分析对象"
+                    placeholder="分析对象：每行一个相对路径"
+                    rows={2}
+                    value={analyzePaths}
+                    onChange={(event) => setAnalyzePaths(event.target.value)}
+                  />
+                  <Input.TextArea
+                    aria-label="禁止读取"
+                    placeholder="禁止读取：每行一个相对路径"
+                    rows={2}
+                    value={denyReadPaths}
+                    onChange={(event) => setDenyReadPaths(event.target.value)}
+                  />
+                </>
+              )}
               <div className="ms-scope-pop-list">
                 {scopeTemplates.map((tpl) => (
                   <button
@@ -321,11 +337,11 @@ export function Composer({
           <button
             type="button"
             className="ms-tool-pill ms-tool-pill--text"
-            aria-label="插入范围与审查模板"
+            aria-label="设置审查范围与目标"
             disabled={blocked}
           >
             <AimOutlined />
-            范围模板
+            审查范围
           </button>
         </Popover>
         <Popover

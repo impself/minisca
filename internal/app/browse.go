@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 
+	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workspace"
 )
 
@@ -19,7 +21,11 @@ func (s *Service) SnapshotFiles(ctx context.Context, taskID string) ([]workspace
 	if details.Task.ImportStatus != "ready" {
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotReady, taskID)
 	}
-	return details.Files, nil
+	scope := tools.Scope{DenyRead: details.Task.DenyReadPaths}
+	return slices.DeleteFunc(details.Files, func(file workspace.FileEntry) bool {
+		allowed, _ := scope.ReadAccess(file.Path)
+		return !allowed
+	}), nil
 }
 
 // BrowseFile 只读浏览快照文件内容：按清单定位、整读并按行返回。
@@ -31,6 +37,10 @@ func (s *Service) BrowseFile(ctx context.Context, taskID, path string) ([]string
 	}
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil {
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotReady, taskID)
+	}
+	scope := tools.Scope{DenyRead: details.Task.DenyReadPaths}
+	if allowed, _ := scope.ReadAccess(path); !allowed {
+		return nil, os.ErrNotExist
 	}
 	known := false
 	for _, f := range details.Files {

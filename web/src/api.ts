@@ -21,6 +21,8 @@ export interface ScanDetail extends ScanItem {
   import_error?: string;
   snapshot_digest?: string;
   file_count?: number;
+  analyze_paths: string[];
+  deny_read_paths: string[];
   runs: ScanRun[];
 }
 
@@ -102,6 +104,8 @@ export function getScan(id: string): Promise<ScanDetail> {
       import_error: optionalString(data, 'import_error'),
       snapshot_digest: optionalString(data, 'snapshot_digest'),
       file_count: typeof data.file_count === 'number' ? data.file_count : undefined,
+      analyze_paths: parseScopePaths(data.analyze_paths),
+      deny_read_paths: parseScopePaths(data.deny_read_paths),
       runs: data.runs.map((run) => {
         if (!isObject(run)) throw new ApiError('invalid_response', '运行字段无效', 0);
         return {
@@ -114,6 +118,14 @@ export function getScan(id: string): Promise<ScanDetail> {
       }),
     };
   });
+}
+
+function parseScopePaths(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((path): path is string => typeof path === 'string')) {
+    throw new ApiError('invalid_response', '审查范围路径无效', 0);
+  }
+  return value;
 }
 
 export interface CreateScanResult {
@@ -129,6 +141,7 @@ export async function createScan(
   idempotencyKey: string,
   skillIds: string[] = [],
   projectId?: string,
+  sourceScope?: { analyze: string[]; denyRead: string[] },
 ): Promise<CreateScanResult> {
   const form = new FormData();
   form.append('archive', archive);
@@ -141,6 +154,8 @@ export async function createScan(
   if (projectId) {
     form.append('project_id', projectId);
   }
+  sourceScope?.analyze.forEach((path) => form.append('analyze_paths', path));
+  sourceScope?.denyRead.forEach((path) => form.append('deny_read_paths', path));
   const resp = await fetch('/api/scans', {
     method: 'POST',
     headers: { 'Idempotency-Key': idempotencyKey },
@@ -300,9 +315,9 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
 }
 
 // getEvidence 按证据编号回查授权原文与行号。
-export async function getEvidence(scanId: string, evidenceId: string): Promise<EvidenceDetail> {
+export async function getEvidence(scanId: string, runId: string, evidenceId: string): Promise<EvidenceDetail> {
   return getJSON(
-    `/api/scans/${encodeURIComponent(scanId)}/evidence/${encodeURIComponent(evidenceId)}`,
+    `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/evidence/${encodeURIComponent(evidenceId)}`,
     (data) => {
       if (!isObject(data) || typeof data.path !== 'string' || !Array.isArray(data.lines)) {
         throw new ApiError('invalid_response', '证据响应无效', 0);

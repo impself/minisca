@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/impself/minisca/internal/tools"
 )
@@ -19,6 +20,10 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil {
 		return nil, fmt.Errorf("任务 %s 的源码尚未就绪", taskID)
 	}
+	if len(details.Task.AnalyzePaths) > 0 {
+		scope.Analyze = details.Task.AnalyzePaths
+	}
+	scope.DenyRead = slices.Concat(details.Task.DenyReadPaths, scope.DenyRead)
 	root, err := os.OpenRoot(filepath.FromSlash(*details.Task.SourcePath))
 	if err != nil {
 		return nil, err

@@ -17,7 +17,7 @@ func TestReviewExportIntegration(t *testing.T) {
 	st := &Store{pool: pool}
 	ctx := context.Background()
 
-	task, err := st.CreateTask(ctx, "导出测试", nil, nil)
+	task, err := st.CreateTask(ctx, TaskInput{Goal: "导出测试"})
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
 	}
@@ -89,7 +89,7 @@ func TestReviewExportIntegration(t *testing.T) {
 	}
 
 	t.Run("empty ledger exports empty array", func(t *testing.T) {
-		task2, err := st.CreateTask(ctx, "空账本导出", nil, nil)
+		task2, err := st.CreateTask(ctx, TaskInput{Goal: "空账本导出"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}

@@ -76,9 +76,6 @@ func (a api) scanEvents(c *gin.Context) {
 		case <-poll.C:
 			events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
 			if err != nil {
-				// 事件查询失败说明读取端出了问题，静默重试会让连接
-				// 假装"实时"却推不出任何事件。记录原因并终止流，
-				// 由浏览器重连机制恢复。
 				log.Printf("sse: query events of %s after %d: %v", id, after, err)
 				return
 			}
@@ -96,16 +93,16 @@ func (a api) scanEvents(c *gin.Context) {
 func writeSSE(c *gin.Context, e store.Event) error {
 	payload := e.Payload
 	if e.Type == "run.round" {
-		// 历史保存的轮次事件可能带 reasoning_excerpt（内部推理不对外
-		// 展示）；发送前剔除，已存内容不改写。
-		var m map[string]any
-		if json.Unmarshal(payload, &m) == nil {
-			if _, ok := m["reasoning_excerpt"]; ok {
-				delete(m, "reasoning_excerpt")
-				if cleaned, err := json.Marshal(m); err == nil {
-					payload = cleaned
-				}
-			}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			return err
+		}
+		delete(fields, "reasoning")
+		delete(fields, "reasoning_excerpt")
+		var err error
+		payload, err = json.Marshal(fields)
+		if err != nil {
+			return err
 		}
 	}
 	data, err := json.Marshal(map[string]any{

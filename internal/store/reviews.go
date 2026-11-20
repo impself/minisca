@@ -52,9 +52,12 @@ var ErrRunAlreadyRunning = errors.New("run already in progress for task")
 // ErrRunAlreadyRunning。
 func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string) (string, error) {
 	var id string
-	err := s.pool.QueryRow(ctx, `INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id)
-		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid FROM tasks
-		WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id`,
+	err := s.pool.QueryRow(ctx, `WITH task AS (
+			UPDATE tasks SET start_pending=false
+			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
+		)
+		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id)
+		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid FROM task RETURNING id`,
 		task, digest, model, focus, parentRunID).Scan(&id)
 	if err != nil {
 		// running 状态上的部分唯一索引是并发提交的最终防线（23505）。

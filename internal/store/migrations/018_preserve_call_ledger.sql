@@ -1,0 +1,3 @@
+ALTER TABLE model_calls DROP CONSTRAINT model_calls_scan_id_fkey;
+ALTER TABLE model_calls DROP CONSTRAINT model_calls_run_id_fkey;
+ALTER TABLE agent_model_calls DROP CONSTRAINT agent_model_calls_session_id_fkey;

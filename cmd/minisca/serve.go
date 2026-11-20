@@ -53,6 +53,9 @@ func runServe(args []string) error {
 	if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
 		return err
 	}
+	if err := st.RecoverInterruptedAgentCalls(ctx); err != nil {
+		return err
+	}
 	// 自动执行背景：上传导入成功后创建运行并启动 Python。
 	svc.SetAutoRun(true)
 	server := &http.Server{

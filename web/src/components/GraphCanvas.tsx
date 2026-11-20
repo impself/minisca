@@ -292,10 +292,21 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
           {layout.fileNodes.map((file) => (
             <g
               key={file.path}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedFile === file.path}
+              aria-label={`文件 ${file.path}${file.candidateCount > 0 ? `，${file.candidateCount} 条候选` : ''}`}
               className={`ms-gc-node${fileDimmed(file.path) ? ' ms-gc-dim' : ''}${selectedFile === file.path ? ' ms-gc-node--sel' : ''}`}
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectFile(selectedFile === file.path ? null : file.path);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelectFile(selectedFile === file.path ? null : file.path);
+                }
               }}
             >
               <rect x={file.x} y={file.y} width={FILE_W} height={file.h} rx={8} />
@@ -320,10 +331,21 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
           {layout.candNodes.map((cand) => (
             <g
               key={cand.index}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selectedCandidate === cand.index}
+              aria-label={`候选 #C${String(cand.index + 1).padStart(2, '0')} ${cand.title}，位于 ${cand.location}`}
               className={`ms-gc-node ms-gc-cand${candDimmed(cand.index) ? ' ms-gc-dim' : ''}${selectedCandidate === cand.index ? ' ms-gc-node--sel' : ''}`}
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectCandidate(selectedCandidate === cand.index ? null : cand.index);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  onSelectCandidate(selectedCandidate === cand.index ? null : cand.index);
+                }
               }}
             >
               <rect x={cand.x} y={cand.y} width={CAND_W} height={CAND_H} rx={8} />

@@ -1,6 +1,7 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import { type ComponentRef, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { App as AntApp, Checkbox, Input, Popover, Tooltip, Typography } from 'antd';
 import {
+  AimOutlined,
   ArrowUpOutlined,
   CloseOutlined,
   FileZipOutlined,
@@ -12,6 +13,33 @@ import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
+
+const scopeTemplates = [
+  {
+    key: 'focus-auth',
+    label: '重点检查认证与越权',
+    desc: '优先调查身份认证、会话校验与水平/垂直权限控制',
+    snippet: '重点检查身份认证、权限校验与敏感操作越权风险。',
+  },
+  {
+    key: 'analyze-dir',
+    label: '限定分析模块（允许辅助取证）',
+    desc: '只对指定目录形成结论，可读取其他文件核对调用与保护',
+    snippet: '只分析 src/ 目录（可读取其他相关文件作为调用链或保护措施的辅助证据）。',
+  },
+  {
+    key: 'deny-dir',
+    label: '禁止读取指定目录',
+    desc: '工具严格拒绝对禁止路径的访问，缺失材料记为未决',
+    snippet: '禁止读取 private/ 与 test/ 目录。',
+  },
+  {
+    key: 'trace-sink',
+    label: '跨文件污点与输入验证',
+    desc: '核查入口参数到执行汇聚点的传递路径与已有净化保护',
+    snippet: '重点追踪外部可控输入到文件、命令或数据库操作汇聚点的跨文件调用链与已有保护。',
+  },
+];
 
 interface ComposerProps {
   skills: Skill[];
@@ -32,6 +60,8 @@ interface ComposerProps {
   scopeProjectId?: string;
   /** 合一工作台：无附件的纯文本发送创建通用对话；失败时 reject。 */
   onTextSubmit?: (text: string) => Promise<void>;
+  /** 外部递增此计数时自动聚焦输入框（如点击未决项「补充审查」）。 */
+  focusSignal?: number;
 }
 
 export function Composer({
@@ -49,17 +79,27 @@ export function Composer({
   sendKey,
   scopeProjectId,
   onTextSubmit,
+  focusSignal = 0,
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scopePopOpen, setScopePopOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
+
   // 幂等键与提交内容绑定：相同内容重试复用原键（网络未知结果可取回原任务），
   // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
   const idemKey = useRef(crypto.randomUUID());
   const lastSignature = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (focusSignal > 0) {
+      textareaRef.current?.focus();
+    }
+  }, [focusSignal]);
 
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
@@ -67,12 +107,22 @@ export function Composer({
   const blocked = Boolean(blockedReason) || locked;
   const sendDisabled = submitting || localIssue !== null || blocked
     || (allowAttachment ? (!file && (!onTextSubmit || !prompt.trim())) : !prompt.trim());
-  const bottomHint = blockedReason ?? (allowAttachment ? 'ZIP 最大 100 MiB，分析范围为整个快照' : '');
+  const bottomHint = blockedReason ?? (allowAttachment ? 'ZIP 最大 100 MiB，默认分析并可读取整个快照' : '');
+
+  const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
 
   const chooseFile = (selected: File | null) => {
     setFile(selected);
     onAttachmentChange?.(selected !== null);
     setError(null);
+  };
+
+  const insertScopeTemplate = (snippet: string) => {
+    const trimmed = prompt.trimEnd();
+    const next = trimmed ? `${trimmed}\n${snippet}` : snippet;
+    onPromptChange(next);
+    setScopePopOpen(false);
+    textareaRef.current?.focus();
   };
 
   const submit = async () => {
@@ -93,7 +143,7 @@ export function Composer({
       return;
     }
     const zip = file;
-    // 无附件的纯文本发送：附件驱动的模式二分——直接开始通用对话（LoopForge 式）。
+    // 无附件的纯文本发送：附件驱动的模式二分——直接开始通用对话。
     if (!zip) {
       const text = prompt.trim();
       if (!text || !onTextSubmit) return;
@@ -185,16 +235,38 @@ export function Composer({
           </button>
         </div>
       )}
+      {selectedSkills.length > 0 && (
+        <div className="ms-composer-skills" aria-label="已选用的审查技能">
+          {selectedSkills.map((skill) => (
+            <Tooltip key={skill.id} title={skill.instructions}>
+              <span className="ms-composer-skill-pill">
+                {presetIcon(skill.icon_key)}
+                <span>{skill.title}</span>
+                {!blocked && (
+                  <button
+                    type="button"
+                    aria-label={`移除技能 ${skill.title}`}
+                    onClick={() => onSkillChange(selectedSkillIds.filter((id) => id !== skill.id))}
+                  >
+                    <CloseOutlined />
+                  </button>
+                )}
+              </span>
+            </Tooltip>
+          ))}
+        </div>
+      )}
       <Input.TextArea
+        ref={textareaRef}
         value={prompt}
         onChange={(event) => onPromptChange(event.target.value)}
         onKeyDown={handleKeyDown}
         disabled={submitting || blocked}
-        autoSize={{ minRows: 2, maxRows: 9 }}
+        autoSize={{ minRows: 2, maxRows: 8 }}
         variant="borderless"
         placeholder={allowAttachment
-          ? '输入审查需求，或将 ZIP 源码包拖拽到此处…'
-          : '补充审查重点，发送后基于同一快照再次审查'}
+          ? '输入审查重点、读取限制，或将 ZIP 源码包拖拽到此处…'
+          : '针对当前快照补充审查重点（如深挖某接口、核对保护措施）…'}
         aria-label="审查需求输入框"
         className="ms-composer-area"
       />
@@ -221,6 +293,41 @@ export function Composer({
             </button>
           </Tooltip>
         )}
+        <Popover
+          trigger="click"
+          placement="topLeft"
+          arrow={false}
+          open={scopePopOpen}
+          onOpenChange={setScopePopOpen}
+          content={
+            <div className="ms-scope-pop">
+              <p className="ms-skill-pop-title">插入审查范围与目标模板</p>
+              <div className="ms-scope-pop-list">
+                {scopeTemplates.map((tpl) => (
+                  <button
+                    key={tpl.key}
+                    type="button"
+                    className="ms-scope-pop-item"
+                    onClick={() => insertScopeTemplate(tpl.snippet)}
+                  >
+                    <span className="ms-skill-pop-name">{tpl.label}</span>
+                    <span className="ms-skill-pop-desc">{tpl.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          }
+        >
+          <button
+            type="button"
+            className="ms-tool-pill ms-tool-pill--text"
+            aria-label="插入范围与审查模板"
+            disabled={blocked}
+          >
+            <AimOutlined />
+            范围模板
+          </button>
+        </Popover>
         <Popover
           trigger="click"
           placement="topLeft"

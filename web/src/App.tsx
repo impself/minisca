@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Layout } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
-import { listScans, getScan, listProjects, setScanProject, ApiError, type Project, type ScanDetail, type ScanItem } from './api';
+import { listScans, getScan, deleteScan, listProjects, setScanProject, ApiError, type Project, type ScanDetail, type ScanItem } from './api';
 import {
   listAgentSessions,
   getAgentSession,
+  deleteAgentSession,
   setAgentSessionProject,
   AgentApiError,
   type AgentDetail,
@@ -23,8 +24,9 @@ import {
 import { HistorySidebar, type SidebarItem } from './components/HistorySidebar';
 import type { Scope } from './components/ScopeSelector';
 import { ScanHeader } from './components/ScanHeader';
-import { ChatWorkspace } from './components/ChatWorkspace';
+import { ChatWorkspace, type CarriedDraft } from './components/ChatWorkspace';
 import { AgentWorkspace } from './components/AgentWorkspace';
+import type { ReportTab } from './components/ReportSwitcher';
 import { CodeManager } from './components/CodeManager';
 import { TasksView } from './components/TasksView';
 import { SkillManager } from './components/SkillManager';
@@ -130,6 +132,11 @@ export default function App() {
     };
   }, []);
 
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [canvasOpen, setCanvasOpen] = useState(true);
+  const [canvasTab, setCanvasTab] = useState<ReportTab>('list');
+  const [carriedDraft, setCarriedDraft] = useState<CarriedDraft | null>(null);
+
   const selectScan = useCallback((id: string | null) => {
     const url = new URL(location.href);
     if (url.searchParams.get('scan') !== id || url.searchParams.has('agent')) {
@@ -140,6 +147,12 @@ export default function App() {
     }
     setSelectedId(id);
     setSelectedAgentId(null);
+    setSelectedRunId(null);
+    setCanvasTab('list');
+    setCanvasOpen(true);
+    if (id && window.innerWidth < 1360) {
+      setCollapsed(true);
+    }
   }, []);
 
   const selectAgent = useCallback((id: string | null) => {
@@ -328,6 +341,19 @@ export default function App() {
       void refreshScans(0);
     }
   }, [refreshAgentSessions, refreshScans]);
+
+  // 删除会话：成功后从当前列表刷新；若恰好正在查看该会话则退回欢迎态。
+  const deleteSession = useCallback(async (item: SidebarItem) => {
+    if (item.kind === 'agent') {
+      await deleteAgentSession(item.key);
+      if (selectedAgentId === item.key) selectScan(null);
+      void refreshAgentSessions(0);
+    } else {
+      await deleteScan(item.key);
+      if (selectedId === item.key) selectScan(null);
+      void refreshScans(0);
+    }
+  }, [refreshAgentSessions, refreshScans, selectScan, selectedAgentId, selectedId]);
   // 搜索与分页对两类会话同时生效：任一列表还有更多即显示「加载更多」。
   const unifiedSearch = useCallback((query: string) => {
     setSearchQuery(query);
@@ -341,6 +367,10 @@ export default function App() {
     void refreshAgentSessions(agentSessions?.length ?? 0);
   }, [refreshScans, refreshAgentSessions, scans, agentSessions]);
   const listBusy = listLoading || agentListLoading;
+  const readyScans = useMemo(
+    () => (scans ?? []).filter((item) => item.import_status === 'ready'),
+    [scans],
+  );
   const hasHistory = view === 'chat';
   const historyCollapsed = collapsed || !hasHistory;
   const railWidth = railExpanded ? layoutTokens.expandedRailWidth : layoutTokens.railWidth;
@@ -376,6 +406,7 @@ export default function App() {
               onNewSession={startNewSession}
               projects={projects}
               onMoveToProject={moveToProject}
+              onDeleteSession={deleteSession}
               onSearch={unifiedSearch}
               mode={mode}
               themePref={themePref}
@@ -403,6 +434,17 @@ export default function App() {
                   sidebarCollapsed={collapsed}
                   onToggleSidebar={() => setCollapsed((value) => !value)}
                   onOpenSettings={() => setSettingsOpen(true)}
+                  selectedRunId={selectedRunId}
+                  onSelectRun={(runId) => {
+                    setSelectedRunId(runId);
+                    setCanvasOpen(true);
+                  }}
+                  canvasOpen={canvasOpen}
+                  onToggleCanvas={() => setCanvasOpen((open) => !open)}
+                  onOpenSnapshotFiles={() => {
+                    setCanvasOpen(true);
+                    setCanvasTab('code');
+                  }}
                 />
               ) : <span />}
             </Layout.Header>
@@ -429,7 +471,20 @@ export default function App() {
                   scope={scope}
                   onScopeChange={setScope}
                   projects={projects}
-                  onSubmitted={(scanId) => {
+                  readyScans={readyScans}
+                  onSelectScan={selectScan}
+                  selectedRunId={selectedRunId}
+                  onSelectRunId={setSelectedRunId}
+                  canvasOpen={canvasOpen}
+                  onCanvasOpenChange={setCanvasOpen}
+                  canvasTab={canvasTab}
+                  onCanvasTabChange={setCanvasTab}
+                  carriedDraft={carriedDraft}
+                  onConsumeCarriedDraft={() => setCarriedDraft(null)}
+                  onSubmitted={(scanId, carry) => {
+                    if (carry) {
+                      setCarriedDraft({ scanId, prompt: carry.prompt, skillIds: carry.skillIds });
+                    }
                     void refreshScans();
                     selectScan(scanId);
                   }}
@@ -447,6 +502,10 @@ export default function App() {
                     setView('chat');
                     void refreshScans();
                     selectScan(scanId);
+                  }}
+                  onDeletedScan={(scanId) => {
+                    if (selectedId === scanId) selectScan(null);
+                    void refreshScans(0);
                   }}
                 />
               )}

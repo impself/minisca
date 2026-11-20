@@ -57,6 +57,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.DELETE("/api/skills/:skill_id", a.deleteSkill)
 	r.GET("/api/tools", a.listTools)
 	r.GET("/api/scans/:id", a.scanDetails)
+	r.DELETE("/api/scans/:id", a.deleteScan)
 	r.GET("/api/scans/:id/events", a.scanEvents)
 	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
 	r.GET("/api/scans/:id/runs/:run_id/report.json", a.runDownload("json"))
@@ -66,6 +67,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/agent/sessions", limitAgentBody(), a.createAgentSession)
 	r.GET("/api/agent/sessions", a.listAgentSessions)
 	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
+	r.DELETE("/api/agent/sessions/:id", a.deleteAgentSession)
 	r.POST("/api/agent/sessions/:id/messages", limitAgentBody(), a.sendAgentMessage)
 	r.GET("/api/agent/sessions/:id/events", a.agentSessionEvents)
 	r.GET("/api/projects", a.listProjects)
@@ -391,4 +393,23 @@ func (a api) annotateRunItem(c *gin.Context) {
 		return
 	}
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
+}
+
+func (a api) deleteScan(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	err := a.svc.DeleteScan(c.Request.Context(), id)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
+	case errors.Is(err, store.ErrTaskRunning):
+		respondError(c, http.StatusConflict, "scan_running", "导入或审查进行中，请等待完成后再删除")
+	default:
+		respondInternal(c, err)
+	}
 }

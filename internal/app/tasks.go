@@ -84,34 +84,40 @@ type TaskDetails struct {
 	Files []workspace.FileEntry
 }
 
+type ScanInput struct {
+	Goal     string
+	Key      string
+	SkillIDs []string
+	Scope    tools.Scope
+}
+
 // ErrIdempotencyConflict 表示提交键已绑定不同内容（摘要不一致），拒绝新任务。
 var ErrIdempotencyConflict = errors.New("idempotency key conflict")
 
-// Idempotency 是一次提交的幂等身份：Key 来自 Idempotency-Key 头，
-// ContentDigest 由压缩包字节与需求原文计算。
-type Idempotency struct {
-	Key           string
-	ContentDigest string
-}
-
 // ImportTask 导入源码并创建任务。skillIDs 选用的 Agent 技能：goal 保存
 // 用户原文供展示，技能指令在自动执行时并入 Agent 执行目标。
-func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Idempotency, skillIDs []string) (ImportResult, error) {
-	composed, err := s.ComposeGoalWithSkills(ctx, goal, skillIDs)
+func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInput) (ImportResult, error) {
+	composed, err := s.ComposeGoalWithSkills(ctx, input.Goal, input.SkillIDs)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	var key, digest *string
-	if idem != nil {
-		key, digest = &idem.Key, &idem.ContentDigest
+	taskInput := store.TaskInput{Goal: input.Goal, AnalyzePaths: input.Scope.Analyze,
+		DenyReadPaths: input.Scope.DenyRead, StartPending: s.autoRun}
+	if input.Key != "" {
+		digest, err := contentDigest(zipPath, input)
+		if err != nil {
+			return ImportResult{}, err
+		}
+		taskInput.IdempotencyKey = &input.Key
+		taskInput.ContentDigest = &digest
 	}
-	task, err := s.Store.CreateTask(ctx, goal, key, digest)
+	task, err := s.Store.CreateTask(ctx, taskInput)
 	if errors.Is(err, store.ErrDuplicateTaskKey) {
-		existing, gerr := s.Store.GetTaskByIdempotencyKey(ctx, *key)
+		existing, gerr := s.Store.GetTaskByIdempotencyKey(ctx, input.Key)
 		if gerr != nil {
 			return ImportResult{}, gerr
 		}
-		if existing.ContentDigest == nil || *existing.ContentDigest != *digest {
+		if existing.ContentDigest == nil || *existing.ContentDigest != *taskInput.ContentDigest {
 			return ImportResult{Task: existing}, ErrIdempotencyConflict
 		}
 		// 幂等命中：返回原任务，不重复导入、不新增执行。
@@ -123,6 +129,13 @@ func (s *Service) ImportTask(ctx context.Context, zipPath, goal string, idem *Id
 	taskDir := filepath.Join(s.DataDir, "tasks", task.ID)
 	snap, err := publishSnapshot(zipPath, taskDir)
 	if err != nil {
+		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	}
+	paths := make([]string, 0, len(snap.Files))
+	for _, file := range snap.Files {
+		paths = append(paths, file.Path)
+	}
+	if err := input.Scope.Validate(paths); err != nil {
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
 	}
 	sourcePath := filepath.ToSlash(filepath.Join(taskDir, "source"))
@@ -146,6 +159,9 @@ func (s *Service) autoExecute(taskID, digest, composedGoal string) {
 		coalesceStr(s.ModelName, "auto-run"), "", "")
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
+		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
+			log.Printf("auto execute: record startup failure for %s: %v", taskID, saveErr)
+		}
 		return
 	}
 	s.executeRun(taskID, composedGoal, runID)
@@ -262,4 +278,18 @@ func (s *Service) failImport(ctx context.Context, id, taskDir string, cause erro
 		return errors.Join(cause, fmt.Errorf("清理任务 %s 的导入目录失败：%w", id, err))
 	}
 	return fmt.Errorf("导入任务 %s 失败：%w", id, cause)
+}
+
+// DeleteScan 删除审查会话的持久记录，并清理磁盘上的快照目录。
+func (s *Service) DeleteScan(ctx context.Context, id string) error {
+	if err := s.Store.DeleteTask(ctx, id); err != nil {
+		return err
+	}
+	if s.DataDir != "" {
+		taskDir := filepath.Join(s.DataDir, "tasks", id)
+		if err := os.RemoveAll(taskDir); err != nil {
+			log.Printf("delete scan %s: remove dir %s: %v", id, taskDir, err)
+		}
+	}
+	return nil
 }

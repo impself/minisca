@@ -28,6 +28,7 @@ type AgentMessage struct {
 	SessionID string    `json:"session_id"`
 	Role      string    `json:"role"`
 	Content   string    `json:"content"`
+	Reasoning string    `json:"reasoning,omitzero"`
 	Status    string    `json:"status"`
 	RequestID string    `json:"-"`
 	CallID    *string   `json:"call_id,omitzero"`
@@ -51,12 +52,12 @@ var (
 	ErrDuplicateAgentRequest = errors.New("duplicate agent request")
 )
 
-const agentMessageColumns = `id::text, seq, session_id::text, role, content, status, request_id, call_id::text, created_at`
+const agentMessageColumns = `id::text, seq, session_id::text, role, content, reasoning, status, request_id, call_id::text, created_at`
 
 func scanAgentMessage(rows pgx.Rows) (AgentMessage, error) {
 	var m AgentMessage
 	if err := rows.Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
-		&m.Status, &m.RequestID, &m.CallID, &m.CreatedAt); err != nil {
+		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt); err != nil {
 		return AgentMessage{}, fmt.Errorf("scan agent message: %w", err)
 	}
 	return m, nil
@@ -200,7 +201,7 @@ func (s *Store) AgentMessageByRequest(ctx context.Context, sessionID, requestID,
 		`SELECT `+agentMessageColumns+` FROM agent_messages
 		 WHERE session_id=$1::uuid AND request_id=$2 AND role=$3`, sessionID, requestID, role,
 	).Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
-		&m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
+		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentMessage{}, fmt.Errorf("%w: request %s", ErrAgentMessageNotFound, requestID)
 	}
@@ -210,106 +211,74 @@ func (s *Store) AgentMessageByRequest(ctx context.Context, sessionID, requestID,
 	return m, nil
 }
 
-// InsertAgentUserMessage 落库用户消息并生成会话标题。request_id 冲突时
-// inserted=false，调用方按重复提交回读原结果，不新建消息。
-func (s *Store) InsertAgentUserMessage(ctx context.Context, sessionID, content, requestID string) (AgentMessage, bool, error) {
-	var m AgentMessage
-	err := s.pool.QueryRow(ctx,
+// StartAgentCall 同时保存用户消息和调用记录。空 call_id 表示重复提交。
+func (s *Store) StartAgentCall(ctx context.Context, sessionID, content, requestID string) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAgentSession(ctx, tx, sessionID); err != nil {
+		return "", err
+	}
+	tag, err := tx.Exec(ctx,
 		`INSERT INTO agent_messages (session_id, role, content, status, request_id)
 		 VALUES ($1::uuid, 'user', $2, 'completed', $3)
-		 ON CONFLICT (session_id, request_id) WHERE role = 'user' DO NOTHING
-		 RETURNING `+agentMessageColumns, sessionID, content, requestID,
-	).Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
-		&m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return AgentMessage{}, false, nil
-	}
+		 ON CONFLICT (session_id, request_id) WHERE role = 'user' DO NOTHING`, sessionID, content, requestID)
 	if err != nil {
-		return AgentMessage{}, false, fmt.Errorf("insert agent user message: %w", err)
+		return "", fmt.Errorf("insert agent user message: %w", err)
 	}
-	if _, err := s.pool.Exec(ctx,
+	if tag.RowsAffected() == 0 {
+		var previous string
+		if err := tx.QueryRow(ctx, `SELECT content FROM agent_messages
+			WHERE session_id=$1::uuid AND request_id=$2 AND role='user'`, sessionID, requestID).Scan(&previous); err != nil {
+			return "", err
+		}
+		if previous != content {
+			return "", ErrDuplicateAgentRequest
+		}
+		return "", nil
+	}
+	if _, err := tx.Exec(ctx,
 		`UPDATE agent_sessions SET title=left($2, 60), updated_at=now()
 		 WHERE id=$1::uuid AND title=''`, sessionID, content,
 	); err != nil {
-		return AgentMessage{}, false, fmt.Errorf("update agent session title: %w", err)
-	}
-	return m, true, nil
-}
-
-// InsertAgentAssistantMessage 保存一次模型请求的结果或明确失败。
-func (s *Store) InsertAgentAssistantMessage(ctx context.Context, sessionID, content, status, requestID string, callID *string) (AgentMessage, error) {
-	var m AgentMessage
-	err := s.pool.QueryRow(ctx,
-		`INSERT INTO agent_messages (session_id, role, content, status, request_id, call_id)
-		 VALUES ($1::uuid, 'assistant', $2, $3, $4, $5::uuid)
-		 RETURNING `+agentMessageColumns, sessionID, content, status, requestID, callID,
-	).Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
-		&m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
-	if err != nil {
-		return AgentMessage{}, fmt.Errorf("insert agent assistant message: %w", err)
-	}
-	return m, nil
-}
-
-// AuthorizeAgentCall 登记一次模型请求并返回 call_id。同一会话内重复
-// request_id 返回原编号并报 ErrDuplicateAgentRequest。
-func (s *Store) AuthorizeAgentCall(ctx context.Context, sessionID, requestID string) (string, error) {
-	var previous string
-	err := s.pool.QueryRow(ctx,
-		`SELECT call_id::text FROM agent_model_calls WHERE session_id=$1::uuid AND request_id=$2`,
-		sessionID, requestID,
-	).Scan(&previous)
-	if err == nil {
-		return previous, fmt.Errorf("%w: %s", ErrDuplicateAgentRequest, previous)
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("check agent model request: %w", err)
+		return "", fmt.Errorf("update agent session title: %w", err)
 	}
 	var callID string
-	err = s.pool.QueryRow(ctx,
+	if err := tx.QueryRow(ctx,
 		`INSERT INTO agent_model_calls (session_id, request_id, purpose, status)
 		 VALUES ($1::uuid, $2, 'chat', 'authorized') RETURNING call_id::text`,
 		sessionID, requestID,
-	).Scan(&callID)
-	if err == nil {
-		return callID, nil
+	).Scan(&callID); err != nil {
+		return "", fmt.Errorf("authorize agent model call: %w", err)
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		if qerr := s.pool.QueryRow(ctx,
-			`SELECT call_id::text FROM agent_model_calls WHERE session_id=$1::uuid AND request_id=$2`,
-			sessionID, requestID,
-		).Scan(&previous); qerr == nil {
-			return previous, fmt.Errorf("%w: %s", ErrDuplicateAgentRequest, previous)
-		}
+	if err := tx.Commit(ctx); err != nil {
+		return "", err
 	}
-	return "", fmt.Errorf("authorize agent model call: %w", err)
+	return callID, nil
 }
 
-// CompleteAgentCall 结算一次调用的 token 用量。
-func (s *Store) CompleteAgentCall(ctx context.Context, callID string, promptTokens, completionTokens *int) error {
-	return s.finishAgentCall(ctx, callID, "completed", promptTokens, completionTokens)
-}
-
-// FinishAgentCall 把调用记为 failed/unknown/denied，保留原编号不重发。
-func (s *Store) FinishAgentCall(ctx context.Context, callID, status string) error {
-	return s.finishAgentCall(ctx, callID, status, nil, nil)
-}
-
-func (s *Store) finishAgentCall(ctx context.Context, callID, status string, promptTokens, completionTokens *int) error {
-	tag, err := s.pool.Exec(ctx,
-		`UPDATE agent_model_calls SET status=$2,
-		 prompt_tokens=COALESCE($3, prompt_tokens), completion_tokens=COALESCE($4, completion_tokens)
-		 WHERE call_id=$1::uuid AND status='authorized'`,
-		callID, status, promptTokens, completionTokens,
-	)
+// FinishAgentCall 在同一个数据库操作内结算调用并保存助手回复。
+func (s *Store) FinishAgentCall(ctx context.Context, callID, status, content, reasoning string, promptTokens, completionTokens *int) (AgentMessage, error) {
+	var m AgentMessage
+	err := s.pool.QueryRow(ctx, `
+		WITH call AS (
+			UPDATE agent_model_calls SET status=$2, prompt_tokens=$3, completion_tokens=$4
+			WHERE call_id=$1::uuid AND status='authorized'
+			RETURNING call_id, session_id, request_id
+		)
+		INSERT INTO agent_messages (session_id, role, content, reasoning, status, request_id, call_id)
+		SELECT session_id, 'assistant', $5, $6,
+			CASE WHEN $2 = 'completed' THEN 'completed' ELSE 'failed' END, request_id, call_id
+		FROM call RETURNING `+agentMessageColumns,
+		callID, status, promptTokens, completionTokens, content, reasoning,
+	).Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
+		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
 	if err != nil {
-		return fmt.Errorf("finish agent model call %s: %w", callID, err)
+		return AgentMessage{}, fmt.Errorf("finish agent model call %s: %w", callID, err)
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("agent model call %s not in authorized state", callID)
-	}
-	return nil
+	return m, nil
 }
 
 // AgentModelCalls 返回会话的调用账本，按时间升序。
@@ -336,4 +305,53 @@ func (s *Store) AgentModelCalls(ctx context.Context, sessionID string, limit int
 		return nil, fmt.Errorf("list agent model calls: %w", err)
 	}
 	return calls, nil
+}
+
+var ErrAgentSessionBusy = errors.New("agent session has pending calls")
+
+// DeleteAgentSession 删除已结束的会话内容，保留调用账本。
+func (s *Store) DeleteAgentSession(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := lockAgentSession(ctx, tx, id); err != nil {
+		return err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM agent_model_calls WHERE session_id=$1::uuid AND status='authorized'
+	)`, id).Scan(&pending); err != nil {
+		return err
+	}
+	if pending {
+		return ErrAgentSessionBusy
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM agent_sessions WHERE id=$1::uuid`, id); err != nil {
+		return fmt.Errorf("delete agent session %s: %w", id, err)
+	}
+	return tx.Commit(ctx)
+}
+
+func lockAgentSession(ctx context.Context, tx pgx.Tx, id string) error {
+	var exists bool
+	err := tx.QueryRow(ctx, `SELECT true FROM agent_sessions WHERE id=$1::uuid FOR UPDATE`, id).Scan(&exists)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrAgentSessionNotFound, id)
+	}
+	return err
+}
+
+// RecoverInterruptedAgentCalls 记录重启前未结算的请求，不重新发送。
+func (s *Store) RecoverInterruptedAgentCalls(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+		WITH calls AS (
+			UPDATE agent_model_calls SET status='unknown' WHERE status='authorized'
+			RETURNING call_id, session_id, request_id
+		)
+		INSERT INTO agent_messages (session_id, role, content, status, request_id, call_id)
+		SELECT session_id, 'assistant', '服务中断，模型结果未知。', 'failed', request_id, call_id
+		FROM calls`)
+	return err
 }

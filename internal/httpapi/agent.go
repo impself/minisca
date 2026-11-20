@@ -12,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 )
 
@@ -111,6 +112,25 @@ func (a api) agentSessionDetail(c *gin.Context) {
 	respondJSON(c, http.StatusOK, gin.H{"session": session, "messages": messages, "model_calls": calls})
 }
 
+func (a api) deleteAgentSession(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	err := a.svc.Store.DeleteAgentSession(c.Request.Context(), id)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+	case errors.Is(err, store.ErrAgentSessionBusy):
+		respondError(c, http.StatusConflict, "session_busy", "模型请求进行中，请等待完成后再删除")
+	default:
+		respondInternal(c, err)
+	}
+}
+
 // sendAgentMessage 处理 POST /api/agent/sessions/:id/messages：入口验证
 // 文本与提交键，真实模型请求由应用层执行并写入独立账本。
 func (a api) sendAgentMessage(c *gin.Context) {
@@ -139,6 +159,11 @@ func (a api) sendAgentMessage(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键缺失或超过长度限制")
 		return
 	}
+	wantStream := strings.Contains(c.GetHeader("Accept"), "text/event-stream") || c.Query("stream") == "1"
+	if wantStream {
+		a.sendAgentMessageStream(c, id, strings.TrimSpace(body.Content), requestID)
+		return
+	}
 	result, err := a.svc.SendAgentMessage(c.Request.Context(), id, strings.TrimSpace(body.Content), requestID)
 	switch {
 	case err == nil:
@@ -156,6 +181,44 @@ func (a api) sendAgentMessage(c *gin.Context) {
 		return
 	}
 	respondJSON(c, http.StatusOK, result)
+}
+
+func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestID string) {
+	c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.Header().Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+
+	writeEvent := func(event string, payload any) {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return
+		}
+		_, _ = c.Writer.WriteString("event: " + event + "\ndata: " + string(data) + "\n\n")
+		c.Writer.Flush()
+	}
+
+	result, err := a.svc.SendAgentMessageStream(c.Request.Context(), sessionID, content, requestID, func(d llm.StreamDelta) {
+		writeEvent("delta", d)
+	})
+	if err != nil {
+		code, msg := "internal_error", "模型请求失败"
+		switch {
+		case errors.Is(err, store.ErrAgentSessionNotFound):
+			code, msg = "session_not_found", "会话不存在"
+		case errors.Is(err, store.ErrDuplicateAgentRequest):
+			code, msg = "duplicate_request", "提交键已关联其他请求"
+		case errors.Is(err, app.ErrAgentRequestPending):
+			code, msg = "request_pending", "同一请求仍在处理，稍后重试"
+		}
+		writeEvent("error", map[string]string{"code": code, "message": msg})
+		return
+	}
+	writeEvent("done", result)
 }
 
 // agentSessionEvents 只推送已保存的消息。浏览器重连由 Last-Event-ID

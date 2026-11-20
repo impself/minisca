@@ -67,6 +67,9 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 // 并写入唯一 run.failed 事件。由新执行实例在取得实例锁后调用（不做
 // 自动恢复，只保存中断材料）。
 func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
+	if err := s.recoverPendingScans(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id::text FROM review_runs WHERE status='running'`)
 	if err != nil {
@@ -110,6 +113,11 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 			_ = tx.Rollback(ctx)
 			return recovered, err
 		}
+		if _, err := tx.Exec(ctx, `UPDATE model_calls SET status='unknown'
+			WHERE run_id=$1::uuid AND status IN ('authorized','sent')`, runID); err != nil {
+			_ = tx.Rollback(ctx)
+			return recovered, err
+		}
 		if err := emitEvent(ctx, tx, scanID, "run.failed",
 			map[string]any{"run_id": runID, "status": "failed", "reason": "instance_interrupted"}); err != nil {
 			_ = tx.Rollback(ctx)
@@ -121,6 +129,50 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 		recovered = append(recovered, runID)
 	}
 	return recovered, nil
+}
+
+func (s *Store) recoverPendingScans(ctx context.Context) error {
+	rows, err := s.pool.Query(ctx, `SELECT id::text, import_status FROM tasks WHERE start_pending`)
+	if err != nil {
+		return err
+	}
+	type pendingScan struct {
+		ID     string
+		Status string
+	}
+	scans, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pendingScan])
+	if err != nil {
+		return err
+	}
+	for _, scan := range scans {
+		if scan.Status == "importing" {
+			err = s.MarkTaskFailed(ctx, scan.ID, "服务中断，源码导入未完成")
+		} else {
+			err = s.FailPendingScan(ctx, scan.ID, "服务中断，审查未启动")
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FailPendingScan 结束启动中的审查，已导入的快照仍可用于续审。
+func (s *Store) FailPendingScan(ctx context.Context, id, reason string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE tasks SET start_pending=false
+		WHERE id=$1::uuid AND start_pending AND import_status='ready'`, id)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := emitEvent(ctx, tx, id, "scan.failed", map[string]string{"reason": reason}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // RunReportForScan 返回指定会话下某次运行的持久报告 JSON；关联不符按

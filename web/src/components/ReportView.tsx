@@ -1,20 +1,46 @@
-import { useState } from 'react';
-import { App as AntApp, Button, Collapse, Drawer, Input, Popover, Select, Tooltip } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Collapse, Drawer, Empty, Input, Popover, Segmented, Select, Skeleton, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
+  CloseOutlined,
+  CodeOutlined,
+  EditOutlined,
   ExclamationCircleOutlined,
+  FileSearchOutlined,
   MinusCircleOutlined,
   QuestionCircleOutlined,
   RightOutlined,
+  SafetyOutlined,
+  SearchOutlined,
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
-import { EvidenceCode } from './EvidenceCode';
+import { EvidenceCode, SnapshotCodeViewer } from './EvidenceCode';
 import { traceNodes } from '../format';
-import { ApiError, annotateRunItem, getEvidence, type CandidateAnnotation, type CoverageFile, type EvidenceDetail, type ReportCandidate, type ReportRef, type RunReport } from '../api';
+import {
+  ApiError,
+  annotateRunItem,
+  browseSnapshotFile,
+  getEvidence,
+  type CandidateAnnotation,
+  type CoverageFile,
+  type EvidenceDetail,
+  type ReportCandidate,
+  type ReportRef,
+  type RunReport,
+} from '../api';
 
 export interface EvidenceSelection {
   detail: EvidenceDetail;
   reference: ReportRef;
+}
+
+export interface CodeInspectionTarget {
+  path: string;
+  start?: number;
+  end?: number;
+  evidenceId?: string;
+  evidenceDetail?: EvidenceDetail;
+  reference?: ReportRef;
 }
 
 const roleLabels: Record<string, string> = {
@@ -36,8 +62,6 @@ function coverageLine(file: CoverageFile): string {
 
 // -- 覆盖分布迷你图（的图形概览）--
 
-// 面积=文件总行数（未读且行数未知时给固定小面积）；半面积二分递归切分，
-// 沿长边切，得到近似 squarified 的稳定布局。
 interface CoverageTile {
   file: CoverageFile;
   x: number;
@@ -91,9 +115,7 @@ function tileClass(file: CoverageFile): string {
   return file.partial ? 'ms-cov-partial' : 'ms-cov-full';
 }
 
-// CoverageMap：面积=行数、蓝深浅=已读程度、红点=存在候选；悬浮显示
-// 单文件覆盖明细（与下方文字清单同源，图形仅为概览，不承担精确读数）。
-function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candidatePaths: Set<string> }) {
+export function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candidatePaths: Set<string> }) {
   const tiles = coverageTiles(files);
   const readCount = files.filter((f) => !f.unread_reason).length;
   return (
@@ -127,28 +149,64 @@ function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candida
   );
 }
 
-// RefLink 是候选位置的引用链接：有 evidence_id 时点击经证据接口回查
-// 原文，否则展示为不可回查的纯文本。
-function RefLink({ scanId, ref: item, onOpen }: { scanId: string; ref: ReportRef; onOpen: (selection: EvidenceSelection) => void }) {
+// RefLink 是候选与排除项位置的引用链接：有 evidence_id 时点击经证据接口
+// 回查原文；无 evidence_id 时仍支持通过只读快照浏览查看对应文件位置。
+function RefLink({
+  scanId,
+  ref: item,
+  active = false,
+  onOpen,
+  onInspectTarget,
+}: {
+  scanId: string;
+  ref: ReportRef;
+  active?: boolean;
+  onOpen: (selection: EvidenceSelection) => void;
+  onInspectTarget?: (target: CodeInspectionTarget) => void;
+}) {
   const { message } = AntApp.useApp();
   const [loading, setLoading] = useState(false);
+
   if (!item.evidence_id) {
+    if (onInspectTarget) {
+      return (
+        <Tooltip title="无证据编号，点击在快照浏览器查看该文件位置">
+          <button
+            type="button"
+            className={`ms-ref-link ms-ref-link--unverified ms-mono${active ? ' ms-ref-link--active' : ''}`}
+            onClick={() => onInspectTarget({ path: item.path, start: item.start, end: item.end, reference: item })}
+          >
+            {item.path}:{item.start}-{item.end} <RightOutlined />
+          </button>
+        </Tooltip>
+      );
+    }
     return (
       <code className="ms-ref-plain ms-mono">
         {item.path}:{item.start}-{item.end}
       </code>
     );
   }
+
   return (
-    <Tooltip title="查看快照原文">
+    <Tooltip title="点击在画布内检视取证原文与完整文件">
       <button
         type="button"
-        className="ms-ref-link ms-mono"
+        className={`ms-ref-link ms-mono${active ? ' ms-ref-link--active' : ''}`}
         disabled={loading}
         onClick={async () => {
           setLoading(true);
           try {
-            onOpen({ detail: await getEvidence(scanId, item.evidence_id!), reference: item });
+            const detail = await getEvidence(scanId, item.evidence_id!);
+            onOpen({ detail, reference: item });
+            onInspectTarget?.({
+              path: detail.path,
+              start: item.start,
+              end: item.end,
+              evidenceId: item.evidence_id,
+              evidenceDetail: detail,
+              reference: item,
+            });
           } catch (err) {
             message.error(err instanceof ApiError ? `证据回查失败：${err.message}` : '证据回查失败，请重试');
           } finally {
@@ -178,8 +236,7 @@ export const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAn
   },
 };
 
-// AnnotateControls 是条目级人工判定操作组：Popover 内填可选理由后提交；
-// 已标注显示状态徽章与理由，可重判。
+// AnnotateControls 是条目级人工判定操作组：Popover 内填可选理由后提交。
 export function AnnotateControls({ scanId, runId, kind, index, annotation, onDone }: {
   scanId: string;
   runId: string;
@@ -189,16 +246,22 @@ export function AnnotateControls({ scanId, runId, kind, index, annotation, onDon
   onDone: (annotation: CandidateAnnotation) => void;
 }) {
   const { message } = AntApp.useApp();
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(annotation?.note ?? '');
+  const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const options = Object.entries(verdictMeta[kind]).filter(([, meta]) => meta.label !== '');
+
+  useEffect(() => {
+    if (open) setNote(annotation?.note ?? '');
+  }, [open, annotation?.note]);
+
   const submit = async (verdict: CandidateAnnotation['verdict']) => {
     setBusy(true);
     try {
       const next = { kind, item_index: index, verdict, note };
       await annotateRunItem(scanId, runId, next);
       onDone(next);
-      setNote('');
+      setOpen(false);
     } catch (err) {
       message.error(err instanceof ApiError ? `标注失败：${err.message}` : '标注失败，请重试');
     } finally {
@@ -208,7 +271,9 @@ export function AnnotateControls({ scanId, runId, kind, index, annotation, onDon
   return (
     <Popover
       trigger="click"
-      title="人工判定"
+      open={open}
+      onOpenChange={setOpen}
+      title="人工判定与理由"
       content={
         <div className="ms-anno-pop">
           <Input.TextArea
@@ -244,8 +309,6 @@ export function AnnotateControls({ scanId, runId, kind, index, annotation, onDon
   );
 }
 
-// CandidateVerdictSelect 是候选行内人工判定下拉：确认／误报直接在列表行
-// 内切换，不弹层；已判定后可改判，理由经标注页签或详情补充。
 function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }: {
   scanId: string;
   runId: string;
@@ -279,67 +342,346 @@ function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }
   );
 }
 
-function CandidateCard({ scanId, runId, item, index, annotation, onAnnotate, onOpenRef }: {
+function CandidateNoteButton({ scanId, runId, index, annotation, onAnnotate }: {
+  scanId: string;
+  runId: string;
+  index: number;
+  annotation: CandidateAnnotation | undefined;
+  onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
+}) {
+  const { message } = AntApp.useApp();
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState(annotation?.note ?? '');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (open) setNote(annotation?.note ?? '');
+  }, [open, annotation?.note]);
+
+  const save = async (verdict: CandidateAnnotation['verdict']) => {
+    setBusy(true);
+    try {
+      const next: CandidateAnnotation = { kind: 'candidate', item_index: index, verdict, note };
+      await annotateRunItem(scanId, runId, next);
+      onAnnotate(index, next);
+      setOpen(false);
+    } catch (err) {
+      message.error(err instanceof ApiError ? `保存理由失败：${err.message}` : '保存理由失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Popover
+      trigger="click"
+      open={open}
+      onOpenChange={setOpen}
+      title="补充人工判定理由"
+      content={
+        <div className="ms-anno-pop">
+          <Input.TextArea
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="记录核查依据或误报原因（500 字内）"
+            rows={3}
+            maxLength={500}
+            aria-label="判定理由"
+          />
+          <div className="ms-anno-pop-actions">
+            <Button size="small" disabled={busy} onClick={() => void save('false_positive')}>误报</Button>
+            <Button size="small" type="primary" disabled={busy} onClick={() => void save(annotation?.verdict === 'false_positive' ? 'confirmed' : (annotation?.verdict ?? 'confirmed'))}>
+              保存为已确认
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <Tooltip title={annotation?.note ? `理由：${annotation.note}` : '填写判定理由'}>
+        <Button type="text" size="small" icon={<EditOutlined />} className="ms-anno-note-btn" aria-label="填写判定理由">
+          {annotation?.note ? '已附理由' : '理由'}
+        </Button>
+      </Tooltip>
+    </Popover>
+  );
+}
+
+function CandidateCard({
+  scanId,
+  runId,
+  item,
+  index,
+  focused,
+  annotation,
+  activeTarget,
+  onFocus,
+  onAnnotate,
+  onOpenRef,
+  onInspectTarget,
+  cardRef,
+}: {
   scanId: string;
   runId: string;
   item: ReportCandidate;
   index: number;
+  focused: boolean;
   annotation: CandidateAnnotation | undefined;
+  activeTarget?: CodeInspectionTarget | null;
+  onFocus: () => void;
   onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
   onOpenRef: (selection: EvidenceSelection) => void;
+  onInspectTarget?: (target: CodeInspectionTarget) => void;
+  cardRef?: (el: HTMLLIElement | null) => void;
 }) {
-  const primary = item.refs?.[0];
+  const refs = item.refs?.length
+    ? item.refs
+    : [{ path: item.location.path, start: item.location.start, end: item.location.end }];
+  const hasVerifiedEvidence = Boolean(item.refs?.some((r) => Boolean(r.evidence_id)));
+  const isFP = annotation?.verdict === 'false_positive';
+  const isConfirmed = annotation?.verdict === 'confirmed';
+
   return (
-    <li className="ms-candidate">
+    <li
+      ref={cardRef}
+      className={[
+        'ms-candidate',
+        focused ? 'ms-candidate--focused' : '',
+        isFP ? 'ms-candidate--fp' : '',
+        isConfirmed ? 'ms-candidate--confirmed' : '',
+      ].filter(Boolean).join(' ')}
+      onClick={onFocus}
+    >
       <div className="ms-candidate-head">
-        <ExclamationCircleOutlined />
+        <span className="ms-cand-code ms-mono">#C{String(index + 1).padStart(2, '0')}</span>
+        <ExclamationCircleOutlined className="ms-cand-icon" />
         <strong>{item.title}</strong>
-        <CandidateVerdictSelect
-          scanId={scanId}
-          runId={runId}
-          index={index}
-          annotation={annotation}
-          onAnnotate={onAnnotate}
-        />
+        <div className="ms-candidate-verdict-group" onClick={(e) => e.stopPropagation()}>
+          <CandidateVerdictSelect
+            scanId={scanId}
+            runId={runId}
+            index={index}
+            annotation={annotation}
+            onAnnotate={onAnnotate}
+          />
+          <CandidateNoteButton
+            scanId={scanId}
+            runId={runId}
+            index={index}
+            annotation={annotation}
+            onAnnotate={onAnnotate}
+          />
+        </div>
       </div>
-      {primary && (
+
+      {/* 三态独立证据状态条 */}
+      <div className="ms-evidence-triad">
+        <span className={`ms-chip ${hasVerifiedEvidence ? 'ms-chip--ok' : 'ms-chip--warn'}`}>
+          <SafetyOutlined /> 源码证据：{hasVerifiedEvidence ? '充分' : '引用待核对'}
+        </span>
+        <span className="ms-chip ms-chip--muted">
+          运行验证：{item.verification || '未运行验证'}
+        </span>
+        {annotation?.note && (
+          <span className="ms-triad-note" title={annotation.note}>
+            人工备注：{annotation.note}
+          </span>
+        )}
+      </div>
+
+      {/* ① 漏洞位置与引用 */}
+      <div className="ms-cand-section">
+        <span className="ms-field-key">漏洞位置</span>
         <div className="ms-candidate-refs">
-          {item.refs!.map((ref, i) => (
-            <RefLink key={i} scanId={scanId} ref={ref} onOpen={onOpenRef} />
-          ))}
+          {refs.map((ref, i) => {
+            const isActive = Boolean(
+              activeTarget
+              && activeTarget.path === ref.path
+              && activeTarget.start === ref.start
+              && activeTarget.end === ref.end,
+            );
+            return (
+              <RefLink
+                key={i}
+                scanId={scanId}
+                ref={ref}
+                active={isActive}
+                onOpen={onOpenRef}
+                onInspectTarget={onInspectTarget}
+              />
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ② 漏洞描述 */}
+      {item.description && (
+        <div className="ms-cand-section">
+          <span className="ms-field-key">漏洞描述</span>
+          <p className="ms-candidate-text">{item.description}</p>
         </div>
       )}
-      {item.description && <p className="ms-candidate-text">{item.description}</p>}
+
+      {/* ③ PoC / 验证状态 */}
       {item.poc && (
-        <p className="ms-candidate-text">
-          <span className="ms-field-key">PoC／验证</span>
-          {item.poc}
-        </p>
+        <div className="ms-cand-section">
+          <span className="ms-field-key">PoC／触发</span>
+          <div className="ms-code-block ms-cand-poc">
+            <div className="ms-code-bar">
+              <span className="ms-mono">{item.verification || '未运行验证'}</span>
+              <CopyButton text={item.poc} label="复制 PoC" />
+            </div>
+            <pre className="ms-mono">{item.poc}</pre>
+          </div>
+        </div>
       )}
-      <p className="ms-candidate-text">
-        <span className="ms-field-key">验证状态</span>
-        {item.verification || '未运行验证'}
-      </p>
+
+      {/* ④ 影响范围 */}
       {item.impact && (
-        <p className="ms-candidate-text">
+        <div className="ms-cand-section">
           <span className="ms-field-key">影响范围</span>
-          {item.impact}
-        </p>
+          <p className="ms-candidate-text">{item.impact}</p>
+        </div>
       )}
+
+      {/* ⑤ 漏洞链路 Trace */}
       {item.trace && (
-        <ol className="ms-trace">
-          {traceNodes(item.trace).map((node, i) => (
-            <li key={i} className="ms-trace-node ms-mono">
-              {node}
-            </li>
-          ))}
-        </ol>
+        <div className="ms-cand-section">
+          <span className="ms-field-key">漏洞链路</span>
+          <ol className="ms-trace">
+            {traceNodes(item.trace).map((node, i) => (
+              <li key={i} className="ms-trace-node ms-mono">
+                <span className="ms-trace-step">{String(i + 1).padStart(2, '0')}</span>
+                {node}
+              </li>
+            ))}
+          </ol>
+        </div>
       )}
     </li>
   );
 }
 
-// EvidencePanel 是引用点击后的源码详情：展示快照原文与行号。
+// InlineCodeInspector 是右栏内嵌的源码与证据对照检视器：
+// 支持在「取证片段（带 SHA256）」与「完整快照文件（高亮引用行与已读区间）」间无缝切换。
+export function InlineCodeInspector({
+  scanId,
+  target,
+  coverageFiles,
+  onClose,
+}: {
+  scanId: string;
+  target: CodeInspectionTarget;
+  coverageFiles?: CoverageFile[];
+  onClose: () => void;
+}) {
+  const hasEvidence = Boolean(target.evidenceDetail);
+  const [viewMode, setViewMode] = useState<'evidence' | 'full'>(hasEvidence ? 'evidence' : 'full');
+  const [fullLines, setFullLines] = useState<string[] | null>(null);
+  const [loadingFull, setLoadingFull] = useState(false);
+  const [fullError, setFullError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setViewMode(target.evidenceDetail ? 'evidence' : 'full');
+    setFullLines(null);
+    setFullError(null);
+  }, [target.path, target.evidenceDetail?.evidence_id, target.start, target.end]);
+
+  useEffect(() => {
+    if (viewMode !== 'full' || fullLines !== null) return;
+    let cancelled = false;
+    setLoadingFull(true);
+    setFullError(null);
+    browseSnapshotFile(scanId, target.path)
+      .then((lines) => {
+        if (!cancelled) setFullLines(lines);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setFullError(err instanceof ApiError ? err.message : '快照文件读取失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingFull(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanId, target.path, viewMode, fullLines]);
+
+  const covFile = coverageFiles?.find((f) => f.path === target.path);
+  const rangeLabel = target.start !== undefined && target.end !== undefined
+    ? `${target.path}:${target.start}-${target.end}`
+    : target.path;
+
+  const copyPayload = viewMode === 'evidence' && target.evidenceDetail
+    ? target.evidenceDetail.lines.join('\n')
+    : (fullLines?.join('\n') ?? '');
+
+  return (
+    <section className="ms-inline-inspector" aria-label="源码与证据对照检视">
+      <div className="ms-inspector-bar">
+        <div className="ms-inspector-title">
+          <CodeOutlined />
+          <span className="ms-mono ms-inspector-path" title={rangeLabel}>{rangeLabel}</span>
+          {target.evidenceDetail && (
+            <span className="ms-chip ms-chip--ok ms-mono" title={`内容摘要 ${target.evidenceDetail.sha256}`}>
+              sha256:{target.evidenceDetail.sha256.slice(0, 8)}
+            </span>
+          )}
+          {covFile && covFile.ranges.length > 0 && (
+            <span className="ms-inspector-read-hint ms-mono">
+              已读 {covFile.ranges.map(([s, e]) => `${s}-${e}`).join('、')}
+            </span>
+          )}
+        </div>
+        <div className="ms-inspector-actions">
+          {hasEvidence && (
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(val) => setViewMode(val as 'evidence' | 'full')}
+              options={[
+                { label: '取证片段', value: 'evidence' },
+                { label: '完整文件', value: 'full' },
+              ]}
+            />
+          )}
+          <CopyButton text={rangeLabel} label="复制引用" />
+          {copyPayload && <CopyButton text={copyPayload} label="复制源码" />}
+          <Tooltip title="关闭源码检视">
+            <Button type="text" size="small" icon={<CloseOutlined />} onClick={onClose} aria-label="关闭源码检视" />
+          </Tooltip>
+        </div>
+      </div>
+
+      <div className="ms-inspector-body">
+        {viewMode === 'evidence' && target.evidenceDetail && target.reference ? (
+          <EvidenceCode detail={target.evidenceDetail} reference={target.reference} />
+        ) : loadingFull ? (
+          <Skeleton active title={false} paragraph={{ rows: 8 }} />
+        ) : fullError ? (
+          <Alert
+            type="error"
+            showIcon
+            message="无法读取完整文件"
+            description={fullError}
+            action={(
+              <Button size="small" onClick={() => setFullLines(null)}>重试</Button>
+            )}
+          />
+        ) : fullLines ? (
+          <SnapshotCodeViewer
+            lines={fullLines}
+            highlightRange={target.start !== undefined && target.end !== undefined
+              ? { start: target.start, end: target.end }
+              : undefined}
+            readRanges={covFile?.ranges}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+// EvidencePanel 保留兼容导出，供外部可能存在的抽屉式回查场景使用。
 export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelection | null; onClose: () => void }) {
   const detail = selection?.detail;
   const reference = selection?.reference;
@@ -369,17 +711,130 @@ export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelec
   );
 }
 
-// ReportView 渲染一次运行的持久报告清单视图：候选、排除、未决、
-// 覆盖。数据与顶栏（状态徽章、下载、视图切换）由 ReportSwitcher 提供；
-// 人工标注本地维护，标注后即时更新（导出与刷新时从持久记录重读）。
-export function ReportView({ report, scanId, runId, onOpenRef }: { report: RunReport; scanId: string; runId: string; onOpenRef: (selection: EvidenceSelection) => void }) {
+type TriageFilter = 'all' | 'candidates' | 'pending' | 'confirmed' | 'false_positive' | 'excluded' | 'open';
+
+export function ReportView({
+  report,
+  scanId,
+  runId,
+  onOpenRef,
+  onInspectTarget,
+  activeTarget,
+  onPrefillFollowUp,
+}: {
+  report: RunReport;
+  scanId: string;
+  runId: string;
+  onOpenRef?: (selection: EvidenceSelection) => void;
+  onInspectTarget?: (target: CodeInspectionTarget) => void;
+  activeTarget?: CodeInspectionTarget | null;
+  onPrefillFollowUp?: (text: string) => void;
+}) {
   const rep = report.run.report!;
   const [annotations, setAnnotations] = useState<Record<string, CandidateAnnotation>>(
     () => Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])),
   );
+  const [filter, setFilter] = useState<TriageFilter>('all');
+  const [query, setQuery] = useState('');
+  const [focusedCandIdx, setFocusedCandIdx] = useState<number>(0);
+  const cardRefs = useRef<Map<number, HTMLLIElement>>(new Map());
+
+  useEffect(() => {
+    setAnnotations(Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])));
+  }, [report]);
+
   const upsert = (kind: 'candidate' | 'excluded', index: number, next: CandidateAnnotation) => {
     setAnnotations((current) => ({ ...current, [`${kind}:${index}`]: next }));
   };
+
+  const q = query.trim().toLowerCase();
+
+  const indexedCandidates = useMemo(() => (
+    rep.candidates.map((item, index) => ({
+      item,
+      index,
+      annotation: annotations[`candidate:${index}`],
+    }))
+  ), [rep.candidates, annotations]);
+
+  const counts = useMemo(() => {
+    let pending = 0;
+    let confirmed = 0;
+    let fp = 0;
+    for (const c of indexedCandidates) {
+      const v = c.annotation?.verdict;
+      if (v === 'confirmed') confirmed++;
+      else if (v === 'false_positive') fp++;
+      else pending++;
+    }
+    return { pending, confirmed, fp };
+  }, [indexedCandidates]);
+
+  const visibleCandidates = useMemo(() => {
+    if (filter === 'excluded' || filter === 'open') return [];
+    return indexedCandidates.filter(({ item, annotation }) => {
+      if (filter === 'pending' && annotation?.verdict) return false;
+      if (filter === 'confirmed' && annotation?.verdict !== 'confirmed') return false;
+      if (filter === 'false_positive' && annotation?.verdict !== 'false_positive') return false;
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q)
+        || item.location.path.toLowerCase().includes(q)
+        || (item.description?.toLowerCase().includes(q) ?? false)
+        || (item.impact?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [indexedCandidates, filter, q]);
+
+  const visibleExcluded = useMemo(() => {
+    if (filter !== 'all' && filter !== 'excluded') return [];
+    return rep.excluded
+      .map((item, index) => ({ item, index }))
+      .filter(({ item }) => (
+        !q
+        || item.title.toLowerCase().includes(q)
+        || item.reason.toLowerCase().includes(q)
+        || (item.refs?.some((r) => r.path.toLowerCase().includes(q)) ?? false)
+      ));
+  }, [rep.excluded, filter, q]);
+
+  const visibleOpenItems = useMemo(() => {
+    if (filter !== 'all' && filter !== 'open') return [];
+    return rep.open_items.filter((item) => (
+      !q
+      || item.kind.toLowerCase().includes(q)
+      || item.detail.toLowerCase().includes(q)
+    ));
+  }, [rep.open_items, filter, q]);
+
+  // 键盘 J / K 切换当前可见候选条目
+  useEffect(() => {
+    if (visibleCandidates.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target
+        && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key !== 'j' && event.key !== 'k') return;
+      const curPos = visibleCandidates.findIndex((c) => c.index === focusedCandIdx);
+      const nextPos = event.key === 'j'
+        ? Math.min(visibleCandidates.length - 1, curPos < 0 ? 0 : curPos + 1)
+        : Math.max(0, curPos < 0 ? 0 : curPos - 1);
+      const targetIdx = visibleCandidates[nextPos]?.index;
+      if (targetIdx !== undefined) {
+        event.preventDefault();
+        setFocusedCandIdx(targetIdx);
+        cardRefs.current.get(targetIdx)?.scrollIntoView({ block: 'nearest' });
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [visibleCandidates, focusedCandIdx]);
+
   const coverageLines = rep.coverage.files && rep.coverage.files.length > 0
     ? rep.coverage.files.map(coverageLine)
     : rep.coverage.files_read ?? [];
@@ -387,101 +842,196 @@ export function ReportView({ report, scanId, runId, onOpenRef }: { report: RunRe
     item.location.path,
     ...(item.refs?.map((ref) => ref.path) ?? []),
   ]));
+
+  const handleOpenRef = onOpenRef ?? (() => {});
+
+  const filterBar = (
+    <div className="ms-triage-bar">
+      <div className="ms-triage-filters">
+        <Segmented
+          size="small"
+          value={filter}
+          onChange={(val) => setFilter(val as TriageFilter)}
+          options={[
+            { label: '全部', value: 'all' },
+            { label: `候选 ${rep.candidates.length}`, value: 'candidates' },
+            { label: `待核查 ${counts.pending}`, value: 'pending' },
+            { label: `已确认 ${counts.confirmed}`, value: 'confirmed' },
+            { label: `误报 ${counts.fp}`, value: 'false_positive' },
+            { label: `已排除 ${rep.excluded.length}`, value: 'excluded' },
+            { label: `未决 ${rep.open_items.length}`, value: 'open' },
+          ]}
+        />
+      </div>
+      <div className="ms-triage-search-row">
+        <Input
+          allowClear
+          size="small"
+          prefix={<SearchOutlined />}
+          placeholder="搜索候选标题、文件路径、描述…"
+          aria-label="筛选漏洞报告条目"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          className="ms-triage-search"
+        />
+        {visibleCandidates.length > 1 && (
+          <span className="ms-triage-kbd-hint" aria-hidden="true">
+            <kbd>J</kbd>/<kbd>K</kbd> 切换条目
+          </span>
+        )}
+      </div>
+    </div>
+  );
+
+  const excludedContent = (
+    <ul className="ms-excluded-list">
+      {visibleExcluded.map(({ item, index }) => (
+        <li key={index}>
+          <MinusCircleOutlined style={{ color: 'var(--ms-success-text)' }} />
+          <div className="ms-excluded-entry">
+            <div className="ms-excluded-head">
+              <strong>{item.title}</strong>
+              <AnnotateControls
+                scanId={scanId}
+                runId={runId}
+                kind="excluded"
+                index={index}
+                annotation={annotations[`excluded:${index}`]}
+                onDone={(next) => upsert('excluded', index, next)}
+              />
+            </div>
+            <div className="ms-excluded-reason">{item.reason}</div>
+            {item.refs && item.refs.length > 0 && (
+              <div className="ms-candidate-refs">
+                {item.refs.map((ref, idx) => (
+                  <RefLink
+                    key={idx}
+                    scanId={scanId}
+                    ref={ref}
+                    onOpen={handleOpenRef}
+                    onInspectTarget={onInspectTarget}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+
   return (
     <div className="ms-report">
-      {rep.candidates.length > 0 ? (
-        <ul className="ms-candidate-list">
-          {rep.candidates.map((item, i) => (
-            <CandidateCard
-              key={i}
-              scanId={scanId}
-              runId={runId}
-              item={item}
-              index={i}
-              annotation={annotations[`candidate:${i}`]}
-              onAnnotate={(index, next) => upsert('candidate', index, next)}
-              onOpenRef={onOpenRef}
+      {filterBar}
+
+      {(filter === 'all' || filter === 'candidates' || filter === 'pending' || filter === 'confirmed' || filter === 'false_positive') && (
+        visibleCandidates.length > 0 ? (
+          <ul className="ms-candidate-list">
+            {visibleCandidates.map(({ item, index, annotation }) => (
+              <CandidateCard
+                key={index}
+                scanId={scanId}
+                runId={runId}
+                item={item}
+                index={index}
+                focused={focusedCandIdx === index}
+                annotation={annotation}
+                activeTarget={activeTarget}
+                onFocus={() => setFocusedCandIdx(index)}
+                onAnnotate={(idx, next) => upsert('candidate', idx, next)}
+                onOpenRef={handleOpenRef}
+                onInspectTarget={onInspectTarget}
+                cardRef={(el) => {
+                  if (el) cardRefs.current.set(index, el);
+                  else cardRefs.current.delete(index);
+                }}
+              />
+            ))}
+          </ul>
+        ) : (
+          <div className="ms-triage-empty">
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description={rep.candidates.length === 0
+                ? '本次已审查范围内未形成漏洞候选'
+                : '当前筛选条件下没有匹配的候选条目'}
             />
-          ))}
-        </ul>
-      ) : (
-        <p className="ms-chat-meta">本次运行没有产出候选。</p>
-      )}
-
-      {rep.excluded.length > 0 && (
-        <Collapse
-          size="small"
-          items={[{
-            key: 'excluded',
-            label: `已排除（${rep.excluded.length}）`,
-            children: (
-              <ul className="ms-excluded-list">
-                {rep.excluded.map((item, i) => (
-                  <li key={i}>
-                    <MinusCircleOutlined style={{ color: 'var(--ms-success-text)' }} />
-                    <div className="ms-excluded-entry">
-                      <strong>{item.title}</strong>
-                      <AnnotateControls
-                        scanId={scanId}
-                        runId={runId}
-                        kind="excluded"
-                        index={i}
-                        annotation={annotations[`excluded:${i}`]}
-                        onDone={(next) => upsert('excluded', i, next)}
-                      />
-                      <div>{item.reason}</div>
-                      {item.refs && item.refs.length > 0 && (
-                        <div className="ms-candidate-refs">
-                          {item.refs.map((ref, index) => (
-                            <RefLink key={index} scanId={scanId} ref={ref} onOpen={onOpenRef} />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            ),
-          }]}
-        />
-      )}
-
-      {rep.open_items.length > 0 && (
-        <ul className="ms-open-list">
-          {rep.open_items.map((item, i) => (
-            <li key={i}>
-              <QuestionCircleOutlined style={{ color: 'var(--ms-warning-text)' }} />
-              <span className="ms-field-key">{item.kind}</span>
-              {item.detail}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <div className="ms-coverage">
-        <div className="ms-code-bar">
-          <span>覆盖明细</span>
-          <CopyButton
-            text={coverageLines.join('\n')}
-            label="复制覆盖明细"
-          />
-        </div>
-        {rep.coverage.files && rep.coverage.files.length > 0 && (
-          <div className="ms-coverage-map-wrap">
-            <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
-            <div className="ms-coverage-legend" aria-hidden="true">
-              <span><i className="ms-cov-full" />已读</span>
-              <span><i className="ms-cov-partial" />部分读取</span>
-              <span><i className="ms-cov-unread" />未读取</span>
-              <span><i className="ms-cov-candidate-dot" />存在候选</span>
-            </div>
           </div>
-        )}
-        <pre className="ms-mono ms-coverage-body">
-          {coverageLines.join('\n') || '（无覆盖记录）'}
-          {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
-        </pre>
-      </div>
+        )
+      )}
+
+      {visibleExcluded.length > 0 && (
+        filter === 'excluded' ? (
+          <div className="ms-excluded-panel">
+            {excludedContent}
+          </div>
+        ) : (
+          <Collapse
+            size="small"
+            items={[{
+              key: 'excluded',
+              label: `已排除项与反证（${visibleExcluded.length}）`,
+              children: excludedContent,
+            }]}
+          />
+        )
+      )}
+
+      {visibleOpenItems.length > 0 && (
+        <section className="ms-open-section" aria-label="未决项">
+          <div className="ms-open-head">
+            <QuestionCircleOutlined style={{ color: 'var(--ms-warning-text)' }} />
+            <span>未决项与缺失材料（{visibleOpenItems.length}）</span>
+          </div>
+          <ul className="ms-open-list">
+            {visibleOpenItems.map((item, i) => (
+              <li key={i} className="ms-open-card">
+                <div className="ms-open-card-main">
+                  <span className="ms-field-key">{item.kind}</span>
+                  <span>{item.detail}</span>
+                </div>
+                {onPrefillFollowUp && (
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<FileSearchOutlined />}
+                    onClick={() => onPrefillFollowUp(`针对未决项「${item.kind}：${item.detail}」补充调查并给出明确结论。`)}
+                  >
+                    补充审查此项
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {filter === 'all' && (
+        <div className="ms-coverage">
+          <div className="ms-code-bar">
+            <span>覆盖分布概览</span>
+            <CopyButton
+              text={coverageLines.join('\n')}
+              label="复制覆盖明细"
+            />
+          </div>
+          {rep.coverage.files && rep.coverage.files.length > 0 && (
+            <div className="ms-coverage-map-wrap">
+              <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
+              <div className="ms-coverage-legend" aria-hidden="true">
+                <span><i className="ms-cov-full" />已读</span>
+                <span><i className="ms-cov-partial" />部分读取</span>
+                <span><i className="ms-cov-unread" />未读取</span>
+                <span><i className="ms-cov-candidate-dot" />存在候选</span>
+              </div>
+            </div>
+          )}
+          <pre className="ms-mono ms-coverage-body">
+            {coverageLines.join('\n') || '（无覆盖记录）'}
+            {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
+          </pre>
+        </div>
+      )}
     </div>
   );
 }

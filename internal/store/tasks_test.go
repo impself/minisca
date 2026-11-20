@@ -16,7 +16,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("create starts importing", func(t *testing.T) {
-		task, err := st.CreateTask(ctx, "审计示例仓库的 SQL 注入", nil, nil)
+		task, err := st.CreateTask(ctx, TaskInput{Goal: "审计示例仓库的 SQL 注入"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
@@ -29,7 +29,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 	})
 
 	t.Run("ready transition fills fields once", func(t *testing.T) {
-		task, err := st.CreateTask(ctx, "goal", nil, nil)
+		task, err := st.CreateTask(ctx, TaskInput{Goal: "goal"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
@@ -51,7 +51,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 	})
 
 	t.Run("failed transition records reason once", func(t *testing.T) {
-		task, err := st.CreateTask(ctx, "goal", nil, nil)
+		task, err := st.CreateTask(ctx, TaskInput{Goal: "goal"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
@@ -72,7 +72,7 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 	})
 
 	t.Run("long multibyte error is rune-truncated", func(t *testing.T) {
-		task, err := st.CreateTask(ctx, "goal", nil, nil)
+		task, err := st.CreateTask(ctx, TaskInput{Goal: "goal"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
@@ -93,11 +93,11 @@ func TestTaskLifecycleIntegration(t *testing.T) {
 	})
 
 	t.Run("list returns tasks in creation order", func(t *testing.T) {
-		first, err := st.CreateTask(ctx, "list-a", nil, nil)
+		first, err := st.CreateTask(ctx, TaskInput{Goal: "list-a"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}
-		second, err := st.CreateTask(ctx, "list-b", nil, nil)
+		second, err := st.CreateTask(ctx, TaskInput{Goal: "list-b"})
 		if err != nil {
 			t.Fatalf("CreateTask: %v", err)
 		}

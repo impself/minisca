@@ -19,6 +19,9 @@ var ErrTaskNotFound = errors.New("task not found")
 // 上层按键查回已有任务并比对内容摘要，决定幂等命中还是内容冲突。
 var ErrDuplicateTaskKey = errors.New("duplicate task idempotency key")
 
+// ErrTaskRunning 表示任务正在导入或有运行处于 running 状态，暂不允许删除。
+var ErrTaskRunning = errors.New("task is importing or running")
+
 // Task 对应 tasks 表。ID 为 uuid 字符串（服务端 uuidv7()
 // 生成、时间有序），Go 侧统一用 string 承载，SQL 里以显式 cast 往来。
 // SourcePath/SourceDigest/ImportError 用指针表达 NULL：importing 阶段均为 nil。
@@ -33,14 +36,28 @@ type Task struct {
 	ContentDigest  *string
 	ProjectID      *string
 	CreatedAt      time.Time
+	AnalyzePaths   []string
+	DenyReadPaths  []string
 }
+
+type TaskInput struct {
+	Goal           string
+	IdempotencyKey *string
+	ContentDigest  *string
+	AnalyzePaths   []string
+	DenyReadPaths  []string
+	StartPending   bool
+}
+
+const taskColumns = `id::text, goal, import_status, source_path, source_digest, import_error,
+	idempotency_key, content_digest, project_id::text, created_at, analyze_paths, deny_read_paths`
 
 // CreateTask 插入一条 importing 状态的 Task 并在同一事务写入 import.started
 // 事件。初始状态由插入方显式给出；ID 由 uuidv7() 默认生成，经 RETURNING
 // id::text 取回。目录布局由调用方决定：先用本方法取得 ID，再创建
 // data/tasks/<id>/ 目录。idemKey 与 contentDigest 为 nil 表示未携带提交键；
 // 携带时由唯一索引保证一键一任务。
-func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDigest *string) (Task, error) {
+func (s *Store) CreateTask(ctx context.Context, input TaskInput) (Task, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Task{}, fmt.Errorf("begin create task: %w", err)
@@ -48,20 +65,20 @@ func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDig
 	defer tx.Rollback(ctx)
 
 	row := tx.QueryRow(ctx,
-		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest)
-		 VALUES ($1, 'importing', $2, $3)
-		 RETURNING id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at`,
-		goal, idemKey, contentDigest,
+		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest, analyze_paths, deny_read_paths, start_pending)
+		 VALUES ($1, 'importing', $2, $3, COALESCE($4::text[], '{}'), COALESCE($5::text[], '{}'), $6)
+		 RETURNING `+taskColumns,
+		input.Goal, input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending,
 	)
 	task, err := scanTask(row)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return Task{}, fmt.Errorf("%w: %s", ErrDuplicateTaskKey, *idemKey)
+		return Task{}, fmt.Errorf("%w: %s", ErrDuplicateTaskKey, *input.IdempotencyKey)
 	}
 	if err != nil {
 		return Task{}, err
 	}
-	if err := emitEvent(ctx, tx, task.ID, EventImportStarted, map[string]any{"goal": goal}); err != nil {
+	if err := emitEvent(ctx, tx, task.ID, EventImportStarted, map[string]any{"goal": input.Goal}); err != nil {
 		return Task{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -73,7 +90,7 @@ func (s *Store) CreateTask(ctx context.Context, goal string, idemKey, contentDig
 // GetTaskByIdempotencyKey 按提交键查询 Task，冲突处理时用于取回已有任务。
 func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, key string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
+		`SELECT `+taskColumns+`
 		 FROM tasks WHERE idempotency_key = $1`, key,
 	)
 	t, err := scanTask(row)
@@ -130,7 +147,7 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string)
 
 	tag, err := tx.Exec(ctx,
 		`UPDATE tasks
-		 SET import_status = 'failed', import_error = $2
+		 SET import_status = 'failed', import_error = $2, start_pending = false
 		 WHERE id = $1::uuid AND import_status = 'importing'`,
 		id, importErr,
 	)
@@ -149,7 +166,7 @@ func (s *Store) MarkTaskFailed(ctx context.Context, id string, importErr string)
 // GetTask 按 ID 查询 Task；不存在时返回包装了 ErrTaskNotFound 的错误。
 func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
+		`SELECT `+taskColumns+`
 		 FROM tasks WHERE id = $1::uuid`, id,
 	)
 	t, err := scanTask(row)
@@ -164,7 +181,7 @@ func (s *Store) GetTask(ctx context.Context, id string) (Task, error) {
 // tiebreak。run 存在后，task list 在 CLI 层关联最近一次 run。
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
+		`SELECT `+taskColumns+`
 		 FROM tasks ORDER BY created_at ASC, id ASC`,
 	)
 	if err != nil {
@@ -220,7 +237,7 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 		return []Task{}, total, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, goal, import_status, source_path, source_digest, import_error, idempotency_key, content_digest, project_id::text, created_at
+		`SELECT `+taskColumns+`
 		 FROM tasks WHERE `+filter(3)+`
 		 ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
@@ -248,9 +265,63 @@ func scanTask(row interface {
 	Scan(dest ...any) error
 }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError, &t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt)
+	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError,
+		&t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt, &t.AnalyzePaths, &t.DenyReadPaths)
 	if err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
 	}
 	return t, nil
+}
+
+// DeleteTask 在单事务内按外键依赖顺序删除指定审查会话及其关联记录。
+// 任务不存在返回 ErrTaskNotFound；处于 importing 或存在 running 运行时返回 ErrTaskRunning。
+func (s *Store) DeleteTask(ctx context.Context, id string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin delete task: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var importStatus string
+	var startPending bool
+	err = tx.QueryRow(ctx,
+		`SELECT import_status, start_pending FROM tasks WHERE id=$1::uuid FOR UPDATE`, id,
+	).Scan(&importStatus, &startPending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrTaskNotFound, id)
+	}
+	if err != nil {
+		return fmt.Errorf("lock task %s: %w", id, err)
+	}
+	if importStatus == "importing" || startPending {
+		return ErrTaskRunning
+	}
+
+	var hasRunning bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS(SELECT 1 FROM review_runs WHERE task_id=$1::uuid AND status='running')`, id,
+	).Scan(&hasRunning); err != nil {
+		return fmt.Errorf("check running runs for %s: %w", id, err)
+	}
+	if hasRunning {
+		return ErrTaskRunning
+	}
+
+	steps := []string{
+		`DELETE FROM candidate_annotations WHERE run_id IN (SELECT id FROM review_runs WHERE task_id=$1::uuid)`,
+		`DELETE FROM scan_events WHERE scan_id=$1::uuid`,
+		`DELETE FROM checkpoints WHERE scan_id=$1::uuid`,
+		`UPDATE review_runs SET parent_run_id=NULL WHERE task_id=$1::uuid AND parent_run_id IS NOT NULL`,
+		`DELETE FROM review_runs WHERE task_id=$1::uuid`,
+		`DELETE FROM tasks WHERE id=$1::uuid`,
+	}
+	for _, stmt := range steps {
+		if _, err := tx.Exec(ctx, stmt, id); err != nil {
+			return fmt.Errorf("delete task %s dependencies: %w", id, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit delete task %s: %w", id, err)
+	}
+	return nil
 }

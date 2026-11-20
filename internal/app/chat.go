@@ -3,7 +3,8 @@ package app
 import (
 	"context"
 	"errors"
-	"log"
+	"strings"
+	"time"
 
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
@@ -29,15 +30,25 @@ type AgentChatResult struct {
 // SendAgentMessage 保存用户消息、经模型网关发送一次真实请求并保存回复。
 // 同一 request_id 重复提交只回读已保存的助手消息，不重复调用模型。
 func (s *Service) SendAgentMessage(ctx context.Context, sessionID, content, requestID string) (AgentChatResult, error) {
+	return s.SendAgentMessageStream(ctx, sessionID, content, requestID, nil)
+}
+
+// SendAgentMessageStream 与 SendAgentMessage 语义一致，但以流式接收模型回复，
+// 实时通过 onDelta 推送片段，最终保存完整回复。
+func (s *Service) SendAgentMessageStream(ctx context.Context, sessionID, content, requestID string, onDelta func(llm.StreamDelta)) (AgentChatResult, error) {
 	session, err := s.Store.GetAgentSession(ctx, sessionID)
 	if err != nil {
 		return AgentChatResult{}, err
 	}
-	_, inserted, err := s.Store.InsertAgentUserMessage(ctx, sessionID, content, requestID)
+	client, err := s.agentLLM(ctx, session)
 	if err != nil {
 		return AgentChatResult{}, err
 	}
-	if !inserted {
+	callID, err := s.Store.StartAgentCall(ctx, sessionID, content, requestID)
+	if err != nil {
+		return AgentChatResult{}, err
+	}
+	if callID == "" {
 		reply, err := s.Store.AgentMessageByRequest(ctx, sessionID, requestID, "assistant")
 		if errors.Is(err, store.ErrAgentMessageNotFound) {
 			return AgentChatResult{}, ErrAgentRequestPending
@@ -48,75 +59,66 @@ func (s *Service) SendAgentMessage(ctx context.Context, sessionID, content, requ
 		return AgentChatResult{Message: reply, Replayed: true}, nil
 	}
 
-	callID, err := s.Store.AuthorizeAgentCall(ctx, sessionID, requestID)
-	if err != nil {
-		return AgentChatResult{}, err
-	}
-	turns, err := s.agentTurns(ctx, sessionID)
-	if err != nil {
-		return AgentChatResult{}, err
-	}
-
-	client := s.agentLLM(ctx, session)
-	if client == nil {
-		if err := s.Store.FinishAgentCall(ctx, callID, "denied"); err != nil {
-			return AgentChatResult{}, err
-		}
-		reply, err := s.Store.InsertAgentAssistantMessage(ctx, sessionID,
-			"模型未配置，本次请求未发送。", "failed", requestID, &callID)
-		return AgentChatResult{Message: reply}, err
-	}
-
-	answer, sendErr := client.ChatTurns(ctx, turns)
-	if sendErr != nil {
-		if err := s.Store.FinishAgentCall(ctx, callID, "unknown"); err != nil {
-			return AgentChatResult{}, err
-		}
-		reply, err := s.Store.InsertAgentAssistantMessage(ctx, sessionID,
-			"模型请求失败（网络或供应商拒绝），未自动重试。", "failed", requestID, &callID)
-		return AgentChatResult{Message: reply}, err
-	}
-
+	// 请求受理后，页面断开只停止输出，不取消模型调用与结果保存。
+	reply, status := s.runAgentCall(context.WithoutCancel(ctx), sessionID, client, onDelta)
 	var promptTokens, completionTokens *int
-	if answer.Usage != nil {
-		promptTokens = &answer.Usage.PromptTokens
-		completionTokens = &answer.Usage.CompletionTokens
+	if reply.Usage != nil {
+		promptTokens = &reply.Usage.PromptTokens
+		completionTokens = &reply.Usage.CompletionTokens
 	}
-	if err := s.Store.CompleteAgentCall(ctx, callID, promptTokens, completionTokens); err != nil {
-		return AgentChatResult{}, err
-	}
-	reply, err := s.Store.InsertAgentAssistantMessage(ctx, sessionID,
-		answer.Content, "completed", requestID, &callID)
-	return AgentChatResult{Message: reply}, err
+	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	message, err := s.Store.FinishAgentCall(saveCtx, callID, status, reply.Content, reply.Reasoning,
+		promptTokens, completionTokens)
+	return AgentChatResult{Message: message}, err
 }
 
-// agentLLM 按会话选择的 profile 构造客户端。profile 不存在、已停用或读取
-// 失败时回退默认客户端；APIKey 始终取基础配置，不来自 profile 或数据库。
-func (s *Service) agentLLM(ctx context.Context, session store.AgentSession) *llm.Client {
+func (s *Service) runAgentCall(ctx context.Context, sessionID string, client *llm.Client, onDelta func(llm.StreamDelta)) (llm.Reply, string) {
+	if client == nil {
+		return llm.Reply{Content: "未配置可用于此地址的模型凭据，本次请求未发送。"}, "denied"
+	}
+	loadCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	turns, err := s.agentTurns(loadCtx, sessionID)
+	cancel()
+	if err != nil {
+		return llm.Reply{Content: "读取对话历史失败，本次请求未发送。"}, "failed"
+	}
+	var answer llm.Reply
+	var sendErr error
+	if onDelta != nil {
+		answer, sendErr = client.ChatTurnsStream(ctx, turns, onDelta)
+	} else {
+		answer, sendErr = client.ChatTurns(ctx, turns)
+	}
+	if sendErr != nil {
+		return llm.Reply{Content: "未收到完整的模型回复，本次请求未自动重试。"}, "unknown"
+	}
+	return answer, "completed"
+}
+
+func (s *Service) agentLLM(ctx context.Context, session store.AgentSession) (*llm.Client, error) {
 	if s.LLM == nil || session.ModelProfileID == nil {
-		return s.LLM
+		return s.LLM, nil
 	}
 	profile, err := s.Store.GetModelProfile(ctx, *session.ModelProfileID)
-	if err != nil {
-		if !errors.Is(err, store.ErrModelProfileNotFound) {
-			log.Printf("agent: 读取模型配置 %s 失败，回退默认: %v", *session.ModelProfileID, err)
-		}
-		return s.LLM
+	if errors.Is(err, store.ErrModelProfileNotFound) {
+		return nil, nil
 	}
-	if !profile.Enabled {
-		return s.LLM
+	if err != nil {
+		return nil, err
+	}
+	if !profile.Enabled || (profile.BaseURL != "" &&
+		strings.TrimRight(profile.BaseURL, "/") != strings.TrimRight(s.LLMConfig.BaseURL, "/")) {
+		return nil, nil
 	}
 	cfg := s.LLMConfig
-	if profile.BaseURL != "" {
-		cfg.BaseURL = profile.BaseURL
-	}
 	if profile.Model != "" {
 		cfg.Model = profile.Model
 	}
 	if profile.TimeoutSeconds > 0 {
 		cfg.Timeout = profile.TimeoutSeconds
 	}
-	return llm.New(cfg)
+	return llm.New(cfg), nil
 }
 
 // agentTurns 把已保存的会话整理为模型输入；失败的助手消息不进入上下文。

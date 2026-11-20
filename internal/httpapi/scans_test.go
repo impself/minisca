@@ -121,7 +121,7 @@ func TestListScansEmpty(t *testing.T) {
 func TestListScansSearch(t *testing.T) {
 	r, svc := newTestRouter(t)
 	for _, goal := range []string{"审查令牌保险箱", "审查日志工具", "核对时间处理"} {
-		if _, err := svc.Store.CreateTask(t.Context(), goal, nil, nil); err != nil {
+		if _, err := svc.Store.CreateTask(t.Context(), store.TaskInput{Goal: goal}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -145,7 +145,7 @@ func TestListScansSearch(t *testing.T) {
 func TestListScansPagination(t *testing.T) {
 	r, svc := newTestRouter(t)
 	for i := range 3 {
-		if _, err := svc.Store.CreateTask(t.Context(), fmt.Sprintf("会话 %d", i), nil, nil); err != nil {
+		if _, err := svc.Store.CreateTask(t.Context(), store.TaskInput{Goal: fmt.Sprintf("会话 %d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,7 +174,7 @@ func TestListScansPagination(t *testing.T) {
 func TestScanDetails(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "核对导入", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "核对导入"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 func TestConcurrentStartReviewSingleRunning(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "并发索引测试", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "并发索引测试"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,5 +605,66 @@ func TestSkillInjectionIntegration(t *testing.T) {
 	r.ServeHTTP(bad, badReq)
 	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "invalid_skills") {
 		t.Fatalf("不存在技能应 400: %d %s", bad.Code, bad.Body.String())
+	}
+}
+
+func TestDeleteScanAndAgentSession(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "待删除审查"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "m", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 运行中不允许删除（409）。
+	busy := httptest.NewRecorder()
+	r.ServeHTTP(busy, httptest.NewRequest(http.MethodDelete, "/api/scans/"+imported.Task.ID, nil))
+	if busy.Code != http.StatusConflict || !strings.Contains(busy.Body.String(), "scan_running") {
+		t.Fatalf("运行中删除应返回 409: %d %s", busy.Code, busy.Body.String())
+	}
+
+	if _, err := svc.Store.FinishRunReport(t.Context(), runID, "completed", []byte(`{}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	delScan := httptest.NewRecorder()
+	r.ServeHTTP(delScan, httptest.NewRequest(http.MethodDelete, "/api/scans/"+imported.Task.ID, nil))
+	if delScan.Code != http.StatusOK {
+		t.Fatalf("删除审查会话失败: %d %s", delScan.Code, delScan.Body.String())
+	}
+	getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusNotFound)
+	if _, err := os.Stat(filepath.Join(svc.DataDir, "tasks", imported.Task.ID)); !os.IsNotExist(err) {
+		t.Fatalf("快照目录应已删除: %v", err)
+	}
+
+	// 通用会话删除。
+	session, err := svc.Store.CreateAgentSession(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callID, err := svc.Store.StartAgentCall(t.Context(), session.ID, "hello", "req-del-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	busyAgent := httptest.NewRecorder()
+	r.ServeHTTP(busyAgent, httptest.NewRequest(http.MethodDelete, "/api/agent/sessions/"+session.ID, nil))
+	if busyAgent.Code != http.StatusConflict {
+		t.Fatalf("请求进行中应返回 409，得到 %d: %s", busyAgent.Code, busyAgent.Body.String())
+	}
+	if _, err := svc.Store.FinishAgentCall(t.Context(), callID, "denied", "未发送", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	delAgent := httptest.NewRecorder()
+	r.ServeHTTP(delAgent, httptest.NewRequest(http.MethodDelete, "/api/agent/sessions/"+session.ID, nil))
+	if delAgent.Code != http.StatusOK {
+		t.Fatalf("删除通用会话失败: %d %s", delAgent.Code, delAgent.Body.String())
+	}
+	getJSON(t, r, "/api/agent/sessions/"+session.ID, http.StatusNotFound)
+	calls, err := svc.Store.AgentModelCalls(t.Context(), session.ID, 10)
+	if err != nil || len(calls) != 1 || calls[0].ID != callID {
+		t.Fatalf("应保留原调用记录，得到 %+v: %v", calls, err)
 	}
 }

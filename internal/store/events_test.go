@@ -18,7 +18,7 @@ func TestImportEventsWithTransitions(t *testing.T) {
 	st := newEventStore(t)
 	ctx := t.Context()
 
-	task, err := st.CreateTask(ctx, "事件顺序验证", nil, nil)
+	task, err := st.CreateTask(ctx, TaskInput{Goal: "事件顺序验证"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestImportFailedEvent(t *testing.T) {
 	st := newEventStore(t)
 	ctx := t.Context()
 
-	task, err := st.CreateTask(ctx, "失败事件", nil, nil)
+	task, err := st.CreateTask(ctx, TaskInput{Goal: "失败事件"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,11 @@ func TestEventSeqPerScanIsolation(t *testing.T) {
 	st := newEventStore(t)
 	ctx := t.Context()
 
-	first, err := st.CreateTask(ctx, "会话 A", nil, nil)
+	first, err := st.CreateTask(ctx, TaskInput{Goal: "会话 A"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := st.CreateTask(ctx, "会话 B", nil, nil)
+	second, err := st.CreateTask(ctx, TaskInput{Goal: "会话 B"})
 	if err != nil {
 		t.Fatal(err)
 	}

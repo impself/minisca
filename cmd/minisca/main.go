@@ -191,7 +191,7 @@ func runTaskCreate(args []string) error {
 	}
 	defer st.Close()
 	service := app.Service{Store: st, DataDir: "data"}
-	result, err := service.ImportTask(ctx, *zipPath, *goal, nil, nil)
+	result, err := service.ImportTask(ctx, *zipPath, app.ScanInput{Goal: *goal})
 	if err != nil {
 		return err
 	}

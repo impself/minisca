@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -36,13 +37,7 @@ func (s *Service) ImportSample(ctx context.Context, name, goal string) (ImportRe
 	if err := zipDir(filepath.Join("samples", name), path.Name()); err != nil {
 		return ImportResult{}, err
 	}
-	digest, err := ContentDigest(path.Name(), goal)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	return s.ImportTask(ctx, path.Name(), goal, &Idempotency{
-		Key: "demo:" + name, ContentDigest: digest,
-	}, nil)
+	return s.ImportTask(ctx, path.Name(), ScanInput{Goal: goal, Key: "demo:" + name})
 }
 
 // zipDir 把目录内容打包为 ZIP；条目名使用正斜杠相对路径，交给导入
@@ -96,7 +91,7 @@ func zipDir(dir, dstPath string) error {
 // ContentDigest 以压缩包字节与需求原文计算提交内容摘要（上传与样例
 // 导入共用同一口径）。goal 采用 8 字节大端长度前缀，保证不同组合不会
 // 拼出相同序列。
-func ContentDigest(zipPath, goal string) (string, error) {
+func contentDigest(zipPath string, input ScanInput) (string, error) {
 	f, err := os.Open(zipPath)
 	if err != nil {
 		return "", err
@@ -107,8 +102,13 @@ func ContentDigest(zipPath, goal string) (string, error) {
 		return "", err
 	}
 	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(goal)))
+	binary.BigEndian.PutUint64(size[:], uint64(len(input.Goal)))
 	h.Write(size[:])
-	h.Write([]byte(goal))
+	h.Write([]byte(input.Goal))
+	if len(input.SkillIDs)+len(input.Scope.Analyze)+len(input.Scope.DenyRead) > 0 {
+		if err := json.NewEncoder(h).Encode([][]string{input.SkillIDs, input.Scope.Analyze, input.Scope.DenyRead}); err != nil {
+			return "", err
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

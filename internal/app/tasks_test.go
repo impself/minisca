@@ -18,11 +18,11 @@ import (
 func TestImportTaskIntegration(t *testing.T) {
 	service := newTestService(t)
 	archive := writeSourceZip(t)
-	first, err := service.ImportTask(t.Context(), archive, "检查源码导入", nil, nil)
+	first, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "检查源码导入"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := service.ImportTask(t.Context(), archive, "重复导入同一文件", nil, nil)
+	second, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "重复导入同一文件"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestImportFailureIntegration(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	result, err := service.ImportTask(t.Context(), archive, "检查无效压缩包", nil, nil)
+	result, err := service.ImportTask(t.Context(), archive, app.ScanInput{Goal: "检查无效压缩包"})
 	if err == nil || result.Task.ID == "" {
 		t.Fatalf("导入失败应返回错误与任务编号：%+v，%v", result, err)
 	}
@@ -82,7 +82,7 @@ func TestImportFailureIntegration(t *testing.T) {
 
 func TestTaskDetailsIntegration(t *testing.T) {
 	service := newTestService(t)
-	task, err := service.Store.CreateTask(t.Context(), "尚未导入", nil, nil)
+	task, err := service.Store.CreateTask(t.Context(), store.TaskInput{Goal: "尚未导入"})
 	if err != nil {
 		t.Fatal(err)
 	}

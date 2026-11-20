@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, App as AntApp, Button, Empty, Input, Select, Skeleton, Tooltip } from 'antd';
-import { EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
-import { ApiError, listProjects, listScans, setScanProject, type Project, type ScanItem } from '../api';
+import { Alert, App as AntApp, Button, Empty, Input, Popconfirm, Select, Skeleton, Tooltip } from 'antd';
+import { DeleteOutlined, EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { ApiError, deleteScan, listProjects, listScans, setScanProject, type Project, type ScanItem } from '../api';
 import { formatTime, relativeTime } from '../format';
 import { taskStatusView } from '../status';
 import { StatusChip } from './StatusChip';
@@ -9,7 +9,10 @@ import { StatusChip } from './StatusChip';
 // 任务总览表视图（Tasks）：按创建时间倒序展示全部审查会话，列为名称、
 // 状态、快照规模、最近运行、创建时间与行内操作。数据全部来自现有
 // listScans（只读持久数据）；行内操作跳回审查工作台并选中该会话。
-export function TasksView({ onOpenScan }: { onOpenScan: (scanId: string) => void }) {
+export function TasksView({ onOpenScan, onDeletedScan }: {
+  onOpenScan: (scanId: string) => void;
+  onDeletedScan?: (scanId: string) => void;
+}) {
   const { message } = AntApp.useApp();
   const [scans, setScans] = useState<ScanItem[] | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -17,6 +20,7 @@ export function TasksView({ onOpenScan }: { onOpenScan: (scanId: string) => void
   const [projectFilter, setProjectFilter] = useState<string | undefined>(undefined);
   const [assignments, setAssignments] = useState<Record<string, string>>({});
   const [assigning, setAssigning] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
@@ -55,6 +59,21 @@ export function TasksView({ onOpenScan }: { onOpenScan: (scanId: string) => void
       message.error(err instanceof ApiError ? err.message : '项目分配失败');
     } finally {
       setAssigning(null);
+    }
+  };
+
+  const remove = async (scanId: string) => {
+    if (deleting === scanId) return;
+    setDeleting(scanId);
+    try {
+      await deleteScan(scanId);
+      setScans((current) => current?.filter((item) => item.id !== scanId) ?? null);
+      onDeletedScan?.(scanId);
+      message.success('审查会话已删除');
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '删除失败');
+    } finally {
+      setDeleting(null);
     }
   };
 
@@ -124,7 +143,9 @@ export function TasksView({ onOpenScan }: { onOpenScan: (scanId: string) => void
                   projectId={projectOf(scan)}
                   projects={projects}
                   assigning={assigning === scan.id}
+                  deleting={deleting === scan.id}
                   onAssign={(id, value) => void assign(id, value)}
+                  onDelete={(id) => void remove(id)}
                   onOpenScan={onOpenScan}
                 />
               ))}
@@ -138,13 +159,15 @@ export function TasksView({ onOpenScan }: { onOpenScan: (scanId: string) => void
 
 // TasksRow 单行：点击行打开任务；项目列的选择器阻止冒泡，避免误打开任务。
 function TasksRow({
-  scan, projectId, projects, assigning, onAssign, onOpenScan,
+  scan, projectId, projects, assigning, deleting, onAssign, onDelete, onOpenScan,
 }: {
   scan: ScanItem;
   projectId: string;
   projects: Project[];
   assigning: boolean;
+  deleting: boolean;
   onAssign: (id: string, value?: string) => void;
+  onDelete: (id: string) => void;
   onOpenScan: (id: string) => void;
 }) {
   const chip = taskStatusView[scan.import_status];
@@ -181,19 +204,37 @@ function TasksRow({
         />
       </td>
       <td className="ms-mono" title={formatTime(scan.created_at)}>{relativeTime(scan.created_at)}</td>
-      <td className="ms-tasks-actions-col">
+      <td className="ms-tasks-actions-col" onClick={(event) => event.stopPropagation()}>
         <Tooltip title="打开任务">
           <Button
             type="text"
             size="small"
             icon={<EyeOutlined />}
             aria-label={`打开 ${scan.goal || scan.id}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenScan(scan.id);
-            }}
+            onClick={() => onOpenScan(scan.id)}
           />
         </Tooltip>
+        <Popconfirm
+          title="确认删除该审查会话？"
+          description="将永久删除快照、运行报告与事件记录，不可撤销。"
+          okText="删除"
+          okButtonProps={{ danger: true }}
+          cancelText="取消"
+          disabled={scan.import_status === 'importing' || deleting}
+          onConfirm={() => onDelete(scan.id)}
+        >
+          <Tooltip title={scan.import_status === 'importing' ? '导入中不可删除' : '删除会话'}>
+            <Button
+              type="text"
+              size="small"
+              danger
+              loading={deleting}
+              disabled={scan.import_status === 'importing'}
+              icon={<DeleteOutlined />}
+              aria-label={`删除 ${scan.goal || scan.id}`}
+            />
+          </Tooltip>
+        </Popconfirm>
       </td>
     </tr>
   );

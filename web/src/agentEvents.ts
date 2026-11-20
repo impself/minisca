@@ -39,6 +39,7 @@ export function subscribeAgentEvents(
       session_id: value.session_id,
       role: value.role === 'user' ? 'user' : 'assistant',
       content: value.content,
+      reasoning: typeof value.reasoning === 'string' && value.reasoning ? value.reasoning : undefined,
       status: value.status === 'failed' ? 'failed' : 'completed',
       call_id: typeof value.call_id === 'string' ? value.call_id : undefined,
       created_at: value.created_at,

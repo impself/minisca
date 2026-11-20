@@ -9,13 +9,15 @@ import {
 } from '../api';
 import {
   AgentApiError,
-  sendAgentMessage,
+  sendAgentMessageStream,
   setAgentSessionModel,
   setAgentSessionProject,
   type AgentDetail,
   type AgentMessage,
 } from '../agentApi';
 import { subscribeAgentEvents, type AgentConnStatus } from '../agentEvents';
+import { ReasoningBlock } from './ReasoningBlock';
+import { MsLoader } from './MsLoader';
 import type { SendKey } from './SettingsPanel';
 
 interface AgentWorkspaceProps {
@@ -39,6 +41,12 @@ export function AgentWorkspace({
 }: AgentWorkspaceProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [streamingReply, setStreamingReply] = useState<{
+    userContent: string;
+    reasoning: string;
+    content: string;
+    phase: 'thinking' | 'answering';
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [conn, setConn] = useState<AgentConnStatus | null>(null);
@@ -126,7 +134,7 @@ export function AgentWorkspace({
   useEffect(() => {
     const element = scrollRef.current;
     if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
-  }, [messages]);
+  }, [messages, streamingReply]);
 
   const usage = useMemo(() => {
     const calls = detail?.model_calls ?? [];
@@ -143,13 +151,24 @@ export function AgentWorkspace({
     setDraft('');
     setSending(true);
     setError(null);
+    setStreamingReply({ userContent: content, reasoning: '', content: '', phase: 'thinking' });
     try {
-      const result = await sendAgentMessage(sessionId, content, crypto.randomUUID());
+      const result = await sendAgentMessageStream(sessionId, content, crypto.randomUUID(), (delta) => {
+        setStreamingReply((current) => {
+          if (!current) return current;
+          const nextReasoning = current.reasoning + (delta.reasoning ?? '');
+          const nextContent = current.content + (delta.content ?? '');
+          const nextPhase = delta.content ? 'answering' : current.phase;
+          return { ...current, reasoning: nextReasoning, content: nextContent, phase: nextPhase };
+        });
+      });
+      setStreamingReply(null);
       setMessages((current) => current.some((item) => item.id === result.message.id)
         ? current
         : [...current, result.message].sort((a, b) => a.seq - b.seq));
       onRefresh();
     } catch (err) {
+      setStreamingReply(null);
       setDraft(content);
       setError(err instanceof AgentApiError ? err.message : '发送失败，请重试');
     } finally {
@@ -245,12 +264,66 @@ export function AgentWorkspace({
                 placement={message.role === 'user' ? 'end' : 'start'}
                 avatar={message.role === 'assistant' ? { icon: <span className="ms-agent-chat-avatar">M</span> } : undefined}
                 variant={message.role === 'user' ? 'filled' : 'borderless'}
-                content={<div className="ms-message-text">{message.content}</div>}
+                content={(
+                  <div className="ms-agent-msg-stack">
+                    {message.role === 'assistant' && message.reasoning && (
+                      <ReasoningBlock reasoning={message.reasoning} />
+                    )}
+                    <div className="ms-message-text">{message.content}</div>
+                  </div>
+                )}
                 classNames={{ content: message.role === 'user' ? 'ms-user-bubble' : 'ms-agent-bubble' }}
               />
             </div>
           ))}
-          {messages.length === 0 && <p className="ms-chat-meta">还没有消息，发送第一条问题开始对话。</p>}
+          {streamingReply && (
+            <>
+              {!messages.some((m) => m.role === 'user' && m.content === streamingReply.userContent) && (
+                <div className="ms-message ms-message-user">
+                  <Bubble
+                    placement="end"
+                    variant="filled"
+                    content={<div className="ms-message-text">{streamingReply.userContent}</div>}
+                    classNames={{ content: 'ms-user-bubble' }}
+                  />
+                </div>
+              )}
+              <div className="ms-message ms-message-agent">
+                <Bubble
+                  placement="start"
+                  avatar={{ icon: <span className="ms-agent-chat-avatar">M</span> }}
+                  variant="borderless"
+                  content={(
+                    <div className="ms-agent-msg-stack">
+                      {(streamingReply.reasoning || streamingReply.phase === 'thinking') && (
+                        <ReasoningBlock
+                          reasoning={streamingReply.reasoning}
+                          streaming={streamingReply.phase === 'thinking'}
+                        />
+                      )}
+                      {streamingReply.content ? (
+                        <div className="ms-message-text">
+                          {streamingReply.content}
+                          <span className="ms-stream-cursor" aria-hidden="true" />
+                        </div>
+                      ) : (
+                        !streamingReply.reasoning && (
+                          <div className="ms-stream-live-row">
+                            <MsLoader kind="dots" label="等待模型输出" />
+                            <span>正在连接模型并流式生成…</span>
+                          </div>
+                        )
+                      )}
+                    </div>
+                  )}
+                  classNames={{ content: 'ms-agent-bubble' }}
+                />
+              </div>
+            </>
+          )}
+          {messages.length === 0 && !streamingReply && (
+            <p className="ms-chat-meta">还没有消息，发送第一条问题开始对话。</p>
+          )}
         </div>
       </div>
       <div className="ms-chat-input-area">

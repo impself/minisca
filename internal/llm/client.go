@@ -1,15 +1,17 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/impself/minisca/internal/config"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/impself/minisca/internal/config"
 )
 
 type Client struct { /* cfg + http.Client */
@@ -35,10 +37,16 @@ type Usage struct {
 	CompletionTokens int `json:"completion_tokens"`
 }
 
+// StreamDelta 表示流式响应中的一次增量输出（思考过程或正文片段）。
+type StreamDelta struct {
+	Reasoning string `json:"reasoning,omitempty"`
+	Content   string `json:"content,omitempty"`
+}
+
 type Reply struct {
 	Content string
-	// Reasoning 是供应商返回的思考文本（reasoning_content 字段）；
-	// 端点不返回时为空串。只作过程记录展示，不参与审查结论。
+	// Reasoning 是供应商返回的思考文本（reasoning_content / reasoning 字段）；
+	// 端点不返回时为空串。供界面可折叠展示，不替代源码证据。
 	Reasoning string
 	// Usage 为 nil 表示服务端响应中没有 usage 对象（未知），不能伪造为 0；
 	// 对象存在但数值为 0 表示服务端明确报告的零。保存调用记录时，
@@ -58,10 +66,16 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("LLM 请求失败 (HTTP %d): %s", e.StatusCode, e.Message)
 }
 
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
 // chatRequest / chatResponse 是 OpenAI 兼容 chat/completions 协议的最小子集。
 type chatRequest struct {
-	Model    string        `json:"model"`
-	Messages []chatMessage `json:"messages"`
+	Model         string         `json:"model"`
+	Messages      []chatMessage  `json:"messages"`
+	Stream        bool           `json:"stream,omitempty"`
+	StreamOptions *streamOptions `json:"stream_options,omitempty"`
 }
 
 type chatMessage struct {
@@ -72,11 +86,23 @@ type chatMessage struct {
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
-			Content   string `json:"content"`
-			Reasoning string `json:"reasoning_content"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
 		} `json:"message"`
 	} `json:"choices"`
 	// 指针：nil = 响应体没有 usage 对象，与对象存在但数值为 0 区分。
+	Usage *Usage `json:"usage"`
+}
+
+type chatStreamChunk struct {
+	Choices []struct {
+		Delta struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+		} `json:"delta"`
+	} `json:"choices"`
 	Usage *Usage `json:"usage"`
 }
 
@@ -117,6 +143,15 @@ func (c *Client) ChatTurns(ctx context.Context, turns []Turn) (Reply, error) {
 	return c.complete(ctx, messages)
 }
 
+// ChatTurnsStream 以流式发送多轮对话，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
+func (c *Client) ChatTurnsStream(ctx context.Context, turns []Turn, onDelta func(StreamDelta)) (Reply, error) {
+	messages := make([]chatMessage, 0, len(turns))
+	for _, turn := range turns {
+		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
+	}
+	return c.completeStream(ctx, messages, onDelta)
+}
+
 func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model:    c.llmConfig.Model,
@@ -135,27 +170,144 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, e
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		// 网络层失败：DNS/连接拒绝/超时/ctx取消。%w 保留错误链，
-		// 调用方可 errors.Is(err, context.DeadlineExceeded) 细分。
 		return Reply{}, fmt.Errorf("llm request failed (network/timeout): %w", err)
 	}
 	defer resp.Body.Close()
 
-	// body 只读一次，错误分支和成功分支共用
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return Reply{}, fmt.Errorf("read response: %w", err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var ae apiErrorResponse
-		msg := truncate(body, 200)
-		if json.Unmarshal(body, &ae) == nil && ae.Error.Message != "" {
-			msg = ae.Error.Message
-		}
-		return Reply{}, &APIError{StatusCode: resp.StatusCode, Message: msg}
+		return Reply{}, parseAPIError(resp.StatusCode, body)
+	}
+	return parseJSONReply(body)
+}
+
+func (c *Client) completeStream(ctx context.Context, messages []chatMessage, onDelta func(StreamDelta)) (Reply, error) {
+	payload, err := json.Marshal(chatRequest{
+		Model:         c.llmConfig.Model,
+		Messages:      messages,
+		Stream:        true,
+		StreamOptions: &streamOptions{IncludeUsage: true},
+	})
+	if err != nil {
+		return Reply{}, fmt.Errorf("marshal request: %w", err)
 	}
 
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
+	if err != nil {
+		return Reply{}, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return Reply{}, fmt.Errorf("llm request failed (network/timeout): %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return Reply{}, fmt.Errorf("read error response: %w", readErr)
+		}
+		return Reply{}, parseAPIError(resp.StatusCode, body)
+	}
+
+	// 部分兼容端点忽略 stream:true 直接返回 JSON，平滑回退。
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
+		body, readErr := io.ReadAll(resp.Body)
+		if readErr != nil {
+			return Reply{}, fmt.Errorf("read response: %w", readErr)
+		}
+		reply, parseErr := parseJSONReply(body)
+		if parseErr != nil {
+			return Reply{}, parseErr
+		}
+		if onDelta != nil && (reply.Reasoning != "" || reply.Content != "") {
+			onDelta(StreamDelta{Reasoning: reply.Reasoning, Content: reply.Content})
+		}
+		return reply, nil
+	}
+
+	return readChatStream(resp.Body, onDelta)
+}
+
+func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+
+	var contentBuf strings.Builder
+	var reasoningBuf strings.Builder
+	var usage *Usage
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		raw, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		data := strings.TrimSpace(raw)
+		if data == "" {
+			continue
+		}
+		if data == "[DONE]" {
+			if contentBuf.Len() == 0 {
+				return Reply{}, fmt.Errorf("llm stream completed without content")
+			}
+			return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), Usage: usage}, nil
+		}
+		var chunk chatStreamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+			return Reply{}, fmt.Errorf("parse llm stream chunk: %w", err)
+		}
+		if chunk.Choices == nil && chunk.Usage == nil {
+			return Reply{}, fmt.Errorf("llm stream chunk has no choices or usage")
+		}
+		if chunk.Usage != nil {
+			usage = chunk.Usage
+		}
+		if len(chunk.Choices) == 0 {
+			continue
+		}
+		d := chunk.Choices[0].Delta
+		reasoning := d.ReasoningContent
+		if reasoning == "" {
+			reasoning = d.Reasoning
+		}
+		if reasoning != "" {
+			reasoningBuf.WriteString(reasoning)
+		}
+		if d.Content != "" {
+			contentBuf.WriteString(d.Content)
+		}
+		if onDelta != nil && (reasoning != "" || d.Content != "") {
+			onDelta(StreamDelta{Reasoning: reasoning, Content: d.Content})
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Reply{}, fmt.Errorf("read stream response: %w", err)
+	}
+	return Reply{}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
+}
+
+func parseAPIError(statusCode int, body []byte) error {
+	var ae apiErrorResponse
+	msg := truncate(body, 200)
+	if json.Unmarshal(body, &ae) == nil && ae.Error.Message != "" {
+		msg = ae.Error.Message
+	}
+	return &APIError{StatusCode: statusCode, Message: msg}
+}
+
+func parseJSONReply(body []byte) (Reply, error) {
 	var cr chatResponse
 	if err := json.Unmarshal(body, &cr); err != nil {
 		return Reply{}, fmt.Errorf("parse response: %w", err)
@@ -163,10 +315,14 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, e
 	if len(cr.Choices) == 0 {
 		return Reply{}, fmt.Errorf("llm response has no choices (body: %s)", truncate(body, 200))
 	}
-
+	msg := cr.Choices[0].Message
+	reasoning := msg.ReasoningContent
+	if reasoning == "" {
+		reasoning = msg.Reasoning
+	}
 	return Reply{
-		Content:   cr.Choices[0].Message.Content,
-		Reasoning: cr.Choices[0].Message.Reasoning,
+		Content:   msg.Content,
+		Reasoning: reasoning,
 		Usage:     cr.Usage,
 	}, nil
 }

@@ -81,13 +81,13 @@ class BaseAgent:
                         "（系统：上一轮回复不是 JSON 行动对象，已忽略；每轮必须只输出一个"
                         " JSON 对象——actions 或 report，不要输出工具结果模拟或散文。）")
                     continue
-                self._report_round(status="format_error", error="回复无法解析为行动 JSON")
+                self._report_round(status="format_error", error="回复不符合调查协议")
                 return self._stopped_report("format_error",
-                                            f"第 {self._round} 轮模型回复无法解析为行动 JSON"
-                                            f"（前 300 字符：{content[:300]!r}）")
+                                            f"第 {self._round} 轮模型回复不符合调查协议")
             note = str(decision.get("note") or "")
             if isinstance(decision.get("report"), dict):
-                self._report_round(status="concluded", note=note)
+                self._report_round(status="concluded", note=note,
+                                   usage=response.get("usage"))
                 return self._final_report(decision["report"])
             actions = decision.get("actions")
             if not isinstance(actions, list) or not actions:
@@ -341,4 +341,16 @@ def parse_decision(content: str) -> dict | None:
         decision = json.loads(text[start:end + 1])
     except json.JSONDecodeError:
         return None
-    return decision if isinstance(decision, dict) else None
+    if not isinstance(decision, dict):
+        return None
+    if "report" in decision:
+        report = decision["report"]
+        if not isinstance(report, dict) or "actions" in decision:
+            return None
+        for field in ("candidates", "excluded", "open_items"):
+            items = report.get(field)
+            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+                return None
+        if not isinstance(report.get("coverage_note"), str):
+            return None
+    return decision

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/impself/minisca/internal/app"
 )
 
 // readSSE 在真实 HTTP 服务器上打开事件流，收集到满足条件或超时，
@@ -59,7 +61,7 @@ func readSSE(t *testing.T, url string, header map[string]string, wantEvents int,
 func TestScanEventsStream(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "SSE 顺序验证", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "SSE 顺序验证"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,18 +87,16 @@ func TestScanEventsStream(t *testing.T) {
 	}
 }
 
-// TestScanEventsStripsRoundReasoning 验证历史保存的 run.round 事件里的
-// reasoning_excerpt 在 SSE 发送前被剔除（内部推理不对外展示）。
-func TestScanEventsStripsRoundReasoning(t *testing.T) {
+func TestScanEventsOmitsRoundReasoning(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "推理过滤验证", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "执行记录验证"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.Store.AppendRunEvent(t.Context(), imported.Task.ID, "run.round", map[string]any{
 		"run_id": imported.Task.ID, "round": 1, "status": "ok",
-		"note": "第 1 轮", "reasoning_excerpt": "内部推理内容",
+		"note": "第 1 轮", "reasoning": "先检查入口鉴权逻辑", "reasoning_excerpt": "入口鉴权",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -110,15 +110,15 @@ func TestScanEventsStripsRoundReasoning(t *testing.T) {
 	if !strings.Contains(body, "event: run.round") || !strings.Contains(body, `"note":"第 1 轮"`) {
 		t.Fatalf("应收到 run.round 事件及正常字段:\n%s", body)
 	}
-	if strings.Contains(body, "reasoning_excerpt") || strings.Contains(body, "内部推理内容") {
-		t.Fatalf("SSE 不应外发内部推理:\n%s", body)
+	if strings.Contains(body, `"reasoning"`) || strings.Contains(body, `"reasoning_excerpt"`) {
+		t.Fatalf("SSE 不应发送内部推理字段:\n%s", body)
 	}
 }
 
 func TestScanEventsResume(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "续传验证", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "续传验证"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestScanEventsResume(t *testing.T) {
 func TestScanEventsHeartbeatAndErrors(t *testing.T) {
 	_, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	imported, err := svc.ImportTask(t.Context(), archive, "心跳验证", nil, nil)
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "心跳验证"})
 	if err != nil {
 		t.Fatal(err)
 	}

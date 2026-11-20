@@ -3986,7 +3986,7 @@ button.ms-ft-row--dir {
 }
 
 .ms-tasks-actions-col {
-  width: 64px;
+  width: 88px;
   text-align: right;
   white-space: nowrap;
 }
@@ -4011,4 +4011,1250 @@ button.ms-ft-row--dir {
   font-size: 10px;
   line-height: 1;
   letter-spacing: 0.1em;
+}
+
+
+/* ── 源碼審查雙欄工作台（Split-Canvas Workbench）────────────────── */
+
+.ms-model-pill--btn {
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-model-pill--btn:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-hover-bg);
+}
+
+.ms-run-switcher {
+  min-width: 190px;
+  max-width: 280px;
+}
+
+.ms-canvas-toggle-btn {
+  flex: none;
+}
+
+/* Composer 技能膠囊與範圍模板彈層 */
+.ms-composer-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+
+.ms-composer-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--ms-accent) 28%, var(--ms-border));
+  border-radius: 6px;
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+  font-size: 12px;
+}
+
+.ms-composer-skill-pill button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.ms-composer-skill-pill button:hover {
+  opacity: 1;
+}
+
+.ms-scope-pop {
+  width: 300px;
+}
+
+.ms-scope-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ms-scope-pop-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.ms-scope-pop-item:hover {
+  background: var(--ms-hover-bg);
+  border-color: var(--ms-border);
+}
+
+.ms-sample-scan-label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 雙欄協同主容器 */
+.ms-workbench {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+.ms-compact-bar {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-workbench-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ms-workbench-left {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 320px;
+  min-height: 0;
+  background: var(--ms-app-bg);
+}
+
+.ms-workbench-body:has(.ms-workbench-right) .ms-workbench-left {
+  flex: 0 0 auto;
+}
+
+.ms-workbench-resizer {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--ms-border);
+  transition: background-color 150ms ease;
+}
+
+.ms-workbench-resizer:hover,
+.ms-workbench-resizer:focus-visible {
+  background: color-mix(in srgb, var(--ms-accent) 28%, transparent);
+  outline: none;
+}
+
+.ms-workbench-right {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+/* 緊湊基準欄 */
+.ms-baseline-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-baseline-main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ms-baseline-sep {
+  color: var(--ant-color-text-quaternary);
+}
+
+.ms-baseline-meta,
+.ms-baseline-digest {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-baseline-digest .ant-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+}
+
+.ms-baseline-guard {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-import-error-box {
+  padding: 8px 16px 0;
+}
+
+/* 左欄調查流 */
+.ms-stream-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ms-stream-inner {
+  display: flex;
+  flex-direction: column;
+  max-width: var(--ms-content-width);
+  margin: 0 auto;
+  padding: 16px;
+  gap: 12px;
+}
+
+.ms-stream-inner .ms-message {
+  margin-bottom: 4px;
+}
+
+.ms-stream-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px dashed var(--ms-border-strong);
+  border-radius: 10px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-run-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ms-run-artifact {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  color: var(--ant-color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-run-artifact:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-hover-bg);
+}
+
+.ms-run-artifact--active {
+  border-color: var(--ms-accent);
+  box-shadow: inset 3px 0 0 var(--ms-accent);
+}
+
+.ms-run-artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-run-artifact-head time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-run-artifact-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-run-artifact-sub > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-run-artifact-cta {
+  flex: none;
+  color: var(--ms-active-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* 結構化取證推理流 */
+.ms-stream-events {
+  padding-top: 8px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-round-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-milestone-event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  font-size: 12px;
+}
+
+.ms-milestone-event time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-round-card--warn {
+  border-color: color-mix(in srgb, var(--ms-warning-text) 40%, var(--ms-border));
+}
+
+.ms-round-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-round-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-round-status {
+  color: var(--ant-color-text);
+  font-weight: 500;
+}
+
+.ms-round-tok {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-card-head time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-note {
+  margin: 0;
+  color: var(--ant-color-text-secondary);
+  line-height: 1.6;
+}
+
+.ms-round-err {
+  margin: 0;
+  color: var(--ms-error-text);
+  font-size: 12px;
+}
+
+.ms-round-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ms-action-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.ms-action-chip--clickable {
+  color: var(--ms-active-text);
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-action-chip--clickable:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent-tint);
+}
+
+.ms-stream-live-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-new-progress-btn {
+  position: sticky;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--ms-accent);
+  border-radius: 16px;
+  background: var(--ms-surface);
+  color: var(--ms-active-text);
+  box-shadow: var(--ms-panel-shadow);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ms-workbench-composer {
+  flex: none;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--ms-border);
+  background: var(--ms-app-bg);
+}
+
+/* 右欄多模態審查畫布 */
+.ms-audit-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-canvas-skeleton,
+.ms-canvas-empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+}
+
+.ms-audit-canvas .ms-stat-strip {
+  margin-bottom: 0;
+}
+
+.ms-canvas-tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-nav {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ms-canvas-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.ms-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+/* 分診清單 + 內嵌源碼對照分屏 */
+.ms-triage-split {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-triage-list-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.ms-triage-split--inspecting .ms-triage-list-pane {
+  flex: 1 1 52%;
+}
+
+.ms-triage-inspector-pane {
+  flex: 1 1 48%;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 1720px) {
+  .ms-triage-split--inspecting {
+    flex-direction: row;
+  }
+
+  .ms-triage-split--inspecting .ms-triage-list-pane {
+    flex: 1 1 54%;
+  }
+
+  .ms-triage-split--inspecting .ms-triage-inspector-pane {
+    flex: 1 1 46%;
+    min-width: 400px;
+  }
+}
+
+/* 分診過濾欄 */
+.ms-triage-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-triage-filters {
+  overflow-x: auto;
+}
+
+.ms-triage-search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ms-triage-search {
+  max-width: 360px;
+}
+
+.ms-triage-kbd-hint {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-triage-empty {
+  padding: 24px 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+/* 升級候選卡片與五字段結構 */
+.ms-candidate {
+  transition: border-color 150ms ease;
+}
+
+.ms-candidate--focused {
+  border-color: var(--ms-accent);
+}
+
+.ms-candidate--confirmed {
+  box-shadow: inset 3px 0 0 var(--ms-error-text);
+}
+
+.ms-candidate--fp {
+  opacity: 0.78;
+}
+
+.ms-cand-code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-cand-icon {
+  color: var(--ms-error-text);
+}
+
+.ms-candidate-verdict-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ms-anno-note-btn {
+  font-size: 11px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-evidence-triad {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ms-triad-note {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-cand-section {
+  margin-top: 10px;
+}
+
+.ms-cand-section .ms-candidate-text {
+  margin-top: 4px;
+}
+
+.ms-cand-poc {
+  margin: 6px 0 0;
+}
+
+.ms-trace-step {
+  margin-right: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-ref-link--unverified {
+  border-style: dashed;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-ref-link--active {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+}
+
+.ms-excluded-panel {
+  padding: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-excluded-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-excluded-reason {
+  margin-top: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.ms-open-section {
+  padding: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-open-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-open-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+}
+
+.ms-open-card-main {
+  min-width: 0;
+}
+
+/* 內嵌源碼對照檢視器 */
+.ms-inline-inspector {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-inspector-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface-muted);
+}
+
+.ms-inspector-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-inspector-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-inspector-read-hint {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-inspector-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-inspector-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.ms-inspector-body .ms-evidence-code {
+  flex: 1;
+  max-height: none;
+}
+
+/* 完整快照代碼閱讀器（獨立行號槽 + 已讀區間標記） */
+.ms-snapshot-code {
+  padding: 8px 0;
+}
+
+.ms-snapshot-line {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 12px 0 0;
+}
+
+.ms-snapshot-gutter {
+  flex: none;
+  width: 52px;
+  padding: 0 10px 0 8px;
+  color: var(--ms-code-bar-text);
+  text-align: right;
+  user-select: none;
+  border-left: 2px solid transparent;
+}
+
+.ms-snapshot-line--read .ms-snapshot-gutter {
+  border-left-color: var(--ms-accent);
+  color: var(--ms-code-text);
+}
+
+.ms-snapshot-text {
+  white-space: pre;
+}
+
+/* 畫布內嵌快照文件與覆蓋瀏覽器 */
+.ms-canvas-code-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+
+.ms-snapshot-browser {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-snapshot-tree-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-snapshot-tree-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-snapshot-code-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-snapshot-code-pane .ms-evidence-code {
+  flex: 1;
+  max-height: none;
+  border-radius: 0;
+}
+
+.ms-snapshot-code-empty,
+.ms-snapshot-skeleton {
+  padding: 20px;
+}
+
+.ms-snapshot-bar-left,
+.ms-snapshot-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ms-snapshot-ranges {
+  color: var(--ms-code-bar-text);
+  font-size: 11px;
+}
+
+.ms-canvas-coverage-drawer {
+  flex: none;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  padding: 6px 12px;
+}
+
+.ms-coverage-details-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-coverage-details[open] .ms-detail-panel {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+/* 圖譜節點鍵盤焦點 */
+.ms-gc-node:focus-visible rect:first-child {
+  stroke: var(--ms-focus-ring);
+  stroke-width: 2;
+}
+
+@media (max-width: 960px) {
+  .ms-snapshot-browser {
+    grid-template-columns: 1fr;
+    grid-template-rows: 200px minmax(0, 1fr);
+  }
+}
+
+
+/* ── 流式输出、可折叠思考过程（LoopForge Thinking Accordion）与侧边栏优化 ── */
+
+.ms-agent-msg-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-reasoning {
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface-muted);
+  overflow: hidden;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-reasoning--live {
+  border-color: color-mix(in srgb, var(--ms-accent) 45%, var(--ms-border));
+  background: color-mix(in srgb, var(--ms-accent) 4%, var(--ms-surface));
+}
+
+.ms-reasoning-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 6px 10px;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ms-reasoning-head:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-reasoning-caret {
+  flex: none;
+  font-size: 10px;
+  color: var(--ant-color-text-tertiary);
+  transition: transform 150ms ease;
+}
+
+.ms-reasoning-caret--open {
+  transform: rotate(90deg);
+}
+
+.ms-reasoning-icon {
+  flex: none;
+  color: var(--ms-accent);
+  font-size: 13px;
+}
+
+.ms-reasoning-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-reasoning-body {
+  padding: 2px 12px 10px 16px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-reasoning-text {
+  padding-left: 10px;
+  border-left: 2px solid color-mix(in srgb, var(--ms-accent) 40%, var(--ms-border));
+  color: var(--ant-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* 流式输出光标与实时轮次卡 */
+@keyframes ms-cursor-blink {
+  0%, 49% {
+    opacity: 1;
+  }
+
+  50%, 100% {
+    opacity: 0;
+  }
+}
+
+.ms-stream-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--ms-accent);
+  animation: ms-cursor-blink 1s steps(1) infinite;
+}
+
+.ms-round-card--live {
+  border-color: color-mix(in srgb, var(--ms-accent) 48%, var(--ms-border));
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-stream-preview {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 200px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--ms-code-body-bg);
+  color: var(--ms-code-text);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ── LoopForge 风格侧边栏精修 ─────────────────── */
+
+.ms-rail-top {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-shell--rail-expanded .ms-rail-top {
+  justify-content: flex-start;
+}
+
+.ms-rail-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ant-color-text);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 150ms ease;
+}
+
+.ms-rail-brand:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-rail-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--ms-accent-solid);
+  color: var(--ant-color-text-light-solid);
+  font-size: 16px;
+}
+
+.ms-rail-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.ms-rail-brand-text strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ms-rail-brand-text small {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-sidebar-filter {
+  flex: none;
+}
+
+.ms-sidebar-filter .ant-segmented {
+  background: var(--ms-surface-muted);
+  font-size: 11.5px;
+}
+
+.ms-scope-icon {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-history-item--selected {
+  box-shadow: inset 3px 0 0 var(--ms-accent), inset 0 0 0 1px var(--ms-border);
+}
+
+.ms-history-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.ms-history-kind-badge--scan {
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+}
+
+.ms-history-kind-badge--agent {
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-history-meta-sep {
+  color: var(--ant-color-text-quaternary);
+}
+
+.ms-history-time-inline {
+  color: var(--ant-color-text-tertiary);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
+}
+
+.ms-history-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.ms-history-item:hover .ms-history-more,
+.ms-history-item:focus-within .ms-history-more,
+.ms-history-item--selected .ms-history-more {
+  opacity: 1;
+}
+
+.ms-history-more:hover {
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-stream-cursor {
+    animation: none;
+    opacity: 0.7;
+  }
 }

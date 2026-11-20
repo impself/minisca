@@ -13,9 +13,15 @@ export interface AgentMessage {
   session_id: string;
   role: 'user' | 'assistant';
   content: string;
+  reasoning?: string;
   status: 'completed' | 'failed';
   call_id?: string;
   created_at: string;
+}
+
+export interface AgentStreamDelta {
+  reasoning?: string;
+  content?: string;
 }
 
 export interface AgentModelCall {
@@ -81,6 +87,7 @@ function parseMessage(value: unknown): AgentMessage {
     session_id: value.session_id,
     role: value.role === 'user' ? 'user' : 'assistant',
     content: value.content,
+    reasoning: typeof value.reasoning === 'string' && value.reasoning ? value.reasoning : undefined,
     status: value.status === 'failed' ? 'failed' : 'completed',
     call_id: typeof value.call_id === 'string' ? value.call_id : undefined,
     created_at: value.created_at,
@@ -150,6 +157,111 @@ export async function sendAgentMessage(id: string, content: string, requestId: s
   return { message: parseMessage(body.message), replayed: body.replayed === true };
 }
 
+// sendAgentMessageStream 以 SSE 流式接收模型思考过程与正文增量，结束后返回持久落库的消息。
+export async function sendAgentMessageStream(
+  id: string,
+  content: string,
+  requestId: string,
+  onDelta: (delta: AgentStreamDelta) => void,
+): Promise<AgentChatResult> {
+  const resp = await fetch(`/api/agent/sessions/${encodeURIComponent(id)}/messages?stream=1`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      'Idempotency-Key': requestId,
+    },
+    body: JSON.stringify({ content }),
+  });
+
+  const contentType = resp.headers.get('Content-Type') ?? '';
+  if (!resp.ok || contentType.includes('application/json')) {
+    const body: unknown = await resp.json().catch(() => null);
+    if (!resp.ok) {
+      const err = body as { error?: { code?: string; message?: string } } | null;
+      throw new AgentApiError(
+        err?.error?.code ?? 'unknown_error',
+        err?.error?.message ?? `请求失败（HTTP ${resp.status}）`,
+        resp.status,
+      );
+    }
+    if (!isObject(body) || !isObject(body.message)) {
+      throw new AgentApiError('invalid_response', '消息响应无效', 0);
+    }
+    return { message: parseMessage(body.message), replayed: body.replayed === true };
+  }
+
+  if (!resp.body) {
+    throw new AgentApiError('invalid_response', '浏览器不支持流式响应读取', 0);
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: AgentChatResult | null = null;
+
+  const processBlock = (rawBlock: string) => {
+    const lines = rawBlock.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    if (!isObject(parsed)) return;
+
+    if (eventName === 'delta') {
+      onDelta({
+        reasoning: typeof parsed.reasoning === 'string' ? parsed.reasoning : undefined,
+        content: typeof parsed.content === 'string' ? parsed.content : undefined,
+      });
+    } else if (eventName === 'error') {
+      throw new AgentApiError(
+        typeof parsed.code === 'string' ? parsed.code : 'stream_error',
+        typeof parsed.message === 'string' ? parsed.message : '流式请求失败',
+        0,
+      );
+    } else if (eventName === 'done' && isObject(parsed.message)) {
+      finalResult = {
+        message: parseMessage(parsed.message),
+        replayed: parsed.replayed === true,
+      };
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: !done });
+      const blocks = buffer.split(/\r?\n\r?\n/);
+      buffer = blocks.pop() ?? '';
+      for (const block of blocks) {
+        if (block.trim()) processBlock(block);
+      }
+    }
+    if (done) {
+      if (buffer.trim()) processBlock(buffer);
+      break;
+    }
+  }
+
+  if (!finalResult) {
+    throw new AgentApiError('invalid_response', '流式响应提前结束，未收到完整结果', 0);
+  }
+  return finalResult;
+}
+
 function requireOk(body: unknown): void {
   if (!isObject(body) || body.ok !== true) {
     throw new AgentApiError('invalid_response', '响应缺少 ok=true', 0);
@@ -176,5 +288,12 @@ export function setAgentSessionModel(id: string, profileId: string): Promise<voi
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile_id: profileId }),
     },
+  ).then(requireOk);
+}
+
+export function deleteAgentSession(id: string): Promise<void> {
+  return requestJSON(
+    `/api/agent/sessions/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
   ).then(requireOk);
 }

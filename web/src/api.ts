@@ -604,3 +604,13 @@ export function setScanProject(scanId: string, projectId: string): Promise<void>
     '分配项目失败',
   );
 }
+
+export function deleteScan(scanId: string): Promise<void> {
+  return sendJSON(
+    `/api/scans/${encodeURIComponent(scanId)}`,
+    'DELETE',
+    undefined,
+    requireOk,
+    '删除审查会话失败',
+  );
+}

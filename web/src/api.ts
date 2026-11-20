@@ -360,12 +360,13 @@ export async function createSampleScan(sample: string, goal = ''): Promise<Creat
   };
 }
 
-// startRun 在既有会话上按补充重点发起一次新的审查。这是一次明确的提交，
-// 会产生新的模型调用；已有进行中的运行会被服务端拒绝。
-export async function startRun(scanId: string, focus: string, skillIds: string[] = []): Promise<string> {
+// startRun 在既有会话上按补充重点发起一次新的审查。idempotencyKey 绑定
+// 本次提交内容：内容不变的重试复用同键（服务端返回原运行）；每次成功
+// 提交后调用方应换新键，让同文字的下一次发送也按新的明确提交执行。
+export async function startRun(scanId: string, focus: string, idempotencyKey: string, skillIds: string[] = []): Promise<string> {
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
     body: JSON.stringify({ focus, skill_ids: skillIds }),
   });
   const body = await resp.json().catch(() => null);

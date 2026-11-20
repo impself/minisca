@@ -492,7 +492,16 @@ export function ReportSwitcher({
             label: '证据图谱',
             children: (
               <div className="ms-report-graph-host">
-                <GraphWorkbench scanId={scanId} report={report} />
+                <GraphWorkbench
+                  scanId={scanId}
+                  report={report}
+                  onInspectTarget={(next) => {
+                    // 历史证据无法回查时的快照入口：与分诊视图共用同一个
+                    // 检视目标，并切回分诊页签让内联检视器可见。
+                    setTarget(next);
+                    setTab('list');
+                  }}
+                />
               </div>
             ),
           },

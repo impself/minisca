@@ -192,7 +192,7 @@ func TestScanDetails(t *testing.T) {
 	}
 
 	// 登记一次运行后，详情应带运行编号与终态时间。
-	run, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "test-model", "", "")
+	run, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "test-model", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,14 +228,24 @@ func TestStartScanRunIntegration(t *testing.T) {
 	}
 	scanID := jsonField(t, body, "scan_id")
 
-	post := func(payload string) *httptest.ResponseRecorder {
+	post := func(key, payload string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
-			"/api/scans/"+scanID+"/runs", strings.NewReader(payload)))
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		r.ServeHTTP(w, req)
 		return w
 	}
 
-	ok := post(`{"focus":"重点核对令牌校验"}`)
+	noKey := httptest.NewRecorder()
+	r.ServeHTTP(noKey, httptest.NewRequest(http.MethodPost,
+		"/api/scans/"+scanID+"/runs", strings.NewReader(`{"focus":"无键"}`)))
+	if noKey.Code != http.StatusBadRequest || !strings.Contains(noKey.Body.String(), "invalid_idempotency_key") {
+		t.Fatalf("缺提交键应返回 400: %d %s", noKey.Code, noKey.Body.String())
+	}
+
+	ok := post("start-scan-key-1", `{"focus":"重点核对令牌校验"}`)
 	if ok.Code != http.StatusAccepted {
 		t.Fatalf("发起补充运行失败: %d %s", ok.Code, ok.Body.String())
 	}
@@ -265,26 +275,30 @@ func TestStartScanRunIntegration(t *testing.T) {
 		 VALUES ($1::uuid, 'd', 'm', 'running', '占位')`, scanID); err != nil {
 		t.Fatal(err)
 	}
-	conflict := post(`{"focus":"再次"}`)
+	conflict := post("start-scan-key-2", `{"focus":"再次"}`)
 	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "run_in_progress") {
 		t.Fatalf("运行中应返回 409: %d %s", conflict.Code, conflict.Body.String())
 	}
 
-	bad := post(`{"focus":"` + strings.Repeat("长", maxPromptRunes+1) + `"}`)
+	bad := post("start-scan-key-3", `{"focus":"`+strings.Repeat("长", maxPromptRunes+1)+`"}`)
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("超长重点应返回 400: %d %s", bad.Code, bad.Body.String())
 	}
 
+	missingReq := httptest.NewRequest(http.MethodPost,
+		"/api/scans/00000000-0000-0000-0000-000000000000/runs", strings.NewReader(`{"focus":"x"}`))
+	missingReq.Header.Set("Idempotency-Key", "start-scan-key-4")
 	missing := httptest.NewRecorder()
-	r.ServeHTTP(missing, httptest.NewRequest(http.MethodPost,
-		"/api/scans/00000000-0000-0000-0000-000000000000/runs", strings.NewReader(`{"focus":"x"}`)))
+	r.ServeHTTP(missing, missingReq)
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("未知会话应返回 404: %d %s", missing.Code, missing.Body.String())
 	}
 }
 
 // TestFollowUpIdempotencyIntegration 验证补充运行的幂等与父运行关联：
-// 同一重点重复提交复用原运行；不同重点创建新运行并指向最近一次运行。
+// 同键重试（含运行中的快速双击）复用原运行；换新键即新的明确提交——
+// 同文字重发会执行，新运行指向最近一次运行。时序全部来自真实执行，
+// 不手工改写运行状态。
 func TestFollowUpIdempotencyIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
@@ -293,23 +307,50 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
 	scanID := jsonField(t, body, "scan_id")
-	post := func(payload string) *httptest.ResponseRecorder {
+	post := func(key, payload string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
-			"/api/scans/"+scanID+"/runs", strings.NewReader(payload)))
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		r.ServeHTTP(w, req)
 		return w
 	}
-	first := post(`{"focus":"重点甲"}`)
+	waitTerminal := func(runID string) {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			var status string
+			if err := svc.Store.Pool().QueryRow(t.Context(),
+				`SELECT status FROM review_runs WHERE id=$1::uuid`, runID).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != "running" {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("运行 %s 等待终态超时（Worker 未推进状态）", runID)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	first := post("idem-key-1", `{"focus":"重点甲"}`)
 	if first.Code != http.StatusAccepted {
 		t.Fatalf("首次补充失败: %d %s", first.Code, first.Body.String())
 	}
 	firstRun := jsonField(t, first.Body.String(), "run_id")
-	repeat := post(`{"focus":"重点甲"}`)
+	// 立即同键重试：此刻运行为真实 running（无模型执行也要数百毫秒），
+	// 覆盖快速双击场景；键命中即复用，与运行所处状态无关。
+	repeat := post("idem-key-1", `{"focus":"重点甲"}`)
 	if repeat.Code != http.StatusAccepted || jsonField(t, repeat.Body.String(), "run_id") != firstRun {
-		t.Fatalf("同重点重复提交应复用原运行: %d %s", repeat.Code, repeat.Body.String())
+		t.Fatalf("运行中同键重试应复用原运行: %d %s", repeat.Code, repeat.Body.String())
 	}
 	if !strings.Contains(repeat.Body.String(), `"reused":true`) {
 		t.Fatalf("重复提交应标记 reused: %s", repeat.Body.String())
+	}
+	// 同键但内容已换（如换技能）：键绑定不一致，拒绝而不是复用。
+	mismatch := post("idem-key-1", `{"focus":"重点丙"}`)
+	if mismatch.Code != http.StatusConflict || !strings.Contains(mismatch.Body.String(), "idempotency_conflict") {
+		t.Fatalf("键绑定不同内容应 409: %d %s", mismatch.Code, mismatch.Body.String())
 	}
 	var count int
 	if err := svc.Store.Pool().QueryRow(t.Context(),
@@ -317,22 +358,21 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if count != 1 {
-		t.Fatalf("同重点只应有一条运行: %d", count)
+		t.Fatalf("同键重试只应有一条运行: %d", count)
 	}
-	// 运行中（如自动执行开启或快速双击）同重点提交同样复用，不报冲突。
-	if _, err := svc.Store.Pool().Exec(t.Context(),
-		`UPDATE review_runs SET status='running', finished_at=NULL WHERE id=$1::uuid`, firstRun); err != nil {
-		t.Fatal(err)
+	// 运行到达真实终态后（不手工改写状态——Worker 退出后改回 running
+	// 会让终态永远等不到），同文字换新键：新的明确提交，必须创建新运行执行。
+	waitTerminal(firstRun)
+	retry := post("idem-key-2", `{"focus":"重点甲"}`)
+	if retry.Code != http.StatusAccepted {
+		t.Fatalf("终态后同文字重发应创建新运行: %d %s", retry.Code, retry.Body.String())
 	}
-	racing := post(`{"focus":"重点甲"}`)
-	if racing.Code != http.StatusAccepted || jsonField(t, racing.Body.String(), "run_id") != firstRun {
-		t.Fatalf("运行中同重点应复用原运行: %d %s", racing.Code, racing.Body.String())
+	retryRun := jsonField(t, retry.Body.String(), "run_id")
+	if retryRun == firstRun {
+		t.Fatalf("新键不应复用原运行: %s", retryRun)
 	}
-	if _, err := svc.Store.Pool().Exec(t.Context(),
-		`UPDATE review_runs SET status='failed', finished_at=now() WHERE id=$1::uuid`, firstRun); err != nil {
-		t.Fatal(err)
-	}
-	second := post(`{"focus":"重点乙"}`)
+	waitTerminal(retryRun)
+	second := post("idem-key-3", `{"focus":"重点乙"}`)
 	if second.Code != http.StatusAccepted {
 		t.Fatalf("新重点应创建新运行: %d %s", second.Code, second.Body.String())
 	}
@@ -342,8 +382,8 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 		`SELECT coalesce(parent_run_id::text, '') FROM review_runs WHERE id=$1::uuid`, secondRun).Scan(&parent); err != nil {
 		t.Fatal(err)
 	}
-	if parent != firstRun {
-		t.Fatalf("新运行应关联前次运行为父运行: %s vs %s", parent, firstRun)
+	if parent != retryRun {
+		t.Fatalf("新运行应关联最近一次运行为父运行: %s vs %s", parent, retryRun)
 	}
 }
 
@@ -360,7 +400,7 @@ func TestConcurrentStartReviewSingleRunning(t *testing.T) {
 	results := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := svc.Store.StartReview(t.Context(), imported.Task.ID, digest, "m", "f", "")
+			_, err := svc.Store.StartReview(t.Context(), imported.Task.ID, digest, "m", "f", "", store.RunIdempotency{})
 			results <- err
 		}()
 	}
@@ -386,7 +426,7 @@ func TestAnnotateRunItemIntegration(t *testing.T) {
 		"candidates":[{"title":"候选一","location":{"path":"main.go","start":1,"end":1}}],
 		"excluded":[{"title":"排除一","reason":"有保护"}],
 		"open_items":[],"coverage":{}}`)
-	runID, err := svc.Store.StartReview(t.Context(), scanID, digestOf(t, svc, scanID), "anno", "", "")
+	runID, err := svc.Store.StartReview(t.Context(), scanID, digestOf(t, svc, scanID), "anno", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,6 +609,7 @@ func TestSkillInjectionIntegration(t *testing.T) {
 	followReq := httptest.NewRequest(http.MethodPost, "/api/scans/"+scanID+"/runs",
 		strings.NewReader(`{"focus":"补充重点","skill_ids":["`+skillID+`"]}`))
 	followReq.Header.Set("Content-Type", "application/json")
+	followReq.Header.Set("Idempotency-Key", "skill-injection-key-1")
 	r.ServeHTTP(follow, followReq)
 	if follow.Code != http.StatusAccepted {
 		t.Fatalf("补充运行失败: %d %s", follow.Code, follow.Body.String())
@@ -602,6 +643,7 @@ func TestSkillInjectionIntegration(t *testing.T) {
 	badReq := httptest.NewRequest(http.MethodPost, "/api/scans/"+scanID+"/runs",
 		strings.NewReader(`{"focus":"x","skill_ids":["00000000-0000-0000-0000-000000000000"]}`))
 	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Idempotency-Key", "skill-injection-key-2")
 	bad = httptest.NewRecorder()
 	r.ServeHTTP(bad, badReq)
 	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "invalid_skills") {
@@ -616,7 +658,7 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "m", "", "")
+	runID, err := svc.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "m", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}

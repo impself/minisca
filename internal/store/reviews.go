@@ -48,25 +48,60 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 // ErrRunAlreadyRunning 表示任务已有进行中的运行（部分唯一索引冲突）。
 var ErrRunAlreadyRunning = errors.New("run already in progress for task")
 
+// ErrDuplicateRunKey 表示续审幂等键已绑定另一次提交（唯一索引冲突）。
+var ErrDuplicateRunKey = errors.New("run idempotency key conflict")
+
+// ErrRunNotFound 表示运行不存在。
+var ErrRunNotFound = errors.New("run not found")
+
+// RunIdempotency 是续审提交的幂等绑定：键与提交内容摘要随运行创建原子
+// 落库；零值表示不绑定（自动执行与 CLI 的每次明确新运行）。
+type RunIdempotency struct {
+	Key           string
+	ContentDigest string
+}
+
 // StartReview 创建一条 running 运行；任务已有进行中的运行时返回
-// ErrRunAlreadyRunning。
-func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string) (string, error) {
+// ErrRunAlreadyRunning，幂等键已被占用时返回 ErrDuplicateRunKey。
+func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string, idem RunIdempotency) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `WITH task AS (
 			UPDATE tasks SET start_pending=false
 			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
 		)
-		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id)
-		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid FROM task RETURNING id`,
-		task, digest, model, focus, parentRunID).Scan(&id)
+		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,idempotency_key,content_digest)
+		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,NULLIF($6,''),NULLIF($7,'') FROM task RETURNING id`,
+		task, digest, model, focus, parentRunID, idem.Key, idem.ContentDigest).Scan(&id)
 	if err != nil {
-		// running 状态上的部分唯一索引是并发提交的最终防线（23505）。
+		// 两个唯一索引是并发提交的最终防线（23505）：任务已有 running
+		// 运行、或幂等键已被另一次提交占用。
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			if pgErr.ConstraintName == "review_runs_idem_key_idx" {
+				return "", ErrDuplicateRunKey
+			}
 			return "", ErrRunAlreadyRunning
 		}
 	}
 	return id, err
+}
+
+// RunByKey 在任务内按续审幂等键回查运行与提交内容摘要；任务内不存在
+// 返回 ErrRunNotFound。键不跨任务共享：同键属于另一会话时按未找到处理，
+// 由调用方在本任务内新建运行。
+func (s *Store) RunByKey(ctx context.Context, taskID, key string) (string, string, error) {
+	var runID, digest string
+	err := s.pool.QueryRow(ctx,
+		`SELECT id::text, content_digest FROM review_runs WHERE task_id=$1::uuid AND idempotency_key=$2`,
+		taskID, key,
+	).Scan(&runID, &digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", fmt.Errorf("%w: task %s key %s", ErrRunNotFound, taskID, key)
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("lookup run by key: %w", err)
+	}
+	return runID, digest, nil
 }
 
 // ReviewExportJSON 导出一次运行的完整记录：run 行、本运行归属的模型调用

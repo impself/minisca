@@ -118,8 +118,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 	// cmd.Wait 在 Windows 上会因 Scanner 占用管道而永久阻塞。
 	go func() {
 		state, err := cmd.Process.Wait()
-		_ = state
-		h.exited <- err
+		h.exited <- exitAsError(state, err)
 	}()
 	go h.consumeLogs(stderr)
 	go h.dispatch(stdout)
@@ -178,6 +177,18 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 
 // Done 返回进程退出信号通道（run 模式等待终态后自然退出）。
 func (h *Host) Done() <-chan error { return h.exited }
+
+// exitAsError 归一进程等待结果：非零退出码保留为错误，正常退出返回 nil。
+// Process.Wait 的 err 只覆盖等待本身失败，崩溃与正常结束须靠退出码区分。
+func exitAsError(state *os.ProcessState, err error) error {
+	if err != nil {
+		return err
+	}
+	if code := state.ExitCode(); code != 0 {
+		return fmt.Errorf("python exited with code %d", code)
+	}
+	return nil
+}
 
 // Stderr 返回 Python 的标准错误日志（诊断用，不含协议消息）。
 func (h *Host) Stderr() []string {

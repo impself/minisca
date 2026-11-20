@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/impself/minisca/internal/modelgate"
@@ -84,11 +84,18 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 	// goal 由调用方解析后随 start 下发；这里只准备工具服务与快照身份。
 	var svc *tools.Service
 	var snapshotDigest string
+	// 报告保存入口核对候选位置用的生效范围：与 SourceTools 同规则
+	// （任务记录的分析对象优先，禁止读取合并）。
+	effScope := scope
 	if taskID != "" {
 		details, err := s.TaskDetails(ctx, taskID)
 		if err != nil {
 			return nil, err
 		}
+		if len(details.Task.AnalyzePaths) > 0 {
+			effScope.Analyze = details.Task.AnalyzePaths
+		}
+		effScope.DenyRead = slices.Concat(details.Task.DenyReadPaths, scope.DenyRead)
 		svc, err = s.SourceTools(ctx, taskID, scope)
 		if err != nil {
 			return nil, err
@@ -116,7 +123,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		mode = "run"
 	}
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, gate, taskID, runID))
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID))
 	if err != nil {
 		return nil, err
 	}
@@ -136,21 +143,27 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executorID, runID string) (*AgentCheckResult, error) {
 	if runID != "" {
 		// run 模式：Python 在终态事务后自然退出。异常退出（协议/崩溃）
-		// 由上层补写 failed 终态，保留已取得的材料与原因。等待期限即
-		// 会话上下文 deadline（预算模式约 20 分钟）；不设额外的固定
-		// 超时——慢模型回复会先耗尽单轮 LLM 上限而不是这里。
+		// 在此补写 failed 终态；补写与提示由数据库提交结果决定——守卫
+		// 拒绝说明终态已由 report.submit 正常保存，写库失败必须如实上抛，
+		// 否则 CLI 会宣称终态已保存。等待期限即会话上下文 deadline（预算
+		// 模式约 20 分钟）；不设额外的固定超时——慢模型回复会先耗尽单轮
+		// LLM 上限而不是这里。
 		select {
 		case exitErr := <-host.Done():
 			failure := "python exited"
 			if exitErr != nil {
 				failure = "python exited: " + exitErr.Error()
 			}
-			if _, ferr := s.Store.FinishRunReport(ctx, runID, "failed", []byte("{}"), &failure); ferr != nil {
-				// 守卫拒绝改写说明终态已由正常路径保存；写失败必须留痕，
-				// 否则运行会永远停在 running。
-				log.Printf("agent: 补写 failed 终态 %s: %v", runID, ferr)
+			result, ferr := s.Store.FinishRunReport(ctx, runID, "failed", []byte("{}"), &failure)
+			if ferr != nil {
+				return nil, fmt.Errorf("workerhost: 补写 failed 终态 %s: %w; stderr: %q", runID, ferr, host.Stderr())
 			}
-			return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
+			if result.Previous {
+				return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
+			}
+			// 补写成功：运行没有走到正常的报告提交，退出状态如实返回。
+			return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()},
+				fmt.Errorf("workerhost: %s; stderr: %q", failure, host.Stderr())
 		case <-ctx.Done():
 			return nil, fmt.Errorf("workerhost: run timeout; stderr: %q", host.Stderr())
 		}
@@ -180,8 +193,8 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 // toolHandler 返回 Python 上行请求的执行器：工具调用经正式 tools.Service，
 // 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
 // 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
-// 运行的覆盖依据。
-func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, gate *modelgate.Service, scanID, runID string) func(map[string]json.RawMessage) map[string]any {
+// 运行的覆盖依据。effScope 是报告保存入口核对候选位置的生效范围。
+func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string) func(map[string]json.RawMessage) map[string]any {
 	var runCov *tools.Coverage
 	if svc != nil {
 		runCov = svc.FreshCoverage()
@@ -195,7 +208,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, scanID, runID, runCov, msg)
+			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, msg)
 		default:
 			return s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
 		}
@@ -304,7 +317,9 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 // （注入单运行覆盖清单）、运行终态与唯一 run.finished 事件在同一事务保存；
 // 重复完成返回既有记录。stop_reason 不是 model_concluded 时按失败归档
 // （模型不可用、轮次用尽等中止不得标成功），报告与原因原样保留。
-func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
+// 候选位置须属于分析对象（effScope 内 role=primary）且被引用证据覆盖；
+// open_items 只要求是对象列表，条目字段由 Python 侧入口校验。
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -318,8 +333,14 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, run
 		Start      int    `json:"start"`
 		End        int    `json:"end"`
 	}
+	type location struct {
+		Path  string `json:"path"`
+		Start int    `json:"start"`
+		End   int    `json:"end"`
+	}
 	type finding struct {
-		Refs []sourceRef `json:"refs"`
+		Location location    `json:"location"`
+		Refs     []sourceRef `json:"refs"`
 	}
 	var report struct {
 		FormatVersion string            `json:"format_version"`
@@ -334,13 +355,21 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, run
 		return failResult("report requires version 1, stop_reason and result lists")
 	}
 	for _, group := range []struct {
-		name  string
-		items []finding
-	}{{"candidate", report.Candidates}, {"excluded", report.Excluded}} {
+		name      string
+		items     []finding
+		locations bool
+	}{{"candidate", report.Candidates, true}, {"excluded", report.Excluded, false}} {
 		for i, item := range group.items {
+			if group.locations {
+				loc := item.Location
+				if _, role := effScope.ReadAccess(loc.Path); loc.Path == "" || loc.Start < 1 || loc.End < loc.Start || role != tools.RolePrimary {
+					return failResult(fmt.Sprintf("%s %d location missing or outside analysis scope", group.name, i))
+				}
+			}
 			if len(item.Refs) == 0 {
 				return failResult(fmt.Sprintf("%s %d requires source references", group.name, i))
 			}
+			locationCovered := false
 			for _, ref := range item.Refs {
 				if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
 					return failResult(fmt.Sprintf("%s %d has an invalid source reference", group.name, i))
@@ -349,6 +378,13 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, run
 				if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
 					return failResult(fmt.Sprintf("%s %d reference outside run evidence", group.name, i))
 				}
+				if group.locations && evidence.Path == item.Location.Path &&
+					item.Location.Start >= evidence.StartLine && item.Location.End <= evidence.EndLine {
+					locationCovered = true
+				}
+			}
+			if group.locations && !locationCovered {
+				return failResult(fmt.Sprintf("%s %d location not covered by referenced evidence", group.name, i))
 			}
 		}
 	}

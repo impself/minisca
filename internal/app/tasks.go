@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -156,7 +158,7 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 // 记录为 failed。
 func (s *Service) autoExecute(taskID, digest, composedGoal string) {
 	runID, err := s.Store.StartReview(context.Background(), taskID, digest,
-		coalesceStr(s.ModelName, "auto-run"), "", "")
+		coalesceStr(s.ModelName, "auto-run"), "", "", store.RunIdempotency{})
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
 		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
@@ -167,14 +169,13 @@ func (s *Service) autoExecute(taskID, digest, composedGoal string) {
 	s.executeRun(taskID, composedGoal, runID)
 }
 
-// StartFollowUpRun 在既有任务的快照上按用户补充的重点创建并异步执行
-// 新运行，关联最近一次运行作为父运行。与最近一次运行同重点的重复提交
-// 复用原运行（含运行中与终态，双击与重试都不会产生第二次模型调用）；
-// 不同重点在已有运行进行中时返回冲突，数据库部分唯一索引兜底并发。
 // StartFollowUpRun 在既有任务的快照上按用户补充的重点（可附技能）创建
-// 并异步执行新运行。focus 保存原文；执行目标组合任务原文、补充重点与
-// 技能指令。
-func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string) (string, bool, error) {
+// 并异步执行新运行，关联最近一次运行作为父运行。focus 保存原文；执行
+// 目标组合任务原文、补充重点与技能指令。idemKey 由提交方生成并绑定提交
+// 内容摘要：同键同摘要的重试与双击复用原运行（含运行中与终态，不产生
+// 第二次模型调用）；键绑定不同内容返回冲突。换技能或失败后重发同文字
+// 都是新的明确提交，携带新键即可执行。
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string, idemKey string) (string, bool, error) {
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", false, err
@@ -190,6 +191,19 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	if details.Task.ImportStatus != "ready" || details.Task.SourceDigest == nil {
 		return "", false, ErrTaskNotReady
 	}
+	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest)
+	if idemKey != "" {
+		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
+		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
+			return "", false, gerr
+		}
+		if gerr == nil {
+			if bound != digest {
+				return "", false, ErrIdempotencyConflict
+			}
+			return runID, true, nil
+		}
+	}
 	runs, err := s.Store.TaskRuns(ctx, taskID)
 	if err != nil {
 		return "", false, err
@@ -198,12 +212,21 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	parent := ""
 	if len(runs) > 0 {
 		parent = runs[0].ID
-		if focus != "" && runs[0].Focus == focus {
-			return runs[0].ID, true, nil
-		}
 	}
 	runID, err := s.Store.StartReview(ctx, taskID, *details.Task.SourceDigest,
-		coalesceStr(s.ModelName, "follow-up"), focus, parent)
+		coalesceStr(s.ModelName, "follow-up"), focus, parent,
+		store.RunIdempotency{Key: idemKey, ContentDigest: digest})
+	if errors.Is(err, store.ErrDuplicateRunKey) {
+		// 并发窗口：同键插入已由另一请求完成，重查取回。
+		existing, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
+		if gerr != nil {
+			return "", false, gerr
+		}
+		if bound != digest {
+			return "", false, ErrIdempotencyConflict
+		}
+		return existing, true, nil
+	}
 	if errors.Is(err, store.ErrRunAlreadyRunning) {
 		return "", false, ErrRunInProgress
 	}
@@ -212,6 +235,20 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	}
 	go s.executeRun(taskID, composed, runID)
 	return runID, false, nil
+}
+
+// followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
+// 组合目标）与快照摘要。同键不同摘要即不同的提交内容。
+func followUpDigest(focus string, skillIDs []string, snapshotDigest string) string {
+	h := sha256.New()
+	h.Write([]byte(focus))
+	h.Write([]byte{0})
+	for _, id := range skillIDs {
+		h.Write([]byte(id))
+		h.Write([]byte{0})
+	}
+	h.Write([]byte(snapshotDigest))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // executeRun 以 WorkerHost 执行一次已创建的运行；goal 是完整执行目标。

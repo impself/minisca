@@ -210,6 +210,13 @@ function RefLink({
               reference: item,
             });
           } catch (err) {
+            // 历史报告可能没有本次运行的取证关联（取证关联机制之前完成，
+            // 且检查点无读取记录可证明）：降级为打开只读快照对应位置。
+            if (err instanceof ApiError && err.status === 404) {
+              message.warning('无法确认本次运行的取证记录，已打开只读快照对应位置');
+              onInspectTarget?.({ path: item.path, start: item.start, end: item.end, reference: item });
+              return;
+            }
             message.error(err instanceof ApiError ? `证据回查失败：${err.message}` : '证据回查失败，请重试');
           } finally {
             setLoading(false);

@@ -5,11 +5,16 @@ import type { ReportRef, RunReport } from '../api';
 import { GraphCanvas, type GraphEdgeSpec } from './GraphCanvas';
 import { GraphFileTree, type GraphFileSpec } from './GraphFileTree';
 import { GraphDetail } from './GraphDetail';
+import type { CodeInspectionTarget } from './ReportView';
 
 // GraphWorkbench 图谱模式：同一份持久报告的并列视图。候选在右列、
 // 文件在左列，连边表达"候选引用了哪些文件的哪些区间"。所有交互只读
 // 已保存数据；证据原文按需懒加载（唯一网络请求）。
-export function GraphWorkbench({ scanId, report }: { scanId: string; report: RunReport }) {
+export function GraphWorkbench({ scanId, report, onInspectTarget }: {
+  scanId: string;
+  report: RunReport;
+  onInspectTarget?: (target: CodeInspectionTarget) => void;
+}) {
   const rep = report.run.report!;
   const [selectedCandidate, setSelectedCandidate] = useState<number | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
@@ -145,6 +150,7 @@ export function GraphWorkbench({ scanId, report }: { scanId: string; report: Run
           candidate={candidate}
           activeRef={activeRef}
           onRefSelect={setActiveRef}
+          onInspectTarget={onInspectTarget}
         />
       </div>
     </div>

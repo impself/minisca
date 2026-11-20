@@ -235,8 +235,9 @@ class BaseAgent:
         open_items = []
         for item in model_report.get("open_items") or []:
             if isinstance(item, dict):
+                # 校验与组装共用同一条规则：取第一个去空白后非空的文本。
                 open_items.append({"kind": str(item.get("kind", "open")),
-                                   "detail": str(item.get("detail", item.get("note", "")))})
+                                   "detail": first_nonblank(item, ("detail", "note"))})
             elif isinstance(item, str):
                 open_items.append({"kind": "open", "detail": item})
         open_items.extend({"kind": "reference_out_of_read", "detail": d} for d in demoted)
@@ -344,10 +345,50 @@ def parse_decision(content: str) -> dict | None:
         report = decision["report"]
         if not isinstance(report, dict) or "actions" in decision:
             return None
-        for field in ("candidates", "excluded", "open_items"):
-            items = report.get(field)
-            if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-                return None
+        if not _report_entries_ok(report):
+            return None
         if not isinstance(report.get("coverage_note"), str):
             return None
     return decision
+
+
+def _report_entries_ok(report: dict) -> bool:
+    """最终报告的结构校验：各列表条目必须带齐必填字段、类型正确且行号
+    成序；空列表合法。缺字段的报告按协议错误处理（走纠偏轮次重发），
+    而不是组装成空白条目标记完成。"""
+    for field in ("candidates", "excluded", "open_items"):
+        if not isinstance(report.get(field), list):
+            return False
+        if not all(isinstance(item, dict) for item in report[field]):
+            return False
+    for item in report["candidates"]:
+        if not _has_text(item, ("title", "path", "description", "impact")) or not _line_span(item):
+            return False
+    for item in report["excluded"]:
+        if not _has_text(item, ("title", "path", "reason")) or not _line_span(item):
+            return False
+    for item in report["open_items"]:
+        if first_nonblank(item, ("detail", "note")) is None:
+            return False
+    return True
+
+
+def _has_text(item: dict, keys: tuple[str, ...]) -> bool:
+    return all(isinstance(item.get(key), str) and item[key].strip() for key in keys)
+
+
+def first_nonblank(item: dict, keys: tuple[str, ...]) -> str | None:
+    """取第一个去首尾空白后非空的字符串字段；都不满足返回 None。
+    未决项的校验与组装共用此规则，空白 detail 不得遮蔽有效 note。"""
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _line_span(item: dict) -> bool:
+    start, end = item.get("start"), item.get("end")
+    return (isinstance(start, int) and not isinstance(start, bool)
+            and isinstance(end, int) and not isinstance(end, bool)
+            and start >= 1 and end >= start)

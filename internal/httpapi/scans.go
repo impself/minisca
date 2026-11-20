@@ -254,11 +254,17 @@ func (a api) scanDetails(c *gin.Context) {
 
 // startScanRun 处理 POST /api/scans/:id/runs：在既有快照上按用户补充的
 // 重点发起一次新的审查。这是一次明确的提交，会产生新的模型调用；已有
-// 进行中的运行会被拒绝。
+// 进行中的运行会被拒绝。Idempotency-Key 绑定本次提交内容：同键重试复用
+// 原运行，键绑定不同内容返回冲突。
 func (a api) startScanRun(c *gin.Context) {
 	id := c.Param("id")
 	if !validUUID(id) {
 		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	idemKey := c.GetHeader("Idempotency-Key")
+	if idemKey == "" || len(idemKey) > maxIdempotencyKeyBytes {
+		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键缺失或超过长度限制")
 		return
 	}
 	var body struct {
@@ -274,7 +280,7 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_focus", "审查重点必须是 UTF-8 文本且不超过长度限制")
 		return
 	}
-	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs)
+	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs, idemKey)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "reused": reused})
@@ -286,6 +292,8 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_skills", "选用的技能不存在、已删除或数量超限")
 	case errors.Is(err, app.ErrRunInProgress):
 		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，请等待完成后再补充重点")
+	case errors.Is(err, app.ErrIdempotencyConflict):
+		respondError(c, http.StatusConflict, "idempotency_conflict", "提交键已绑定不同的提交内容，请重新发起")
 	default:
 		respondInternal(c, err)
 	}

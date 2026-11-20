@@ -24,7 +24,7 @@ func TestReviewExportIntegration(t *testing.T) {
 	if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/x/source", "digest-x", 3); err != nil {
 		t.Fatalf("MarkTaskReady: %v", err)
 	}
-	runID, err := st.StartReview(ctx, task.ID, "digest-x", "export-test-model", "关注注入", "")
+	runID, err := st.StartReview(ctx, task.ID, "digest-x", "export-test-model", "关注注入", "", RunIdempotency{})
 	if err != nil {
 		t.Fatalf("StartReview: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestReviewExportIntegration(t *testing.T) {
 		if err := st.MarkTaskReady(ctx, task2.ID, "data/tasks/y/source", "digest-y", 1); err != nil {
 			t.Fatalf("MarkTaskReady: %v", err)
 		}
-		run2, err := st.StartReview(ctx, task2.ID, "digest-y", "m", "", "")
+		run2, err := st.StartReview(ctx, task2.ID, "digest-y", "m", "", "", RunIdempotency{})
 		if err != nil {
 			t.Fatalf("StartReview: %v", err)
 		}
@@ -124,7 +124,7 @@ func TestReviewExportIntegration(t *testing.T) {
 			`UPDATE review_runs SET status='completed', finished_at=now() WHERE id=$1::uuid`, runID); err != nil {
 			t.Fatalf("finish first run: %v", err)
 		}
-		run3, err := st.StartReview(ctx, task.ID, "digest-x", "m", "", "")
+		run3, err := st.StartReview(ctx, task.ID, "digest-x", "m", "", "", RunIdempotency{})
 		if err != nil {
 			t.Fatalf("StartReview: %v", err)
 		}
@@ -148,6 +148,61 @@ func TestReviewExportIntegration(t *testing.T) {
 			t.Fatalf("不存在的运行应返回 ErrTaskNotFound: %v", err)
 		}
 	})
+}
+
+// TestFollowUpKeyTaskScopedIntegration 验证续审提交键的任务边界：两个任务
+// 持有同一快照摘要（同源码导入两次）时，同键同摘要的提交在各自任务内独立
+// 建运行，互不取回；同任务内同键重复提交才被唯一索引拒绝。
+func TestFollowUpKeyTaskScopedIntegration(t *testing.T) {
+	pool := newSchemaPool(t)
+	migrateForTest(t, pool)
+	st := &Store{pool: pool}
+	ctx := context.Background()
+
+	mkTask := func(goal string) string {
+		task, err := st.CreateTask(ctx, TaskInput{Goal: goal})
+		if err != nil {
+			t.Fatalf("CreateTask: %v", err)
+		}
+		if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/x/source", "digest-shared", 1); err != nil {
+			t.Fatalf("MarkTaskReady: %v", err)
+		}
+		return task.ID
+	}
+	task1, task2 := mkTask("会话一"), mkTask("会话二")
+	idem := RunIdempotency{Key: "shared-key", ContentDigest: "d1"}
+	run1, err := st.StartReview(ctx, task1, "digest-shared", "m", "f", "", idem)
+	if err != nil {
+		t.Fatalf("task1 首次提交: %v", err)
+	}
+	// 同键在另一任务不是重试：必须建成 task2 自己的运行（若键被误设为
+	// 全局唯一，这里会返回 ErrDuplicateRunKey）。
+	run2, err := st.StartReview(ctx, task2, "digest-shared", "m", "f", "", idem)
+	if err != nil {
+		t.Fatalf("同键跨任务提交应各自建运行: %v", err)
+	}
+	if run2 == run1 {
+		t.Fatalf("跨任务不得取回对方运行: %s", run2)
+	}
+	// 回查在各自任务内命中各自的运行与摘要。
+	for _, tc := range []struct{ task, run string }{{task1, run1}, {task2, run2}} {
+		got, digest, err := st.RunByKey(ctx, tc.task, "shared-key")
+		if err != nil || got != tc.run || digest != "d1" {
+			t.Fatalf("任务内回查不符: got=%s digest=%s err=%v", got, digest, err)
+		}
+	}
+	if _, _, err := st.RunByKey(ctx, task2, "unused-key"); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("任务内不存在的键应返回 ErrRunNotFound: %v", err)
+	}
+	// 同任务内同键重复提交：唯一索引拒绝（先把 run1 置终态，避开
+	// one_running 索引先挡）。
+	if _, err := pool.Exec(ctx,
+		`UPDATE review_runs SET status='failed', finished_at=now() WHERE id=$1::uuid`, run1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartReview(ctx, task1, "digest-shared", "m", "f2", "", idem); !errors.Is(err, ErrDuplicateRunKey) {
+		t.Fatalf("同任务同键重复提交应返回 ErrDuplicateRunKey: %v", err)
+	}
 }
 
 func ptrInt(v int) *int { return &v }

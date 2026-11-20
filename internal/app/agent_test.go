@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/impself/minisca/internal/modelgate"
+	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workerhost"
 )
@@ -59,7 +60,7 @@ func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "no-llm-test", "", "")
+			runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "no-llm-test", "", "", store.RunIdempotency{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +130,7 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest,
-		"focus-test", "CLI 审查重点", "")
+		"focus-test", "CLI 审查重点", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +215,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "identity-test", "", "")
+	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, *imported.Task.SourceDigest, "identity-test", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +227,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	gate := modelgate.New(service.Store.Pool())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, gate, imported.Task.ID, runID)
+	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID)
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(workerhost.Config{

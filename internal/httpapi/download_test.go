@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/impself/minisca/internal/store"
 )
 
 // TestRunDownloadIntegration 验证运行下载：JSON 导出 run 行与调用账本，
@@ -21,7 +23,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "")
+	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 	}
 
 	// 未完成运行（report 为 null）的 md 按 404 处理，不渲染空报告。
-	pendingRun, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "")
+	pendingRun, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}

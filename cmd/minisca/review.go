@@ -102,7 +102,7 @@ func reviewRun(args []string) error {
 	if runs, rerr := st.TaskRuns(ctx, *id); rerr == nil && len(runs) > 0 {
 		parent = runs[0].ID
 	}
-	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model, *prompt, parent)
+	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model, *prompt, parent, store.RunIdempotency{})
 	if err != nil {
 		return err
 	}
@@ -121,11 +121,13 @@ func reviewRun(args []string) error {
 	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
 		"data/agent-work", *id, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID)
+	if result != nil {
+		for _, line := range result.Stderr {
+			fmt.Printf("stderr:   %s\n", line)
+		}
+	}
 	if err != nil {
 		return err
-	}
-	for _, line := range result.Stderr {
-		fmt.Printf("stderr:   %s\n", line)
 	}
 	fmt.Println("运行终态已保存；用 review show 查询报告")
 	return nil

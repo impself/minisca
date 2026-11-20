@@ -1,0 +1,87 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+)
+
+// TestBackfillRunEvidenceUpgrade 模拟迁移 022 的升级路径：迁移前的运行已
+// 读取源码并保存检查点（RecordEvidence 不带运行编号时不写关联，与旧
+// 行为一致）；应用 022 后仅补录检查点有记录证明且快照摘要一致的关联，
+// 无效编号、摘要不符与无运行编号的检查点不产生关联。
+func TestBackfillRunEvidenceUpgrade(t *testing.T) {
+	pool := newSchemaPool(t)
+	ms, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	idx22 := slices.IndexFunc(ms, func(m migration) bool { return m.Version == 22 })
+	if idx22 < 0 {
+		t.Fatal("migration 022 missing")
+	}
+	ctx := context.Background()
+	// 只应用 022 之前的迁移，构造升级前的数据形态。
+	if _, err := migrate(ctx, pool, ms[:idx22]); err != nil {
+		t.Fatalf("apply migrations before 022: %v", err)
+	}
+	st := &Store{pool: pool}
+
+	task, err := st.CreateTask(ctx, TaskInput{Goal: "回填测试"})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/h/source", "digest-hist", 1); err != nil {
+		t.Fatalf("MarkTaskReady: %v", err)
+	}
+	runID, err := st.StartReview(ctx, task.ID, "digest-hist", "m", "", "", RunIdempotency{})
+	if err != nil {
+		t.Fatalf("StartReview: %v", err)
+	}
+	// 升级前的读取登记：不带运行编号，不写 run_evidence（旧口径）。
+	evGood, err := st.RecordEvidence(ctx, "", Evidence{SnapshotDigest: "digest-hist",
+		Path: "a.go", StartLine: 1, EndLine: 5, ContentSHA256: "aa"})
+	if err != nil {
+		t.Fatalf("record good evidence: %v", err)
+	}
+	evWrong, err := st.RecordEvidence(ctx, "", Evidence{SnapshotDigest: "digest-other",
+		Path: "b.go", StartLine: 1, EndLine: 2, ContentSHA256: "bb"})
+	if err != nil {
+		t.Fatalf("record wrong-digest evidence: %v", err)
+	}
+	// 检查点：同一运行的读取记录里混入有效编号、非法编号与摘要不符的
+	// 编号；另存一个无运行编号的检查点（不得产生任何关联）。
+	if _, err := st.SaveCheckpoint(ctx, Checkpoint{ScanID: task.ID, RunID: runID, Version: "1",
+		State: json.RawMessage(`{"investigation":{"read_spans":[
+			{"path":"a.go","start":1,"end":5,"role":"primary","evidence_id":"` + evGood + `"},
+			{"path":"a.go","start":1,"end":5,"role":"primary","evidence_id":"not-a-uuid"},
+			{"path":"b.go","start":1,"end":2,"role":"primary","evidence_id":"` + evWrong + `"}
+		]}}`)}); err != nil {
+		t.Fatalf("save checkpoint: %v", err)
+	}
+	if _, err := st.SaveCheckpoint(ctx, Checkpoint{ScanID: task.ID, RunID: "", Version: "1",
+		State: json.RawMessage(`{"investigation":{"read_spans":[
+			{"path":"a.go","start":1,"end":5,"role":"primary","evidence_id":"` + evGood + `"}
+		]}}`)}); err != nil {
+		t.Fatalf("save runless checkpoint: %v", err)
+	}
+
+	// 升级：第二次全量 migrate 会跳过已应用的 1–21，执行 022。
+	if _, err := migrate(ctx, pool, ms); err != nil {
+		t.Fatalf("apply migration 022: %v", err)
+	}
+
+	// 有记录证明的读取补录成功，可按运行回查。
+	if _, err := st.GetEvidence(ctx, task.ID, runID, evGood); err != nil {
+		t.Fatalf("回填后有证明的读取应可回查: %v", err)
+	}
+	// 摘要不符与不存在的编号保持缺失。
+	if _, err := st.GetEvidence(ctx, task.ID, runID, evWrong); !errors.Is(err, ErrEvidenceNotFound) {
+		t.Fatalf("摘要不符的证据不得回填: %v", err)
+	}
+	if _, err := st.GetEvidence(ctx, task.ID, runID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrEvidenceNotFound) {
+		t.Fatalf("不存在的编号应保持缺失: %v", err)
+	}
+}

@@ -28,7 +28,7 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	content := "package main\n"
-	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", "")
+	runID, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		if _, err := svc.Store.FinishRunReport(t.Context(), runID, "completed", []byte(`{}`), nil); err != nil {
 			t.Fatal(err)
 		}
-		next, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", runID)
+		next, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "local", "", runID, store.RunIdempotency{})
 		if err != nil {
 			t.Fatal(err)
 		}

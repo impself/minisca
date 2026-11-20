@@ -268,9 +268,20 @@ export function ChatWorkspace({
     return close;
   }, [scanId]);
 
+  // 续审幂等键与提交内容绑定：内容不变的重试（网络失败后重发、双击）
+  // 复用原键取回原运行；每次成功的提交后清空签名，之后即使同文字再发送
+  // 也换新键，按新的明确提交执行（换技能、失败后重发同理）。
+  const followUpIdemKey = useRef(crypto.randomUUID());
+  const followUpSignature = useRef<string | null>(null);
   const submitFollowUp = async (focus: string, skillIds: string[]) => {
     if (!detail) return;
-    await startRun(detail.id, focus, skillIds);
+    const signature = JSON.stringify([detail.id, focus, skillIds]);
+    if (followUpSignature.current !== signature) {
+      followUpIdemKey.current = crypto.randomUUID();
+      followUpSignature.current = signature;
+    }
+    await startRun(detail.id, focus, followUpIdemKey.current, skillIds);
+    followUpSignature.current = null;
     onSelectRunId(null);
     onRefreshDetail();
   };
@@ -291,6 +302,7 @@ export function ChatWorkspace({
   const [sampleLoading, setSampleLoading] = useState<string | null>(null);
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [hasAttachment, setHasAttachment] = useState(false);
+  const [hasScopeDraft, setHasScopeDraft] = useState(false);
 
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
@@ -337,8 +349,9 @@ export function ChatWorkspace({
     };
   }, []);
 
-  // 公开样例仅在已附加本地 ZIP 或正在导入时禁用；允许先填写重点或选技能再点击样例。
-  const sampleDisabled = hasAttachment || sampleLoading !== null;
+  // 公开样例按默认范围执行：已附加本地 ZIP、正在导入或填写了范围草稿时禁用。
+  // 范围草稿（分析对象/禁止读取）只随 ZIP 提交生效，样例入口会静默忽略它。
+  const sampleDisabled = hasAttachment || sampleLoading !== null || hasScopeDraft;
   const runInProgress = Boolean(detail?.runs.some((run) => run.status === 'running'));
   const composerBlocked = !detail
     ? undefined
@@ -461,7 +474,9 @@ export function ChatWorkspace({
               <div className="ms-sample-row">
                 <span className="ms-sample-label">公开样例快速导入：</span>
                 {demoSamples.map((item) => (
-                  <Tooltip key={item.name} title={hasAttachment ? '请先移除本地待上传的 ZIP' : `${item.desc}（支持先填重点与技能再点击导入）`}>
+                  <Tooltip key={item.name} title={hasScopeDraft
+                    ? '已填写限定路径：样例不支持自定义范围，请通过上传 ZIP 提交'
+                    : hasAttachment ? '请先移除本地待上传的 ZIP' : `${item.desc}（支持先填重点与技能再点击导入）`}>
                     <button
                       type="button"
                       className="ms-sample-chip"
@@ -505,6 +520,7 @@ export function ChatWorkspace({
               onPromptChange={setPrompt}
               onSubmitted={onSubmitted}
               onAttachmentChange={setHasAttachment}
+              onScopeDraftChange={setHasScopeDraft}
               allowAttachment
               locked={sampleLoading !== null}
               sendKey={sendKey}

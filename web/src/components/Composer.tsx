@@ -39,6 +39,8 @@ interface ComposerProps {
   /** 会话内的后续提交：以文本为补充重点发起一次新的审查。 */
   onFollowUp?: (focus: string, skillIds: string[]) => Promise<void>;
   onAttachmentChange?: (hasFile: boolean) => void;
+  /** 范围草稿（分析对象/禁止读取）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
+  onScopeDraftChange?: (hasScope: boolean) => void;
   allowAttachment?: boolean;
   /** 非空时禁用发送并展示原因（如审查进行中）。 */
   blockedReason?: string;
@@ -61,6 +63,7 @@ export function Composer({
   onSubmitted,
   onFollowUp,
   onAttachmentChange,
+  onScopeDraftChange,
   allowAttachment = true,
   blockedReason,
   locked = false,
@@ -91,11 +94,15 @@ export function Composer({
     }
   }, [focusSignal]);
 
+  const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim());
+  useEffect(() => {
+    onScopeDraftChange?.(hasSourceScope);
+  }, [hasSourceScope, onScopeDraftChange]);
+
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
   const localIssue = invalidType ? '只支持 ZIP 压缩包' : oversize ? '文件超过 100 MiB 上限' : null;
   const blocked = Boolean(blockedReason) || locked;
-  const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim());
   const sendDisabled = submitting || localIssue !== null || blocked
     || (allowAttachment ? (!file && (hasSourceScope || !onTextSubmit || !prompt.trim())) : !prompt.trim());
   const bottomHint = blockedReason ?? (hasSourceScope ? '已填写限定路径，上传 ZIP 时提交'

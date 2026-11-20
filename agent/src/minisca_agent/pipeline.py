@@ -108,9 +108,6 @@ class ScanPipeline:
         finally:
             self._finished = True
 
-        self._channel.reply(request, "error", code="not_ready",
-                            message="结束申请由 run 循环发起")
-
 
 def env_probe() -> dict:
     """环境变量自检：密钥、数据库凭据类变量不得进入本进程。"""

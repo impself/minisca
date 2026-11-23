@@ -1,19 +1,19 @@
 # MiniSCA 进度记录
 
-更新日期：2026-11-21。实现存在、实际联调、模型审查和文档检查分别登记；软件完成以对应版本的实际验收为准。
+更新日期：2026-11-23。实现存在、实际联调、模型审查和文档检查分别登记；软件完成以对应版本的实际验收为准。
 
 ## 1. 当前进展
 
 | 范围 | 已有实现与记录 | 待完成的验收 |
 | --- | --- | --- |
-| Go 与桌面入口 | 配置、迁移（001–022，开发库已确认最新）、ZIP、幂等、上传、历史（含会话删除）、项目与模型配置及导入事件已有记录；Go 提供生产静态页面、`task show --semgrep --json` | 无待应用迁移；`serve` 按规范由用户手动启停 |
-| 源码工具 | 目录、检索、分段读取、范围、引用、覆盖、`go-tree-sitter v0.25.0` 四语言结构导航（`--symbols`）及 Semgrep `1.171.0` 本地规则扫描（`--semgrep --json`，`rules/semgrep/` 11/11 `--test`）；已有四语言真实快照、探针与基线实测记录 | 已完成 `V2-S01`–`V2-S07` 与 `V2-S20` 四语言基线，并在 `V2-S18`/`S21`/`S22` 真实运行中完成联合核对 |
+| Go 与桌面入口 | 配置、迁移（001–022 已应用于开发库；023–025 已提交待本地 `db migrate`）、ZIP、幂等、上传、历史（含会话删除/置顶）、全局台账 `/api/findings`、用量统计 `/api/usage`、运行暂停/恢复/结束接口及导入事件 | 本地执行 `.\main.exe db migrate` 落地 `023`–`025` 并完成 V2.5 页面联调；`serve` 按规范由用户手动启停 |
+| 源码工具 | 目录、检索、分段读取、范围、引用、覆盖、`go-tree-sitter v0.25.0` 四语言结构导航（`--symbols`）及 Semgrep `1.171.0` 本地规则扫描（`--semgrep --json`，`rules/semgrep/` 11/11 `--test`，支持子目录递归加载与 `InspectSemgrep` 实时探测 `/api/tools`） | 已完成 `V2-S01`–`V2-S07` 与 `V2-S20` 四语言基线、`V2-S18`/`S21`/`S22` 核对及 `InspectSemgrep` 单测；第 4 周将扩充 50–100 条社区离线规则跑高噪降误报对照 |
 | Python 与 WorkerHost | uv 环境（`--locked --check` 通过）、固定入口、双向 JSONL、身份、工具转交（含 `symbols`/`semgrep`）、检查点（v1/v2）、流式思考、停止报告及 `pipeline_mode`/`max_calls`/`max_tokens` 透传 | S16 的宿主文件、网络、资源 OS 级隔离保持为已知缺口（V1/V2 可信 Agent 前提） |
 | 模型准入与发送 | 共享计数、请求幂等、拒绝、流式发送、未知账本及 `plan`/`verify` 用途与运行级总预算守卫（`ErrBudgetExhausted`） | V1 结算与 V2 四语言对照（`single` 20 调用 129,723 tok、`verify` 48 调用 177,799 tok，真实触发 `budget_exhausted` 与 `unknown` 记账）均已实测通过 |
 | Python 调查 | `BaseAgent`、`context_selector`（Token 估算、区间合并、分组裁剪与 `omitted_refs`）、`Planner → Worker → Verifier` 角色交接与物理盲复核隔离（`roles.py`） | V1 与 V2 四语言真实调查及独立盲复核均已通过（8/8 正式运行 `model_concluded`，每样例前 2 候选均获 `confirmed_both`）；超 16k 窗口 `omitted_refs` 裁剪由单测覆盖 |
 | 报告与页面 | Split-Canvas 双栏工作台、V2 报告一致性徽标（`双方独立确认`/`存在分歧`/`未经独立复核`）与轮次角色签名（`index-BO6jEEY8.js`）；已完成 `V2-S19` 双语言（`dropnote` `01a1fe19`/`01a1fe4e`、`logdigest` `01a1fe36`）与工具管理（`V2-S07`）浏览器只读验收 | V1 与 V2 浏览器级全流程均已通过（真实跑批未触发 `disputed` 分支，该分支由代码与构建核对）；待 S35 人类最终签认 |
 | 系统可观测性 | 已有事件、`run.round` 角色事件、调用、证据、运行编号与关联矩阵作为基础 | V3 Prometheus；V4 运行详情、整体统计及五类诊断场景 |
-| 独立评测与后续版本 | `eval/`（`minisca_eval`）独立 uv 环境、仓外标签隔离、多引用与双类跨文件计分、V2 四语言 × 三组对照完成（`V2-S15`–`V2-S17`、`V2-S23`）、`V2-S19` 浏览器验收及 `V2-S24` 自动核对通过 | **V2 当前仅余 `V2-S23` 人工核对用时与语义复核签认**；后续推进 V3 可靠执行、V4 费用与诊断、V5–V9 扩展 |
+| 独立评测与后续版本 | `eval/`（`minisca_eval`）独立 uv 环境、仓外标签隔离、多引用与双类跨文件计分、V2 四语言 × 三组对照完成（`V2-S15`–`V2-S17`、`V2-S23`）、`V2-S19` 浏览器验收、`V2-S24` 自动核对，以及 V2.5 单机暂停恢复/台账/用量/`InspectSemgrep`（单测与 `make check` 全绿） | 待完成：本机 `023`–`025` 迁移实库复测、V1 `S35` / V2 `S23` 人工用时签认；随后按 [V3 开发规格](specs/V3-可靠执行与并行复核.md) 推进 8 周求职冲刺版 |
 
 实现依据：[应用处理](../internal/app/agent.go)、[审查命令](../cmd/minisca/review.go)、[Python 调查](../agent/src/minisca_agent/base_agent.py)、[上下文与角色](../agent/src/minisca_agent/roles.py)、[模型准入](../internal/modelgate/modelgate.go)、[源码工具](../internal/tools/tools.go)、[独立评测](../eval/src/minisca_eval/scorer.py)。代码存在与模型效果分别登记。
 
@@ -24,7 +24,9 @@
 | V1 收尾与人工签认 | 三语言真实模型审查、浏览器端到端验收、`S35` 独立初评与 `S36` 核对材料已全部归档，开发库结构已最新 | 待人类完成 `S35` 最终签认 |
 | V2 第 1–3 组（静态工具 / 上下文 / 盲复核 / 独立评测） | 全部已完成并验收（模型请求 = 0）：含 `go-tree-sitter`、Semgrep 11/11 `--test`、`context_selector`、`Planner → Worker → Verifier`、`modelgate` 预算守卫与 `eval/` | `V2-S01`–`V2-S17` 已归档至 `data/doc-updates/V2/` |
 | V2 第 4 组：`S20` 规则基线与 `S18/S21/S22` 真实对照 | 已完成四语言全集对照（`rules` 4 组 `21.4s`；`single` 4 组 `20` 调用/`129,723` tok；`verify` 4 组 `48` 调用/`177,799` tok，另留档前置超时失败 run `01a1fe42`） | 已归档至 `data/doc-updates/V2/S20-20261121/` 与 `S18-S22-20261121/` |
-| V2 第 4 组：`S19` 浏览器验收、`S23` 计分与 `S24` 核对 | `S19` 双语言页面验收通过（0 写请求/0 新增模型调用）；`S23` 全集 `rules` `70.6%`/`61.5%`/`0/4`、`single` `70.8%`/`92.3%`/`3/4`、`verify` `77.8%`/`100.0%`/`4/4`；`S24` 自动构建、`semgrep --test` 与 `make check` 全绿 | **当前仅余 `V2-S23` 人工用时（`human_seconds`）与语义复核签认**；归档见 `S19-20261121/`、`S23-20261121/`、`S24-20261121/` |
+| V2 第 4 组：`S19` 浏览器验收、`S23` 计分与 `S24` 核对 | `S19` 双语言页面验收通过（0 写请求/0 新增模型调用）；`S23` 全集 `rules` `70.6%`/`61.5%`/`0/4`、`single` `70.8%`/`92.3%`/`3/4`、`verify` `77.8%`/`100.0%`/`4/4`；`S24` 自动构建、`semgrep --test` 与 `make check` 全绿 | **待人类补齐 `V2-S23` 人工用时（`human_seconds`）与语义复核签认**；归档见 `S19-20261121/`、`S23-20261121/`、`S24-20261121/` |
+| V2.5 增强：台账/用量/超预算暂停恢复/Semgrep 清单 | 已提交迁移 `023`–`025`、`/api/findings`、`/api/usage`、Web 运行级超预算安全暂停与 `worker`/`verifier` 检查点恢复、`PauseBudgetBanner` 及 `/api/tools` Semgrep 实时探测与前端规则列表；`agent/eval/go/web` 单测及 `make check` 全通过 | 待本机执行 `.\main.exe db migrate` 落地 `023`–`025` 并完成浏览器实库复测（PG 集成单测需 `MINISCA_TEST_PG_DSN`） |
+| **V3 精简版规划（8 周冲刺第 1–2 周）** | 已定稿 [V3 开发规格](specs/V3-可靠执行与并行复核.md)（`V3-S01`–`V3-S14`）：固定 3 级 DAG 并行复核、Outbox + Asynq + 双隔离 Docker Worker（收口 `S16`）、租约/`fencing_token`/`effect_id`、控制面与 3 类故障压测 | 待完成 V2.5 本机实库复测后按 `V3-S01` 启动 |
 
 本轮 V2 真实模型对照严格共享冻结四语言公开样例、`glm-5.3-flash` 模型、五工具集与 `--max-calls 12 --max-tokens 100000` 预算上限。CloudBuy 仍留作独立评测，人工标签与答案保持独立身份和目录。
 
@@ -67,11 +69,10 @@
 
 ## 4. 后续版本与记录要求
 
-- 12 周求职版覆盖 Agent 源码审查、后端可靠执行和系统可观测性；每周 25 小时为排期估算，实际投入由用户确定。
-- 第 1–2 周完成当前 V1；第 3–6 周交付 V2、V3；第 7–9 周交付 V4；第 10–12 周完成质量、并发和故障评测及发布。
-- 第 13–24 周继续完整业务审查、CodeQL、增量复审、跨机器多租户、扩展盲评及备份恢复。版本与周次统一见[完整开发计划](outputs/CodeScan-Distributed-完整开发计划.md)。
-- V2 起的规则、单 Agent、独立复核对照另行确认输入和预算。两个 Agent 组固定模型、工具及总费用或 Token 上限，保留误报、遗漏、未决、用量、人工时间和原始报告。
+- 采用 **8 周求职冲刺版（Agent + Go 后端双线准备）**：第 1–2 周交付精简版 [V3](specs/V3-可靠执行与并行复核.md)；第 3 周交付精简版 V4（Redis Lua 滑窗、发送前 `fencing_token` 门禁、运行详情耗时分解与 5 类诊断）；第 4 周补齐 50–100 条社区 Semgrep + 中型真实开源仓降误报对照、Git URL 浅克隆及可选轻量级业务补充；第 5 周封版压测并固化简历数字；第 6–8 周冻结功能专心原理复盘与模拟面试。
+- 完整 V5 业务问答、CodeQL（V6）、增量复审（V7）、跨机器多租户公平调度（V8）及扩展盲评/备份恢复（V9）留作求职后扩展阶段；排期与工时假设统一见[完整开发计划](outputs/CodeScan-Distributed-完整开发计划.md)。
+- V2 起及第 4 周扩充样本的规则、单 Agent、独立复核对照须固定模型、工具及总费用或 Token 上限，保留误报、遗漏、未决、用量、人工时间和原始报告。
 - 每项状态关联版本、输入、命令、原始输出、退出状态及对应记录；失败、未知和未执行保持可查。后续源码变化需要对应复验。
 - 文档维护不推进实施步骤，不新增供应商请求，不提交或推送代码。实际实现和验收按用户指派的步骤继续。
 
-产品要求见 [prd.md](../prd.md)，技术及操作字段见 [arch.md](../arch.md)，V1 规格见 [V1 规格](specs/V1-单Agent源码审查.md)，V2 规格见 [V2 规格](specs/V2-独立复核与静态工具.md)，界面行为见 [DESIGN.md](../DESIGN.md)，开发操作遵守 [AGENTS.md](../AGENTS.md)。
+产品要求见 [prd.md](../prd.md)，技术及操作字段见 [arch.md](../arch.md)，V1 规格见 [V1 规格](specs/V1-单Agent源码审查.md)，V2 规格见 [V2 规格](specs/V2-独立复核与静态工具.md)，V3 规格见 [V3 规格](specs/V3-可靠执行与并行复核.md)，界面行为见 [DESIGN.md](../DESIGN.md)，开发操作遵守 [AGENTS.md](../AGENTS.md)。

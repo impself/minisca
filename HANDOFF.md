@@ -1,21 +1,21 @@
 # MiniSCA 开发交接
 
-更新日期：2026-11-21。当前实现与验收状态统一见 [docs/PROGRESS.md](docs/PROGRESS.md)；本文维护接手入口、代码职责和执行约束。
+更新日期：2026-11-23。当前实现与验收状态统一见 [docs/PROGRESS.md](docs/PROGRESS.md)；本文维护接手入口、代码职责和执行约束。
 
 ## 1. 接手依据
 
 1. 阅读当前 [AGENTS.md](AGENTS.md)，检查 Git 工作状态及本次目标文件，保留用户已有修改。
-2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认功能、接口与版本安排。
-3. 当前 V1 按 [V1 开发规格](docs/specs/V1-单Agent源码审查.md)的 S01–S36、E01–E06 与能力编号实施，V2 按 [V2 开发规格](docs/specs/V2-独立复核与静态工具.md)的 `V2-S01`–`V2-S24` 实施，任务状态由实际运行材料证明。
+2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认功能、接口与当前 8 周求职冲刺排期。
+3. 当前 V1 按 [V1 开发规格](docs/specs/V1-单Agent源码审查.md)（`S01`–`S36`、`E01`–`E06`）基线实施，V2 按 [V2 开发规格](docs/specs/V2-独立复核与静态工具.md)（`V2-S01`–`V2-S24`）基线实施，V3 按收敛后的 [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md)（`V3-S01`–`V3-S14`）实施，任务状态由实际运行材料证明。
 4. 每次只执行用户指派的范围；提交、推送及启动前后端服务遵守当前开发约定。文档维护与软件实施分别交付。
 
 ## 2. 项目能力与交付安排
 
-- Agent 源码审查：Python 选择问题和工具，取得真实源码反馈，核对调用及保护，输出候选、排除或未决；V2 增加独立复核与相同预算对照。
-- 后端可靠执行：Go 管理任务、进程、模型及正式状态；V3 交付两个 Worker、Outbox、领取有效期、工作幂等和检查点恢复；V4 交付共享费用与发送授权。
-- 系统可观测性：V1 保留操作元数据；V3 增加 Prometheus 执行指标；V4 交付运行详情、整体统计及五类故障诊断。
+- Agent 源码审查：Python 选择问题和工具，取得真实源码反馈，核对调用及保护，输出候选、排除或未决；V2 增加独立复核与相同预算对照；V2.5 增加检查点阶段恢复与 Semgrep 规则面板。
+- 后端可靠执行：Go 管理任务、进程、模型及正式状态；精简版 V3（W1–2）交付固定 3 级 DAG 并行复核、Outbox、Asynq、双隔离 Docker Worker（关闭 `S16`）、租约/`fencing_token` 与 `effect_id` 幂等；精简版 V4（W3）交付 Redis Lua 滑窗限流与耗时分解。
+- 系统可观测性：V1/V2 保留操作元数据及集中用量统计；V3 增加基础 Prometheus 执行指标；V4 交付阶段/工具/模型耗时分解及 5 类故障诊断。
 
-12 周版包括 V1–V4 和集中质量、压力及故障评测；完整业务审查、CodeQL、增量复审、跨机器多租户与扩展评测在 V5–V9 交付。所有周次与工时假设由完整开发计划维护。
+8 周求职冲刺版聚焦 5 周收敛交付（V1–V4＋中型开源仓高噪评测与 Git 导入）＋ 第 6–8 周功能冻结与原理面试演练；完整 V5 业务审查、CodeQL（V6）、增量复审（V7）、跨机多租户调度（V8）与扩展评测（V9）留作求职后扩展。所有周次与工时假设由完整开发计划维护。
 
 ## 3. 代码地图
 
@@ -23,16 +23,16 @@
 | --- | --- |
 | `cmd/minisca/` | help、serve、agent check、review run／show（含 `--mode`、`--max-calls`、`--max-tokens`、`--max-rounds`）、llm、db 和 task（含 `--symbols`、`--semgrep`）的参数与输出 |
 | `internal/app/` | 导入、快照、源码与分析工具分发、WorkerHost 执行、统一模型与报告处理（含 `verifier_refs` 与 `verification_review`）、Markdown 导出与实例锁 |
-| `internal/httpapi/` | 上传、历史、报告、SSE、来源检查、工具注册表与生产静态页面 |
-| `internal/store/` | 任务、报告、事件、证据、模型账本及检查点（支持 v1/v2）；结构通过新编号迁移演进 |
-| `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）与 Semgrep 受控分析（`semgrep.go`） |
+| `internal/httpapi/` | 上传、历史（含会话置顶/筛选）、漏洞台账 `/api/findings`、用量统计 `/api/usage`、暂停恢复与终止、SSE、工具注册表（实时 Semgrep 探测）与生产静态页面 |
+| `internal/store/` | 任务、报告、事件、证据、模型账本（含预留与归因 `023`/`024`）及检查点（支持 `paused` 迁移 `025`）；结构通过新编号迁移演进 |
+| `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go` `InspectSemgrep`） |
 | `internal/modelgate/` | 准入（含 `investigate`/`summarize`/`format`/`plan`/`verify`）、请求幂等关联、运行级预算守卫（`ErrBudgetExhausted`）、拒绝、完成与未知状态 |
-| `internal/workerhost/` | 固定 Python 入口、双向 JSONL、握手、请求关联、身份、执行模式/上下文预算参数、期限和退出 |
+| `internal/workerhost/` | 固定 Python 入口、双向 JSONL、握手、请求关联、身份、执行模式/上下文预算/恢复检查点参数、期限和退出 |
 | `internal/llm/` | Go 供应商客户端、回复、用量与请求错误 |
-| `agent/src/minisca_agent/` | protocol、ToolDispatcher（含 `symbols`/`semgrep`）、LLMClient、context_selector、roles（`Planner → Worker → Verifier` 盲复核）、BaseAgent 与 ScanPipeline |
+| `agent/src/minisca_agent/` | protocol、ToolDispatcher（含 `symbols`/`semgrep`）、LLMClient、context_selector、roles（`Planner → Worker → Verifier` 盲复核与断点续查）、BaseAgent 与 ScanPipeline；测试含 `test_resume.py` |
 | `eval/` | 独立 Python 评测项目（`minisca_eval`）：公开 `fetch` 拉取与仓外标签隔离 `score` 离线三组对照计分 |
-| `rules/semgrep/` | 固定版本（`minisca-semgrep-v2.0`）Go/Python/TS/Java 本地规则集与 `# ruleid:`/`# ok:` 正反例测试 |
-| `web/` | Composer、ChatWorkspace（含轮次角色徽标）、ReportView（含条目一致性徽标）、ReportSwitcher、Graph 组件族、HistorySidebar、SettingsPanel、SSE 与主题 |
+| `rules/semgrep/` | 固定版本（`minisca-semgrep-v2.0`）Go/Python/TS/Java 本地规则集与 `# ruleid:`/`# ok:` 正反例测试（支持递归子目录加载） |
+| `web/` | Composer（含单次预算控制）、ChatWorkspace（含引擎状态条、`PauseBudgetBanner`、轮次角色徽标）、FindingsView、ModelManager/Usage、ToolsPanel（含 Semgrep 规则清单）、HistorySidebar、SettingsPanel、SSE 与主题 |
 | `samples/` | 获准开发与功能验收的公开源码样例 |
 
 当前模型动作通过 JSON 的 actions／report 传递。Go 与 Python 使用项目已有标准 JSON 库，普通日志和协议分开。后续运行详情关联编号、计时与指标字段按 arch.md 第 11 节实施。
@@ -57,7 +57,7 @@
 - **V2 当前进度：**
   - 第 1–3 组（`V2-S01`–`V2-S17`，模型请求=0）已完成并归档于 `data/doc-updates/V2/`（`S01`、`S01-S07`、`S08-S14`、`S15-S17`）。
   - 第 4 组 `V2-S20`（四语言 `rules` 基线，[S20 RESULTS.md](data/doc-updates/V2/S20-20261121/RESULTS.md)）、`V2-S18`/`S21`/`S22`（`glm-5.3-flash` 同预算四语言对照 8/8 `model_concluded` + 失败留档 `01a1fe42`，[S18-S22 RESULTS.md](data/doc-updates/V2/S18-S22-20261121/RESULTS.md)）、`V2-S19` 浏览器级页面验收（[BROWSER-ACCEPTANCE.md](data/doc-updates/V2/S19-20261121/BROWSER-ACCEPTANCE.md)）、`V2-S23` 独立离线计分（[COMPARISON.md](data/doc-updates/V2/S23-20261121/COMPARISON.md)）与 `V2-S24` 自动构建及全仓检查（[V2-RELEASE-CHECK.md](data/doc-updates/V2/S24-20261121/V2-RELEASE-CHECK.md)）均已完成。
-  - **当前仅余两项人工评审签认门禁：** (1) **`V2-S23` 人工评审用时（`human_seconds`）与语义边界最终签认**；(2) **V1 `S35` 人类最终确认与用时登记**。完成后即可推进 V3。
+  - **V2.5 增强与 V3 启动门禁：** 已完成迁移 `023`–`025`、`/api/findings`、`/api/usage`、超预算暂停与检查点恢复、Semgrep 引擎及规则目录实时展示（单测与 `make check` 全绿）；当前需先执行 `.\main.exe db migrate` 完成 V2.5 实库页面联调，并补齐 **`V2-S23` 人工评审用时（`human_seconds`）** 与 **V1 `S35` 人类确认登记**，随后按 [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) 推进精简版 V3。
 
 执行注意：CLI 与常驻 serve 共用实例锁且 serve 不释放锁——需要 CLI 执行时先停 serve，完成后再启动。页面会话内补充重点走 `POST /api/scans/{id}/runs`：同重点重复提交复用原运行（含运行中），新重点关联父运行。
 

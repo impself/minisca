@@ -7,14 +7,27 @@ export interface ScanItem {
   import_status: 'importing' | 'ready' | 'failed';
   created_at: string;
   project_id?: string;
+  running?: boolean;
+  paused?: boolean;
+  pending_verdicts?: number;
 }
 
 export interface ScanRun {
   id: string;
   status: string;
   focus?: string;
+  max_calls?: number;
+  max_tokens?: number;
+  used_calls?: number;
+  used_tokens?: number;
+  pause_reason?: string;
   started_at: string;
   finished_at?: string;
+}
+
+export interface RunBudgetOption {
+  maxCalls?: number;
+  maxTokens?: number;
 }
 
 export interface ScanDetail extends ScanItem {
@@ -78,6 +91,9 @@ function parseScanItem(data: unknown): ScanItem {
     import_status: status as ScanItem['import_status'],
     created_at: requireString(data, 'created_at'),
     project_id: optionalString(data, 'project_id'),
+    running: data.running === true,
+    paused: data.paused === true,
+    pending_verdicts: typeof data.pending_verdicts === 'number' ? data.pending_verdicts : undefined,
   };
 }
 
@@ -112,6 +128,11 @@ export function getScan(id: string): Promise<ScanDetail> {
           id: requireString(run, 'id'),
           status: requireString(run, 'status'),
           focus: optionalString(run, 'focus'),
+          max_calls: typeof run.max_calls === 'number' ? run.max_calls : undefined,
+          max_tokens: typeof run.max_tokens === 'number' ? run.max_tokens : undefined,
+          used_calls: typeof run.used_calls === 'number' ? run.used_calls : undefined,
+          used_tokens: typeof run.used_tokens === 'number' ? run.used_tokens : undefined,
+          pause_reason: optionalString(run, 'pause_reason'),
           started_at: requireString(run, 'started_at'),
           finished_at: optionalString(run, 'finished_at'),
         };
@@ -142,6 +163,7 @@ export async function createScan(
   skillIds: string[] = [],
   projectId?: string,
   sourceScope?: { analyze: string[]; denyRead: string[] },
+  budget?: RunBudgetOption,
 ): Promise<CreateScanResult> {
   const form = new FormData();
   form.append('archive', archive);
@@ -156,6 +178,12 @@ export async function createScan(
   }
   sourceScope?.analyze.forEach((path) => form.append('analyze_paths', path));
   sourceScope?.denyRead.forEach((path) => form.append('deny_read_paths', path));
+  if (budget?.maxCalls && budget.maxCalls > 0) {
+    form.append('max_calls', String(budget.maxCalls));
+  }
+  if (budget?.maxTokens && budget.maxTokens > 0) {
+    form.append('max_tokens', String(budget.maxTokens));
+  }
   const resp = await fetch('/api/scans', {
     method: 'POST',
     headers: { 'Idempotency-Key': idempotencyKey },
@@ -192,6 +220,7 @@ export interface RunReport {
   };
   model_calls: Array<{
     call_id: string;
+    purpose?: string;
     status: string;
     prompt_tokens?: number | null;
     completion_tokens?: number | null;
@@ -253,6 +282,14 @@ export interface CoverageBody {
   note?: string;
 }
 
+export interface VerificationReview {
+  status: 'confirmed_both' | 'disputed' | 'unverified';
+  worker_verdict?: string;
+  verifier_verdict?: string;
+  reason?: string;
+  verifier_refs?: ReportRef[];
+}
+
 export interface ReportCandidate {
   title: string;
   location: { path: string; start: number; end: number };
@@ -262,6 +299,7 @@ export interface ReportCandidate {
   impact?: string;
   trace?: string;
   refs?: ReportRef[];
+  verification_review?: VerificationReview;
 }
 
 export interface ReportRef {
@@ -363,11 +401,20 @@ export async function createSampleScan(sample: string, goal = ''): Promise<Creat
 // startRun 在既有会话上按补充重点发起一次新的审查。idempotencyKey 绑定
 // 本次提交内容：内容不变的重试复用同键（服务端返回原运行）；每次成功
 // 提交后调用方应换新键，让同文字的下一次发送也按新的明确提交执行。
-export async function startRun(scanId: string, focus: string, idempotencyKey: string, skillIds: string[] = []): Promise<string> {
+export async function startRun(
+  scanId: string,
+  focus: string,
+  idempotencyKey: string,
+  skillIds: string[] = [],
+  budget?: RunBudgetOption,
+): Promise<string> {
+  const payload: Record<string, unknown> = { focus, skill_ids: skillIds };
+  if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
+  if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
-    body: JSON.stringify({ focus, skill_ids: skillIds }),
+    body: JSON.stringify(payload),
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
@@ -382,6 +429,58 @@ export async function startRun(scanId: string, focus: string, idempotencyKey: st
     throw new ApiError('invalid_response', '发起审查响应无效', 0);
   }
   return body.run_id;
+}
+
+export async function resumeRun(
+  scanId: string,
+  runId: string,
+  payload: { add_calls?: number; add_tokens?: number; unlimited?: boolean },
+): Promise<ScanRun> {
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/resume`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    const err = body as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      err?.error?.code ?? 'unknown_error',
+      err?.error?.message ?? `恢复审查失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+  if (!isObject(body) || typeof body.id !== 'string' || typeof body.status !== 'string' || typeof body.started_at !== 'string') {
+    throw new ApiError('invalid_response', '恢复审查响应无效', 0);
+  }
+  return {
+    id: body.id,
+    status: body.status,
+    focus: optionalString(body, 'focus'),
+    max_calls: typeof body.max_calls === 'number' ? body.max_calls : undefined,
+    max_tokens: typeof body.max_tokens === 'number' ? body.max_tokens : undefined,
+    used_calls: typeof body.used_calls === 'number' ? body.used_calls : undefined,
+    used_tokens: typeof body.used_tokens === 'number' ? body.used_tokens : undefined,
+    pause_reason: optionalString(body, 'pause_reason'),
+    started_at: body.started_at,
+    finished_at: optionalString(body, 'finished_at'),
+  };
+}
+
+export async function stopPausedRun(scanId: string, runId: string): Promise<void> {
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/stop`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      body?.error?.code ?? 'unknown_error',
+      body?.error?.message ?? `结束审查失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
 }
 
 // ── 平台工作台：技能库、快照浏览、工具注册表 ──
@@ -400,11 +499,51 @@ export interface SnapshotFile {
   sha256: string;
 }
 
+export interface SemgrepRuleMeta {
+  id: string;
+  file: string;
+  languages: string[];
+  severity: string;
+  cwe?: string;
+  message: string;
+}
+
+export interface SemgrepToolDetails {
+  rules_dir: string;
+  rules_digest: string;
+  error?: string;
+  rules: SemgrepRuleMeta[];
+}
+
 export interface ToolInfo {
   name: string;
   status: string;
   summary: string;
   limits: Record<string, unknown>;
+  details?: Record<string, unknown>;
+}
+
+export function parseSemgrepDetails(tool: ToolInfo): SemgrepToolDetails | null {
+  if (!isObject(tool.details)) return null;
+  const rawRules = Array.isArray(tool.details.rules) ? tool.details.rules : [];
+  const rules: SemgrepRuleMeta[] = [];
+  for (const item of rawRules) {
+    if (!isObject(item) || typeof item.id !== 'string') continue;
+    rules.push({
+      id: item.id,
+      file: typeof item.file === 'string' ? item.file : '',
+      languages: Array.isArray(item.languages) ? item.languages.filter((x): x is string => typeof x === 'string') : [],
+      severity: typeof item.severity === 'string' ? item.severity : 'WARNING',
+      cwe: optionalString(item, 'cwe'),
+      message: typeof item.message === 'string' ? item.message : '',
+    });
+  }
+  return {
+    rules_dir: typeof tool.details.rules_dir === 'string' ? tool.details.rules_dir : 'rules/semgrep',
+    rules_digest: typeof tool.details.rules_digest === 'string' ? tool.details.rules_digest : '',
+    error: optionalString(tool.details, 'error'),
+    rules,
+  };
 }
 
 export async function listSkills(): Promise<Skill[]> {
@@ -629,4 +768,264 @@ export function deleteScan(scanId: string): Promise<void> {
     requireOk,
     '删除审查会话失败',
   );
+}
+
+// ── 漏洞台账与集中用量总览 ──────────────────────────
+
+export interface FindingItem {
+  scan_id: string;
+  scan_goal: string;
+  project_id?: string;
+  project_name: string;
+  run_id: string;
+  run_started_at: string;
+  run_status: string;
+  item_index: number;
+  title: string;
+  location: string;
+  path: string;
+  start_line: number;
+  end_line: number;
+  description: string;
+  poc: string;
+  verification: string;
+  impact: string;
+  has_evidence: boolean;
+  review_status: 'confirmed_both' | 'disputed' | 'unverified';
+  review_reason?: string;
+  verdict: 'pending' | 'confirmed' | 'false_positive';
+  note: string;
+}
+
+export interface FindingsSummary {
+  total: number;
+  pending: number;
+  confirmed: number;
+  false_positive: number;
+  confirmed_both: number;
+  disputed: number;
+  unverified: number;
+}
+
+export interface FindingsResponse {
+  findings: FindingItem[];
+  summary: FindingsSummary;
+}
+
+export interface FindingsQuery {
+  scope?: 'latest' | 'all';
+  projectId?: string;
+  verdict?: string;
+  reviewStatus?: string;
+  query?: string;
+}
+
+function asInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function parseFindingItem(data: unknown): FindingItem {
+  if (!isObject(data)) throw new ApiError('invalid_response', '漏洞条目无效', 0);
+  const reviewRaw = optionalString(data, 'review_status');
+  const reviewStatus: FindingItem['review_status'] =
+    reviewRaw === 'confirmed_both' || reviewRaw === 'disputed' ? reviewRaw : 'unverified';
+  const verdictRaw = optionalString(data, 'verdict');
+  const verdict: FindingItem['verdict'] =
+    verdictRaw === 'confirmed' || verdictRaw === 'false_positive' ? verdictRaw : 'pending';
+  return {
+    scan_id: requireString(data, 'scan_id'),
+    scan_goal: optionalString(data, 'scan_goal') ?? '',
+    project_id: optionalString(data, 'project_id'),
+    project_name: optionalString(data, 'project_name') ?? '',
+    run_id: requireString(data, 'run_id'),
+    run_started_at: requireString(data, 'run_started_at'),
+    run_status: optionalString(data, 'run_status') ?? '',
+    item_index: asInt(data.item_index),
+    title: optionalString(data, 'title') ?? '',
+    location: optionalString(data, 'location') ?? '',
+    path: optionalString(data, 'path') ?? '',
+    start_line: asInt(data.start_line),
+    end_line: asInt(data.end_line),
+    description: optionalString(data, 'description') ?? '',
+    poc: optionalString(data, 'poc') ?? '',
+    verification: optionalString(data, 'verification') ?? '',
+    impact: optionalString(data, 'impact') ?? '',
+    has_evidence: data.has_evidence === true,
+    review_status: reviewStatus,
+    review_reason: optionalString(data, 'review_reason'),
+    verdict,
+    note: optionalString(data, 'note') ?? '',
+  };
+}
+
+export function listFindings(query: FindingsQuery = {}): Promise<FindingsResponse> {
+  const params = new URLSearchParams();
+  if (query.scope) params.set('scope', query.scope);
+  if (query.projectId) params.set('project_id', query.projectId);
+  if (query.verdict) params.set('verdict', query.verdict);
+  if (query.reviewStatus) params.set('review_status', query.reviewStatus);
+  if (query.query?.trim()) params.set('q', query.query.trim());
+  const qs = params.toString();
+  return getJSON(`/api/findings${qs ? `?${qs}` : ''}`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.findings) || !isObject(data.summary)) {
+      throw new ApiError('invalid_response', '漏洞台账响应无效', 0);
+    }
+    const s = data.summary;
+    return {
+      findings: data.findings.map(parseFindingItem),
+      summary: {
+        total: asInt(s.total),
+        pending: asInt(s.pending),
+        confirmed: asInt(s.confirmed),
+        false_positive: asInt(s.false_positive),
+        confirmed_both: asInt(s.confirmed_both),
+        disputed: asInt(s.disputed),
+        unverified: asInt(s.unverified),
+      },
+    };
+  });
+}
+
+export interface UsageSummary {
+  total_calls: number;
+  completed_calls: number;
+  unknown_calls: number;
+  failed_calls: number;
+  denied_calls: number;
+  in_flight_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  reserved_tokens: number;
+  agent_calls: number;
+  agent_total_tokens: number;
+  total_runs: number;
+  completed_runs: number;
+  failed_runs: number;
+  running_runs: number;
+}
+
+export interface UsageModelRow {
+  model: string;
+  calls: number;
+  unknown_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsagePurposeRow {
+  purpose: string;
+  calls: number;
+  unknown_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageProjectRow {
+  project_key: string;
+  project_name: string;
+  calls: number;
+  unknown_calls: number;
+  total_tokens: number;
+}
+
+export interface UsageStopReasonRow {
+  reason: string;
+  count: number;
+}
+
+export interface UsageAnomalyRow {
+  call_id: string;
+  scan_id?: string;
+  scan_goal: string;
+  run_id?: string;
+  purpose: string;
+  status: string;
+  reserved_tokens: number;
+  created_at: string;
+}
+
+export interface UsageOverview {
+  summary: UsageSummary;
+  by_model: UsageModelRow[];
+  by_purpose: UsagePurposeRow[];
+  by_project: UsageProjectRow[];
+  stop_reasons: UsageStopReasonRow[];
+  recent_anomalies: UsageAnomalyRow[];
+}
+
+export function getUsageOverview(): Promise<UsageOverview> {
+  return getJSON('/api/usage', (data) => {
+    if (
+      !isObject(data) ||
+      !isObject(data.summary) ||
+      !Array.isArray(data.by_model) ||
+      !Array.isArray(data.by_purpose) ||
+      !Array.isArray(data.by_project) ||
+      !Array.isArray(data.stop_reasons) ||
+      !Array.isArray(data.recent_anomalies)
+    ) {
+      throw new ApiError('invalid_response', '用量统计响应无效', 0);
+    }
+    const s = data.summary;
+    return {
+      summary: {
+        total_calls: asInt(s.total_calls),
+        completed_calls: asInt(s.completed_calls),
+        unknown_calls: asInt(s.unknown_calls),
+        failed_calls: asInt(s.failed_calls),
+        denied_calls: asInt(s.denied_calls),
+        in_flight_calls: asInt(s.in_flight_calls),
+        prompt_tokens: asInt(s.prompt_tokens),
+        completion_tokens: asInt(s.completion_tokens),
+        total_tokens: asInt(s.total_tokens),
+        reserved_tokens: asInt(s.reserved_tokens),
+        agent_calls: asInt(s.agent_calls),
+        agent_total_tokens: asInt(s.agent_total_tokens),
+        total_runs: asInt(s.total_runs),
+        completed_runs: asInt(s.completed_runs),
+        failed_runs: asInt(s.failed_runs),
+        running_runs: asInt(s.running_runs),
+      },
+      by_model: data.by_model.filter(isObject).map((row) => ({
+        model: optionalString(row, 'model') ?? '未记录',
+        calls: asInt(row.calls),
+        unknown_calls: asInt(row.unknown_calls),
+        prompt_tokens: asInt(row.prompt_tokens),
+        completion_tokens: asInt(row.completion_tokens),
+        total_tokens: asInt(row.total_tokens),
+      })),
+      by_purpose: data.by_purpose.filter(isObject).map((row) => ({
+        purpose: optionalString(row, 'purpose') ?? 'unknown',
+        calls: asInt(row.calls),
+        unknown_calls: asInt(row.unknown_calls),
+        prompt_tokens: asInt(row.prompt_tokens),
+        completion_tokens: asInt(row.completion_tokens),
+        total_tokens: asInt(row.total_tokens),
+      })),
+      by_project: data.by_project.filter(isObject).map((row) => ({
+        project_key: optionalString(row, 'project_key') ?? '__personal',
+        project_name: optionalString(row, 'project_name') ?? '个人会话',
+        calls: asInt(row.calls),
+        unknown_calls: asInt(row.unknown_calls),
+        total_tokens: asInt(row.total_tokens),
+      })),
+      stop_reasons: data.stop_reasons.filter(isObject).map((row) => ({
+        reason: optionalString(row, 'reason') ?? 'unknown',
+        count: asInt(row.count),
+      })),
+      recent_anomalies: data.recent_anomalies.filter(isObject).map((row) => ({
+        call_id: requireString(row, 'call_id'),
+        scan_id: optionalString(row, 'scan_id'),
+        scan_goal: optionalString(row, 'scan_goal') ?? '',
+        run_id: optionalString(row, 'run_id'),
+        purpose: optionalString(row, 'purpose') ?? 'unknown',
+        status: optionalString(row, 'status') ?? '',
+        reserved_tokens: asInt(row.reserved_tokens),
+        created_at: requireString(row, 'created_at'),
+      })),
+    };
+  });
 }

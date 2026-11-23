@@ -9,26 +9,51 @@ const labels: Record<string, string> = {
   'import.failed': '导入失败',
   'scan.failed': '启动失败',
   'run.round': '调查轮次',
+  'run.paused': '预算暂停',
+  'run.resumed': '预算恢复',
   'run.finished': '审查结束',
   'run.failed': '运行中断',
+};
+
+const roleLabels: Record<string, string> = {
+  planner: '规划',
+  worker: '调查',
+  verifier: '独立复核',
+};
+
+const statusLabels: Record<string, string> = {
+  ok: '进行中',
+  concluded: '已完成',
+  denied: '已中止',
+  rounds_exhausted: '已达轮次上限',
+  format_error: '输出异常',
+};
+
+const toolLabels: Record<string, string> = {
+  tree: '浏览目录',
+  search: '搜索源码',
+  read: '阅读源码',
+  symbols: '查符号',
+  semgrep: 'Semgrep 扫描',
 };
 
 function summary(event: ScanEventMsg): string {
   if (event.type !== 'run.round') return '';
   const payload = event.payload;
-  const round = typeof payload.round === 'number' ? `第 ${payload.round} 轮` : '调查轮次';
-  const status = typeof payload.status === 'string' ? ` · ${payload.status}` : '';
+  const round = typeof payload.round === 'number' ? `第 ${payload.round} 轮` : '分析轮次';
+  const role = typeof payload.role === 'string' && payload.role ? ` · ${roleLabels[payload.role] ?? payload.role}` : '';
+  const status = typeof payload.status === 'string' ? ` · ${statusLabels[payload.status] ?? payload.status}` : '';
   const actions = Array.isArray(payload.actions)
     ? payload.actions.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
-      .map((item) => (typeof item.tool === 'string' ? item.tool : ''))
+      .map((item) => (typeof item.tool === 'string' ? (toolLabels[item.tool] ?? item.tool) : ''))
       .filter(Boolean).join('、')
     : '';
-  return `${round}${status}${actions ? ` · ${actions}` : ''}`;
+  return `${round}${role}${status}${actions ? ` · ${actions}` : ''}`;
 }
 
 export function ExecutionTimeline({ events }: { events: ScanEventMsg[] }) {
   if (events.length === 0) {
-    return <p className="ms-chat-meta">当前会话还没有已保存的执行事件。</p>;
+    return <p className="ms-chat-meta">暂无执行事件。</p>;
   }
   return (
     <ol className="ms-timeline-list">

@@ -8,6 +8,8 @@ const KNOWN_EVENT_TYPES = [
   'import.failed',
   'scan.failed',
   'run.round',
+  'run.paused',
+  'run.resumed',
   'run.finished',
   'run.failed',
 ] as const;

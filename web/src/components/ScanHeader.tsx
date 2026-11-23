@@ -3,7 +3,6 @@ import {
   DatabaseOutlined,
   LayoutOutlined,
   LoadingOutlined,
-  LockOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   SettingOutlined,
@@ -48,10 +47,10 @@ export function ScanHeader({
 }: ScanHeaderProps) {
   const status = scan ? importStatus[scan.import_status] : null;
   const title = loading
-    ? '正在打开会话…'
+    ? '正在加载…'
     : agentSession
       ? (agentSession.title || '未命名对话')
-      : scan?.goal || (scan ? '未填写需求的审查' : '新审查工作台');
+      : scan?.goal || (scan ? '默认全量审查' : '代码审查');
 
   const activeRun = scan?.runs.find((r) => r.id === selectedRunId) ?? scan?.runs[0];
   const activeRunView = activeRun ? runStatusView(activeRun.status) : null;
@@ -75,13 +74,13 @@ export function ScanHeader({
         </Tooltip>
         {loading && <LoadingOutlined className="ms-header-loading" />}
         {scan?.snapshot_digest && (
-          <Tooltip title={<>不可变快照（点击在画布浏览源码与覆盖）<br /><span className="ms-mono">{scan.snapshot_digest}</span></>}>
+          <Tooltip title={<>代码包只读快照，点击查看源码<br /><span className="ms-mono">{scan.snapshot_digest}</span></>}>
             {onOpenSnapshotFiles && scan.import_status === 'ready' ? (
               <button
                 type="button"
                 className="ms-model-pill ms-model-pill--btn"
                 onClick={onOpenSnapshotFiles}
-                aria-label="在审查画布查看快照文件与覆盖"
+                aria-label="查看代码包源码"
               >
                 <DatabaseOutlined />
                 <span className="ms-mono">{scan.snapshot_digest.slice(0, 8)}</span>
@@ -96,18 +95,10 @@ export function ScanHeader({
             )}
           </Tooltip>
         )}
-        {scan && (
-          <Tooltip title="受审源码仅限授权快照只读访问，模型与工具不可修改源码">
-            <span className="ms-agent-badge">
-              <LockOutlined />
-              只读快照 · 证据核验
-            </span>
-          </Tooltip>
-        )}
       </div>
 
       <div className="ms-header-actions">
-        {status && (
+        {status && scan?.import_status !== 'ready' && (
           <span className="ms-header-status" style={{ color: status.color }}>
             <i className="ms-status-dot" style={{ background: status.color }} />
             {status.text}
@@ -117,17 +108,17 @@ export function ScanHeader({
           <Select
             size="small"
             className="ms-run-switcher"
-            aria-label="切换审查运行版本"
+            aria-label="切换审查次数"
             value={activeRun?.id}
             onChange={onSelectRun}
             popupMatchSelectWidth={260}
             options={scan.runs.map((run, idx) => {
-              const num = String(scan.runs.length - idx).padStart(2, '0');
+              const num = scan.runs.length - idx;
               const rv = runStatusView(run.status);
               const focusPart = run.focus?.trim() ? ` · ${run.focus.trim().slice(0, 18)}` : '';
               return {
                 value: run.id,
-                label: `Run #${num} · ${rv.label}${focusPart}`,
+                label: `第 ${num} 次 · ${rv.label}${focusPart}`,
               };
             })}
           />
@@ -140,7 +131,7 @@ export function ScanHeader({
           </span>
         ) : null}
         {scan && scan.import_status === 'ready' && onToggleCanvas && (
-          <Tooltip title={canvasOpen ? '收起右侧审查画布' : '展开右侧审查与源码画布'}>
+          <Tooltip title={canvasOpen ? '收起右侧报告' : '展开右侧报告'}>
             <Button
               size="small"
               type={canvasOpen ? 'default' : 'primary'}
@@ -148,7 +139,7 @@ export function ScanHeader({
               onClick={onToggleCanvas}
               className="ms-canvas-toggle-btn"
             >
-              {canvasOpen ? '收起画布' : '审查画布'}
+              {canvasOpen ? '收起报告' : '展开报告'}
             </Button>
           </Tooltip>
         )}

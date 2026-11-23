@@ -335,9 +335,8 @@ func (s *Service) isDirPrefix(path string) bool {
 	return false
 }
 
-// readLines 校验内容摘要与文本有效性后按行拆分；\r\n 归一为无 \r 文本。
-// 单文件解压上限 50 MiB，经 os.Root 打开后整读即可。
-func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
+// readVerifiedBytes 读取并校验快照文件原始字节与 UTF-8 有效性。
+func (s *Service) readVerifiedBytes(entry workspace.FileEntry) ([]byte, error) {
 	f, err := s.root.Open(entry.Path)
 	if err != nil {
 		return nil, err
@@ -353,6 +352,16 @@ func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
 		return nil, fmt.Errorf("%w: %s", ErrNotText, entry.Path)
+	}
+	return raw, nil
+}
+
+// readLines 校验内容摘要与文本有效性后按行拆分；\r\n 归一为无 \r 文本。
+// 单文件解压上限 50 MiB，经 os.Root 打开后整读即可。
+func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
+	raw, err := s.readVerifiedBytes(entry)
+	if err != nil {
+		return nil, err
 	}
 	text := strings.TrimSuffix(string(raw), "\n")
 	if text == "" {

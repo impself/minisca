@@ -74,6 +74,7 @@ type streamOptions struct {
 type chatRequest struct {
 	Model         string         `json:"model"`
 	Messages      []chatMessage  `json:"messages"`
+	MaxTokens     int            `json:"max_tokens,omitempty"`
 	Stream        bool           `json:"stream,omitempty"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
 }
@@ -120,12 +121,13 @@ func (c *Client) endpoint() string {
 
 // Chat 发一次非流式请求；错误要分类：网络/超时 vs HTTP 4xx/5xx（解析 error.message）
 func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
-	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}})
+	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}}, 0)
 }
 
-// Review 将工具说明与不受信任的源码材料分开提交。
-func (c *Client) Review(ctx context.Context, instruction, materials string) (Reply, error) {
-	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}})
+// Review 将工具说明与不受信任的源码材料分开提交。maxOutputTokens > 0 时
+// 作为本次输出的 max_tokens 上限（运行预算守卫的一环），0 表示不设限。
+func (c *Client) Review(ctx context.Context, instruction, materials string, maxOutputTokens int) (Reply, error) {
+	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, maxOutputTokens)
 }
 
 // Turn 是通用会话发给模型的一轮文本，role 只取 system/user/assistant。
@@ -140,7 +142,7 @@ func (c *Client) ChatTurns(ctx context.Context, turns []Turn) (Reply, error) {
 	for _, turn := range turns {
 		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
 	}
-	return c.complete(ctx, messages)
+	return c.complete(ctx, messages, 0)
 }
 
 // ChatTurnsStream 以流式发送多轮对话，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
@@ -152,10 +154,11 @@ func (c *Client) ChatTurnsStream(ctx context.Context, turns []Turn, onDelta func
 	return c.completeStream(ctx, messages, onDelta)
 }
 
-func (c *Client) complete(ctx context.Context, messages []chatMessage) (Reply, error) {
+func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutputTokens int) (Reply, error) {
 	payload, err := json.Marshal(chatRequest{
-		Model:    c.llmConfig.Model,
-		Messages: messages,
+		Model:     c.llmConfig.Model,
+		Messages:  messages,
+		MaxTokens: maxOutputTokens,
 	})
 	if err != nil {
 		return Reply{}, fmt.Errorf("marshal request: %w", err)

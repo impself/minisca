@@ -1,9 +1,9 @@
 import json
 
-from . import protocol
+from . import context_selector, protocol
 
-REPORT_FORMAT_VERSION = "1"
-MAX_MODEL_ROUNDS = 4  # 防止调查失控的轮次上限；调用登记与用量结算在 Go
+REPORT_FORMAT_VERSION = "2"
+MAX_MODEL_ROUNDS = 4  # 单会话调查轮次上限；调用登记与预算控制由 Go modelgate 管理
 MATERIALS_BYTE_LIMIT = 150_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
@@ -11,12 +11,14 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 
 每一轮你必须只回复一个 JSON 对象（可以包裹在 markdown 代码块中），二选一：
 
-一、继续调查（发起工具行动）：
+一、继续调查（发起工具行动，可附带当前阶段反馈字段）：
 {"actions": [
   {"tool": "tree", "offset": 0, "limit": 100},
   {"tool": "search", "needle": "要找的字符串", "from_path": "", "from_line": 1, "limit": 50},
+  {"tool": "symbols", "path": "可选路径", "symbol": "可选符号名", "mode": "all|definitions|references", "limit": 50},
+  {"tool": "semgrep", "path": "可选路径", "limit": 50},
   {"tool": "read", "path": "相对路径", "start": 1, "end": 120}
-], "note": "本轮调查目的（一句话）"}
+], "note": "本轮调查目的（一句话）", "tentative_verdict": "可选初判", "missing_evidence_kind": "可选缺失证据类型", "next_question": "可选下一问"}
 
 二、给出最终报告：
 {"report": {
@@ -35,9 +37,9 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 }}
 
 调查规则：
-- 先用 tree 了解文件布局，再按目标 search/read；read 建议每次不超过 200 行。
+- 先用 tree 了解文件布局，可结合 symbols（定义与调用导航）和 semgrep（固定规则线索）定位关键函数与高危位置，再用 read 核对源码；read 建议每次不超过 200 行。
+- symbols 与 semgrep 结果只是定位线索，不能替代源码证据：候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行；排除项必须引用读到的保护措施。
 - search 结果超过一页时，返回的 from_path/from_line 是继续位置；下一次 search 带上这两个参数即可看到后续命中。
-- 候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行；排除项必须引用读到的保护措施。
 - 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可以提供证据。
 - 跨文件问题把链路写进 trace（含各文件的行号）。
 - 证据不足的问题写进 open_items，不要虚构候选；没有发现时 candidates 为空数组。
@@ -46,30 +48,72 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
 
 
 class BaseAgent:
-    def __init__(self, channel, tools, llm, goal: str) -> None:
+    def __init__(
+        self,
+        channel,
+        tools,
+        llm,
+        goal: str,
+        *,
+        role: str = "worker",
+        purpose: str = "investigate",
+        work_id: str = "W1",
+        handoff: dict | None = None,
+        max_rounds: int = MAX_MODEL_ROUNDS,
+        max_context_tokens: int = context_selector.DEFAULT_MAX_CONTEXT_TOKENS,
+        instruction: str = SYSTEM_INSTRUCTION,
+        resume_state: dict | None = None,
+    ) -> None:
         self._channel = channel
         self._tools = tools
         self._llm = llm
         self._goal = goal or "通用漏洞审查：阅读源码，形成可核对原文的候选"
+        self._role = role
+        self._purpose = purpose
+        self._work_id = work_id
+        self._handoff = handoff or {}
+        self._max_rounds = max(1, int(max_rounds))
+        self._max_context_tokens = max(1024, int(max_context_tokens))
+        self._instruction = instruction
         self._read_spans: list[dict] = []
         self._log: list[str] = []
+        self._omitted_refs: list[dict] = []
+        self._sent_refs: list[dict] = []
+        self._autochecker: dict = {}
         self._round = 0
+        if isinstance(resume_state, dict):
+            self._read_spans = [s for s in (resume_state.get("read_spans") or []) if isinstance(s, dict)]
+            raw_log = resume_state.get("transcript") or resume_state.get("transcript_tail") or []
+            self._log = [str(entry) for entry in raw_log]
+            if isinstance(resume_state.get("autochecker"), dict):
+                self._autochecker = dict(resume_state["autochecker"])
+            self._omitted_refs = [r for r in (resume_state.get("omitted_refs") or []) if isinstance(r, dict)]
+            self._sent_refs = [r for r in (resume_state.get("sent_refs") or []) if isinstance(r, dict)]
+            prev_rounds = int(resume_state.get("rounds_used") or 0)
+            self._round = max(0, min(98, prev_rounds - 1))
+            self._max_rounds = min(99, self._round + self._max_rounds)
 
     def run(self) -> dict:
         """执行调查循环并返回报告 dict。停止原因如实记录。"""
-        protocol.log("base agent run entering")
-        while self._round < MAX_MODEL_ROUNDS:
+        protocol.log(f"base agent ({self._role}) run entering")
+        while self._round < self._max_rounds:
             self._round += 1
-            response = self._llm.call("investigate", instruction=SYSTEM_INSTRUCTION,
-                                      materials=self._materials())
+            selection = self._select_materials()
+            self._omitted_refs = list(selection.get("omitted_refs") or [])
+            self._sent_refs = list(selection.get("sent_refs") or [])
+            response = self._llm.call(
+                self._purpose,
+                instruction=self._instruction,
+                materials=selection["materials"],
+            )
             if not response.get("ok"):
+                stop_reason = self._stop_reason_for_denial(response)
                 self._report_round(status="denied", error=str(response.get("reason") or "unknown"))
-                return self._denied_report(response)
+                return self._denied_report(response, stop_reason=stop_reason)
             content = str(response.get("content") or "")
             decision = parse_decision(content)
             if decision is None:
-                if self._round < MAX_MODEL_ROUNDS:
-                    # 模型退化为自由文本时消耗一轮做协议纠偏，不立即放弃调查。
+                if self._round < self._max_rounds:
                     self._log.append(
                         "（系统：上一轮回复不是 JSON 行动对象，已忽略；每轮必须只输出一个"
                         " JSON 对象——actions 或 report，不要输出工具结果模拟或散文。）")
@@ -78,13 +122,14 @@ class BaseAgent:
                 return self._stopped_report("format_error",
                                             f"第 {self._round} 轮模型回复不符合调查协议")
             note = str(decision.get("note") or "")
+            self._capture_autochecker(decision)
             if isinstance(decision.get("report"), dict):
                 self._report_round(status="concluded", note=note,
                                    usage=response.get("usage"))
                 return self._final_report(decision["report"])
             actions = decision.get("actions")
             if not isinstance(actions, list) or not actions:
-                if self._round < MAX_MODEL_ROUNDS:
+                if self._round < self._max_rounds:
                     self._log.append(
                         f"（系统：上一轮 JSON 缺少 actions 或 report（note={note[:60]}），"
                         "请按协议补全后重发。）")
@@ -99,18 +144,44 @@ class BaseAgent:
                                usage=response.get("usage"))
         self._report_round(status="rounds_exhausted", error="轮次用尽")
         return self._stopped_report("rounds_exhausted",
-                                    f"调查轮次用尽（{MAX_MODEL_ROUNDS} 轮），未取得模型最终报告")
+                                    f"调查轮次用尽（{self._max_rounds} 轮），未取得模型最终报告")
 
     def snapshot(self) -> dict:
         """检查点保存的调查状态摘要。"""
-        return {"goal": self._goal, "rounds_used": self._round,
-                "read_spans": self._read_spans, "transcript_tail": self._log[-10:]}
+        return {
+            "goal": self._goal,
+            "role": self._role,
+            "work_id": self._work_id,
+            "rounds_used": self._round,
+            "read_spans": self._read_spans,
+            "omitted_refs": self._omitted_refs,
+            "sent_refs": self._sent_refs,
+            "autochecker": self._autochecker,
+            "transcript": self._log[-30:],
+            "transcript_tail": self._log[-10:],
+        }
+
+    def _capture_autochecker(self, decision: dict) -> None:
+        updated = {}
+        for key in ("tentative_verdict", "missing_evidence_kind", "next_question"):
+            val = decision.get(key)
+            if isinstance(val, str) and val.strip():
+                updated[key] = val.strip()
+        if updated:
+            self._autochecker = updated
 
     def _report_round(self, **fields) -> None:
-        """把本轮调查摘要经 round.report 落为 run.round 事件；失败只记
-        日志——过程可见是展示增强，不得影响调查本身。"""
+        """把本轮调查摘要经 round.report 落为 run.round 事件；失败只记日志。"""
+        if self._channel is None:
+            return
         try:
-            self._channel.call("round.report", round=self._round, **fields)
+            self._channel.call(
+                "round.report",
+                round=self._round,
+                role=self._role,
+                work_id=self._work_id,
+                **fields,
+            )
         except protocol.ProtocolError as exc:
             protocol.log(f"round.report failed: {exc}")
 
@@ -132,6 +203,10 @@ class BaseAgent:
                 return self._act_search(action)
             if tool == "read":
                 return self._act_read(action)
+            if tool == "symbols":
+                return self._act_symbols(action)
+            if tool == "semgrep":
+                return self._act_semgrep(action)
         except protocol.ProtocolError as exc:
             return f"[{tool} 失败] {exc}"
         except (TypeError, ValueError):
@@ -169,7 +244,8 @@ class BaseAgent:
 
     def _act_read(self, action: dict) -> str:
         result = self._tools.read(str(action.get("path", "")),
-                                  int(action.get("start", 1)), int(action.get("end", 0)))
+                                  int(action.get("start", 1)), int(action.get("end", 0)),
+                                  role=self._role, work_id=self._work_id)
         if not self._tools.ok(result):
             return f"[read {action.get('path', '')} 失败] {result.get('error', '')}"
         # 记录实际授权区间（截断后可能与请求不同），报告引用以此为准。
@@ -189,35 +265,80 @@ class BaseAgent:
                 f"（共 {result.get('total_lines', '?')} 行，evidence {result.get('evidence_id', '')}）:\n"
                 f"{numbered}{note}")
 
+    def _act_symbols(self, action: dict) -> str:
+        result = self._tools.symbols(path=str(action.get("path", "")),
+                                     symbol=str(action.get("symbol", "")),
+                                     mode=str(action.get("mode", "all")),
+                                     limit=int(action.get("limit", 50)))
+        if not self._tools.ok(result):
+            return f"[symbols 失败] {result.get('error', '')}"
+        items = result.get("items") or []
+        shown = items[:HITS_LIMIT]
+        listing = "\n".join(
+            f"{it.get('path', '')}:{it.get('start', '?')}-{it.get('end', '?')} "
+            f"[{it.get('language', '')}/{it.get('role', '')}] {it.get('symbol', '')}: {it.get('snippet', '')}"
+            for it in shown)
+        notes = []
+        if result.get("ambiguous"):
+            notes.append("存在同名符号歧义，请通过 read 核对实际调用目标")
+        if result.get("truncated") or len(items) > len(shown):
+            notes.append("结果已截断，可用 path/symbol 缩小范围")
+        tail = ("\n（" + "；".join(notes) + "）") if notes else ""
+        return (f"symbols（{result.get('tool_version', '')}，{len(items)} 条，只作导航线索须 read 回读）:\n"
+                f"{listing}{tail}")
+
+    def _act_semgrep(self, action: dict) -> str:
+        result = self._tools.semgrep(path=str(action.get("path", "")),
+                                     limit=int(action.get("limit", 50)))
+        status = str(result.get("status") or ("ok" if self._tools.ok(result) else "failed"))
+        if status == "failed" or not self._tools.ok(result):
+            return f"[semgrep 失败] {result.get('error', '执行失败')}（不得据此判为无漏洞）"
+        if status == "unsupported":
+            return f"[semgrep 未支持] {result.get('error', '目标语言暂无固定规则')}（不得据此判为无漏洞）"
+        findings = result.get("findings") or []
+        shown = findings[:HITS_LIMIT]
+        listing = "\n".join(
+            f"[{f.get('severity', '')}] {f.get('rule_id', '')} ({f.get('cwe', '')}) "
+            f"{f.get('path', '')}:{f.get('start', '?')}-{f.get('end', '?')}: {f.get('message', '')}"
+            for f in shown)
+        if not listing:
+            listing = "（零告警）"
+        warn = ""
+        if status == "partial":
+            warn = f"\n（部分文件或规则解析失败：{result.get('error', '')}；未完成部分不得判为无漏洞）"
+        return (f"semgrep（{result.get('tool_version', '')}, {result.get('rules_version', '')}, "
+                f"已扫 {result.get('scanned_files', 0)} 个文件, 命中 {len(findings)} 条，须 read 核对上下文）:\n{listing}{warn}")
+
     # -- 材料组装 --
 
+    def _select_materials(self) -> dict:
+        return context_selector.select_materials(
+            self._goal,
+            self._max_rounds - self._round + 1,
+            self._read_spans,
+            self._log,
+            role=self._role,
+            handoff={**self._handoff, **self._autochecker} if (self._handoff or self._autochecker) else None,
+            max_context_tokens=self._max_context_tokens,
+            byte_limit=MATERIALS_BYTE_LIMIT,
+        )
+
     def _materials(self) -> str:
-        head = [f"审查目标：{self._goal}",
-                f"剩余调查轮次（含本轮）：{MAX_MODEL_ROUNDS - self._round + 1}"]
-        if self._read_spans:
-            spans = "; ".join(f"{s['path']}:{s['start']}-{s['end']}"
-                              for s in self._read_spans)
-            head.append(f"已读取区间（候选引用只能使用这些行）：{spans}")
-        head.append("调查记录（时间序，较早记录可能被省略）：")
-        # 字节限额内从最新往回保留，更早的整条省略（UTF-8 计字节，中文
-        # 等多字节字符按实际编码长度计）。
-        kept: list[str] = []
-        remaining = MATERIALS_BYTE_LIMIT - sum(len(p.encode("utf-8")) for p in head) - 200
-        for entry in reversed(self._log):
-            if remaining - len(entry.encode("utf-8")) < 0:
-                kept.append("（更早的记录已省略）")
-                break
-            kept.append(entry)
-            remaining -= len(entry.encode("utf-8"))
-        return "\n".join(head + list(reversed(kept)))
+        return self._select_materials()["materials"]
 
     # -- 报告组织 --
 
-    def _denied_report(self, response: dict) -> dict:
+    @staticmethod
+    def _stop_reason_for_denial(response: dict) -> str:
+        if str(response.get("reason") or "") == "budget_exhausted":
+            return "budget_exhausted"
+        return "model_unavailable"
+
+    def _denied_report(self, response: dict, stop_reason: str = "model_unavailable") -> dict:
         reason = str(response.get("reason") or "unknown")
         detail = (f"第 {self._round} 轮模型请求未执行（{reason}）："
                   f"{response.get('error', '')}")
-        return self._stopped_report("model_unavailable", detail)
+        return self._stopped_report(stop_reason, detail)
 
     def _stopped_report(self, stop_reason: str, detail: str) -> dict:
         return {
@@ -226,6 +347,7 @@ class BaseAgent:
             "excluded": [],
             "open_items": [{"kind": "investigation_stopped", "detail": detail}],
             "coverage": self._coverage("调查中止，未取得模型最终结论"),
+            "omitted_refs": self._omitted_refs,
             "stop_reason": stop_reason,
         }
 
@@ -248,6 +370,7 @@ class BaseAgent:
             "excluded": excluded,
             "open_items": open_items,
             "coverage": self._coverage(str(model_report.get("coverage_note") or "")),
+            "omitted_refs": self._omitted_refs,
             "stop_reason": "model_concluded",
         }
 

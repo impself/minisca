@@ -547,7 +547,7 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 		t.Fatalf("浏览不应登记证据: %d", evidences)
 	}
 	toolsBody := getJSON(t, r, "/api/tools", http.StatusOK)
-	for _, name := range []string{"tree", "search", "read"} {
+	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep"} {
 		if !strings.Contains(toolsBody, `"name":"`+name+`"`) {
 			t.Fatalf("工具注册表缺少 %s: %s", name, toolsBody)
 		}
@@ -663,7 +663,7 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := modelgate.New(svc.Store.Pool())
-	decision, err := gate.Authorize(t.Context(), imported.Task.ID, runID, "scan-delete-1", "investigate")
+	decision, err := gate.Authorize(t.Context(), imported.Task.ID, runID, "scan-delete-1", "investigate", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

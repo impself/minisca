@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Segmented, Spin, Tabs, Tooltip } from 'antd';
+import { Alert, Button, Input, Segmented, Spin, Tabs, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -11,8 +11,8 @@ import {
   FullscreenExitOutlined,
   FullscreenOutlined,
   LoadingOutlined,
-  LockOutlined,
   MessageOutlined,
+  PauseCircleOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
   VerticalAlignBottomOutlined,
@@ -20,17 +20,23 @@ import {
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { ScopeSelector, type Scope } from './ScopeSelector';
-import { formatTime, runStatusView } from '../format';
+import { formatTime, runStatusView, shortTime } from '../format';
 import { presetIcon } from '../presets';
 import {
   ApiError,
   createSampleScan,
   listSkills,
+  listTools,
+  resumeRun,
   startRun,
+  stopPausedRun,
   type Project,
+  type RunBudgetOption,
   type ScanDetail,
   type ScanItem,
+  type ScanRun,
   type Skill,
+  type ToolInfo,
 } from '../api';
 import { CopyButton } from './CopyButton';
 import type { CodeInspectionTarget } from './ReportView';
@@ -71,11 +77,12 @@ interface ChatWorkspaceProps {
   onAgentSubmitted: (id: string) => void;
   onNewScan: () => void;
   onRefreshDetail: () => void;
+  onOpenTools?: () => void;
 }
 
 const importStatusText = {
   importing: '源码导入中',
-  ready: '源码已就绪',
+  ready: '代码快照',
   failed: '源码导入失败',
 } as const;
 
@@ -84,16 +91,31 @@ const eventLabels: Record<string, string> = {
   'import.completed': '导入完成',
   'import.failed': '导入失败',
   'scan.failed': '启动审查失败',
-  'run.finished': '审查结束',
-  'run.failed': '运行中断',
+  'run.paused': '已达预算上限，等待确认',
+  'run.resumed': '已追加预算，继续审查',
+  'run.finished': '审查完成',
+  'run.failed': '审查中断',
 };
 
 const roundStatusLabels: Record<string, string> = {
-  ok: '调查',
-  denied: '请求被拒',
-  format_error: '回复格式错误',
-  concluded: '给出结论',
-  rounds_exhausted: '轮次用尽',
+  ok: '进行中',
+  denied: '已中止',
+  format_error: '输出异常',
+  concluded: '已完成',
+  rounds_exhausted: '已达轮次上限',
+};
+
+const roundRoleLabels: Record<string, string> = {
+  planner: '规划',
+  worker: '调查',
+  verifier: '独立复核',
+};
+
+const roundErrorLabels: Record<string, string> = {
+  send_failed: '网络发送异常，本次调用结果未知',
+  budget_exhausted: '已达到本次运行的调用或 Token 预算上限',
+  model_unavailable: '模型服务暂不可用',
+  no_grant: '当前模式未授权调用模型',
 };
 
 interface RoundAction {
@@ -103,6 +125,26 @@ interface RoundAction {
   end?: number;
   query?: string;
   prefix?: string;
+  symbol?: string;
+}
+
+function formatRoundAction(act: RoundAction): string {
+  if (act.tool === 'symbols') {
+    return act.symbol ? `查符号 ${act.symbol}` : (act.path ? `查符号 ${act.path}` : '结构导航');
+  }
+  if (act.tool === 'semgrep') {
+    return act.path ? `Semgrep 扫描 ${act.path}` : 'Semgrep 扫描';
+  }
+  if (act.tool === 'tree') {
+    return act.prefix ? `浏览目录 ${act.prefix}` : '浏览目录';
+  }
+  if (act.tool === 'search') {
+    return act.query ? `搜索 "${act.query}"` : '搜索源码';
+  }
+  if (act.path) {
+    return `${act.tool} ${act.path}`;
+  }
+  return act.tool;
 }
 
 function parseRoundActions(payload: Record<string, unknown>): RoundAction[] {
@@ -117,8 +159,9 @@ function parseRoundActions(payload: Record<string, unknown>): RoundAction[] {
       path: typeof act.path === 'string' ? act.path : undefined,
       start: typeof act.start === 'number' ? act.start : undefined,
       end: typeof act.end === 'number' ? act.end : undefined,
-      query: typeof act.query === 'string' ? act.query : undefined,
+      query: typeof act.query === 'string' ? act.query : (typeof act.needle === 'string' ? act.needle : undefined),
       prefix: typeof act.prefix === 'string' ? act.prefix : undefined,
+      symbol: typeof act.symbol === 'string' ? act.symbol : undefined,
     });
   }
   return actions;
@@ -149,6 +192,7 @@ export function ChatWorkspace({
   onAgentSubmitted,
   onNewScan,
   onRefreshDetail,
+  onOpenTools,
 }: ChatWorkspaceProps) {
   const [prompt, setPrompt] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
@@ -256,7 +300,7 @@ export function ChatWorkspace({
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
         if (
-          ['import.completed', 'import.failed', 'scan.failed', 'run.finished', 'run.failed'].includes(event.type) &&
+          ['import.completed', 'import.failed', 'scan.failed', 'run.paused', 'run.resumed', 'run.finished', 'run.failed'].includes(event.type) &&
           !terminalSeen.current.has(event.seq)
         ) {
           terminalSeen.current.add(event.seq);
@@ -273,14 +317,14 @@ export function ChatWorkspace({
   // 也换新键，按新的明确提交执行（换技能、失败后重发同理）。
   const followUpIdemKey = useRef(crypto.randomUUID());
   const followUpSignature = useRef<string | null>(null);
-  const submitFollowUp = async (focus: string, skillIds: string[]) => {
+  const submitFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption) => {
     if (!detail) return;
-    const signature = JSON.stringify([detail.id, focus, skillIds]);
+    const signature = JSON.stringify([detail.id, focus, skillIds, budget?.maxCalls ?? 0, budget?.maxTokens ?? 0]);
     if (followUpSignature.current !== signature) {
       followUpIdemKey.current = crypto.randomUUID();
       followUpSignature.current = signature;
     }
-    await startRun(detail.id, focus, followUpIdemKey.current, skillIds);
+    await startRun(detail.id, focus, followUpIdemKey.current, skillIds, budget);
     followUpSignature.current = null;
     onSelectRunId(null);
     onRefreshDetail();
@@ -335,6 +379,7 @@ export function ChatWorkspace({
   };
 
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [toolsInfo, setToolsInfo] = useState<ToolInfo[]>([]);
   useEffect(() => {
     let cancelled = false;
     listSkills()
@@ -344,22 +389,42 @@ export function ChatWorkspace({
       .catch(() => {
         // 技能库加载失败只影响快捷卡片，输入区仍可手写需求。
       });
+    listTools()
+      .then((list) => {
+        if (!cancelled) setToolsInfo(list);
+      })
+      .catch(() => {
+        // 工具目录读取失败时隐藏状态条即可，不影响核心会话。
+      });
     return () => {
       cancelled = true;
     };
   }, []);
 
+  const semgrepTool = toolsInfo.find((item) => item.name === 'semgrep');
+  const symbolsTool = toolsInfo.find((item) => item.name === 'symbols');
+  const semgrepVer = typeof semgrepTool?.limits.engine_version === 'string' ? semgrepTool.limits.engine_version : '';
+  const semgrepRuleCount = typeof semgrepTool?.limits.rule_count === 'number' ? semgrepTool.limits.rule_count : 0;
+  const semgrepSummary = !semgrepTool
+    ? ''
+    : semgrepTool.status === 'available'
+      ? `Semgrep ${semgrepVer ? `v${semgrepVer}` : 'CLI'} · ${semgrepRuleCount} 条规则`
+      : `Semgrep 未就绪（${semgrepRuleCount} 条规则）`;
+
   // 公开样例按默认范围执行：已附加本地 ZIP、正在导入或填写了范围草稿时禁用。
   // 范围草稿（分析对象/禁止读取）只随 ZIP 提交生效，样例入口会静默忽略它。
   const sampleDisabled = hasAttachment || sampleLoading !== null || hasScopeDraft;
   const runInProgress = Boolean(detail?.runs.some((run) => run.status === 'running'));
+  const runPaused = Boolean(detail?.runs.some((run) => run.status === 'paused'));
   const composerBlocked = !detail
     ? undefined
     : detail.import_status !== 'ready'
       ? '源码尚未就绪，暂不能补充重点'
       : runInProgress
         ? '审查进行中，完成后再补充新的重点'
-        : undefined;
+        : runPaused
+          ? '当前审查因预算上限暂停，请先在右侧选择继续或结束'
+          : undefined;
 
   const handleInspectFileFromStream = (path: string, start?: number, end?: number) => {
     setInspectTarget({ path, start, end });
@@ -442,14 +507,8 @@ export function ChatWorkspace({
                   )}
                   <SafetyCertificateOutlined />
                 </span>
-                <div className="ms-agent-card-name">MiniSCA 源码审查工作台</div>
-                <h1>审查源码，逐条核对证据</h1>
-                <p>上传 ZIP 快照或选用公开样例发起安全审查，左侧追踪调查取证，右侧同屏分诊与对照原文。</p>
-                <ol className="ms-welcome-steps">
-                  <li><span className="ms-mono">1</span>锁定只读快照</li>
-                  <li><span className="ms-mono">2</span>追踪轮次取证</li>
-                  <li><span className="ms-mono">3</span>分诊与核对原文</li>
-                </ol>
+                <h1>代码安全审查</h1>
+                <p>上传 ZIP 代码包开始分析，每条结论都可直接对照源码</p>
               </div>
               <ScopeSelector
                 value={scope}
@@ -472,11 +531,11 @@ export function ChatWorkspace({
                 ))}
               </div>
               <div className="ms-sample-row">
-                <span className="ms-sample-label">公开样例快速导入：</span>
+                <span className="ms-sample-label">示例项目：</span>
                 {demoSamples.map((item) => (
                   <Tooltip key={item.name} title={hasScopeDraft
-                    ? '已填写限定路径：样例不支持自定义范围，请通过上传 ZIP 提交'
-                    : hasAttachment ? '请先移除本地待上传的 ZIP' : `${item.desc}（支持先填重点与技能再点击导入）`}>
+                    ? '已填写范围限定，请上传 ZIP 提交'
+                    : hasAttachment ? '请先移除已选中的 ZIP' : item.desc}>
                     <button
                       type="button"
                       className="ms-sample-chip"
@@ -491,7 +550,7 @@ export function ChatWorkspace({
               </div>
               {readyScans.length > 0 && onSelectScan && (
                 <div className="ms-sample-row">
-                  <span className="ms-sample-label">从已有就绪快照续审：</span>
+                  <span className="ms-sample-label">最近代码包：</span>
                   {readyScans.slice(0, 4).map((scan) => (
                     <button
                       key={scan.id}
@@ -500,10 +559,25 @@ export function ChatWorkspace({
                       onClick={() => onSelectScan(scan.id)}
                     >
                       <DatabaseOutlined />
-                      <span className="ms-sample-scan-label">{scan.goal || '未填写需求的审查'}</span>
+                      <span className="ms-sample-scan-label">{scan.goal || '默认全量审查'}</span>
                       <span className="ms-sample-lang ms-mono">{scan.id.slice(0, 8)}</span>
                     </button>
                   ))}
+                </div>
+              )}
+              {semgrepTool && (
+                <div className="ms-engine-strip">
+                  <button
+                    type="button"
+                    className="ms-engine-chip"
+                    onClick={() => onOpenTools?.()}
+                    title="点击查看本地分析引擎与完整 Semgrep 规则清单"
+                  >
+                    <span className={`ms-engine-dot${semgrepTool.status === 'available' ? ' is-ready' : ''}`} />
+                    <span>{semgrepSummary}</span>
+                    {symbolsTool?.status === 'available' && <span className="ms-engine-sep">· Tree-sitter AST</span>}
+                    <span className="ms-engine-link">查看规则清单 →</span>
+                  </button>
                 </div>
               )}
               {sampleError && <p className="ms-sample-error" role="alert">{sampleError}</p>}
@@ -535,7 +609,7 @@ export function ChatWorkspace({
   }
 
   // ── 会话态：双栏协同审查工作台 ──────────────────
-  const goalText = detail.goal.trim() ? detail.goal : '未提供额外需求（按默认全量分析）';
+  const goalText = detail.goal.trim() ? detail.goal : '全面安全审查（默认全量）';
   const selectedRun = detail.runs.find((run) => run.id === selectedRunId) ?? detail.runs[0];
   const chronologicalRuns = [...detail.runs].reverse();
   const canShowCanvas = detail.import_status === 'ready' && canvasOpen;
@@ -556,8 +630,8 @@ export function ChatWorkspace({
             value={compactPane}
             onChange={(val) => setCompactPane(val as 'stream' | 'canvas')}
             options={[
-              { label: '调查与对话流', value: 'stream', icon: <MessageOutlined /> },
-              { label: '审查与源码画布', value: 'canvas', icon: <CodeOutlined /> },
+              { label: '分析过程', value: 'stream', icon: <MessageOutlined /> },
+              { label: '审查报告', value: 'canvas', icon: <CodeOutlined /> },
             ]}
           />
         </div>
@@ -568,9 +642,8 @@ export function ChatWorkspace({
           <section
             className="ms-workbench-left"
             style={!compactMode && showRightPane ? { flexBasis: `${leftWidth}px`, width: `${leftWidth}px` } : undefined}
-            aria-label="调查取证与对话流"
+            aria-label="分析过程"
           >
-            {/* 紧凑基准状态栏（替代原有的大型假消息气泡） */}
             <div className="ms-baseline-strip">
               <div className="ms-baseline-main">
                 {detail.import_status === 'ready'
@@ -580,21 +653,29 @@ export function ChatWorkspace({
                     : <CloseCircleOutlined style={{ color: 'var(--ms-error-text)' }} />}
                 <strong>{importStatusText[detail.import_status]}</strong>
                 <span className="ms-baseline-sep">·</span>
-                <span className="ms-mono ms-baseline-meta">{formatTime(detail.created_at)}</span>
+                <time className="ms-mono ms-baseline-meta" title={formatTime(detail.created_at)}>
+                  {shortTime(detail.created_at)}
+                </time>
                 {detail.snapshot_digest && (
-                  <Tooltip title={`快照摘要 ${detail.snapshot_digest}`}>
+                  <Tooltip title={`代码包摘要 ${detail.snapshot_digest}`}>
                     <span className="ms-baseline-digest ms-mono">
                       #{detail.snapshot_digest.slice(0, 8)}
-                      <CopyButton text={detail.snapshot_digest} label="复制快照摘要" />
+                      <CopyButton text={detail.snapshot_digest} label="复制摘要" />
                     </span>
                   </Tooltip>
                 )}
               </div>
-              <Tooltip title="工具仅可读取授权快照范围；未读内容不得作为漏洞依据">
-                <span className="ms-baseline-guard">
-                  <LockOutlined /> 证据强校验
-                </span>
-              </Tooltip>
+              {semgrepTool && (
+                <button
+                  type="button"
+                  className="ms-baseline-engine-btn"
+                  onClick={() => onOpenTools?.()}
+                  title="查看已加载的 Semgrep 引擎版本与本地规则清单"
+                >
+                  <span className={`ms-engine-dot${semgrepTool.status === 'available' ? ' is-ready' : ''}`} />
+                  <span>{semgrepSummary}</span>
+                </button>
+              )}
             </div>
 
             {detail.import_status === 'failed' && (
@@ -637,8 +718,8 @@ export function ChatWorkspace({
                 {chronologicalRuns.length === 0 ? (
                   <div className="ms-stream-notice">
                     {detail.import_status === 'importing'
-                      ? <><MsLoader kind="sweep" label="导入中" /><span>正在校验并解包源码快照…</span></>
-                      : <span>审查运行尚未创建，当前状态不会标记为审查完成。</span>}
+                      ? <><MsLoader kind="sweep" label="导入中" /><span>正在校验并解包代码…</span></>
+                      : <span>代码已导入，可在下方输入审查重点开始分析。</span>}
                   </div>
                 ) : (
                   chronologicalRuns.map((run, idx) => {
@@ -673,7 +754,7 @@ export function ChatWorkspace({
                           }}
                         >
                           <div className="ms-run-artifact-head">
-                            <span className="ms-run-index ms-mono">Run #{String(runNumber).padStart(2, '0')}</span>
+                            <span className="ms-run-index">第 {runNumber} 次审查</span>
                             <span className={`ms-run-status ms-run-status--${run.status}`}>
                               {run.status === 'running' && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
@@ -683,7 +764,7 @@ export function ChatWorkspace({
                           <div className="ms-run-artifact-sub">
                             <span>{run.focus?.trim() ? `重点：${run.focus.trim()}` : '全量默认审查'}</span>
                             <span className="ms-run-artifact-cta">
-                              {run.status === 'running' ? '查看实时源码 →' : '在右侧画布核对 →'}
+                              {run.status === 'running' ? '查看进度' : '查看报告'}
                             </span>
                           </div>
                         </button>
@@ -692,21 +773,20 @@ export function ChatWorkspace({
                   })
                 )}
 
-                {/* 3. 结构化取证推理流（SSE 持久事件） */}
-                <section className="ms-stream-events" aria-label="实时调查与取证动作">
+                <section className="ms-stream-events" aria-label="分析过程">
                   <div className="ms-events-head">
-                    <span>调查取证流</span>
+                    <span>分析过程</span>
                     {conn && (
                       <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
-                        <i />{conn === 'connected' ? '实时连接' : '连接已断开，状态待更新'}
+                        <i />{conn === 'connected' ? '实时同步' : '连接已断开'}
                       </span>
                     )}
                   </div>
 
                   {importEvents.length === 0 ? (
                     <p className="ms-events-empty">
-                      {detail.import_status === 'importing' && <MsLoader kind="sweep" label="导入进行中" />}
-                      {detail.import_status === 'importing' ? '正在等待导入事件…' : '暂无已保存的执行轮次事件'}
+                      {detail.import_status === 'importing' && <MsLoader kind="sweep" label="导入中" />}
+                      {detail.import_status === 'importing' ? '正在等待代码导入…' : '暂无分析记录'}
                     </p>
                   ) : (
                     <ol className="ms-round-stream">
@@ -724,19 +804,26 @@ export function ChatWorkspace({
                         }
                         const payload = event.payload;
                         const round = typeof payload.round === 'number' ? payload.round : '?';
+                        const roleKey = typeof payload.role === 'string' ? payload.role : '';
                         const statusKey = typeof payload.status === 'string' ? payload.status : '';
                         const note = typeof payload.note === 'string' ? payload.note : '';
-                        const errText = typeof payload.error === 'string' ? payload.error : '';
+                        const rawErrText = typeof payload.error === 'string' ? payload.error : '';
+                        const errText = roundErrorLabels[rawErrText] ?? rawErrText;
                         const actions = parseRoundActions(payload);
                         const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
                         const tokStr = usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number'
-                          ? `${usage.prompt_tokens}/${usage.completion_tokens} tok`
+                          ? `${usage.prompt_tokens + usage.completion_tokens} tok`
                           : null;
 
                         return (
                           <li key={event.seq} className={`ms-round-card${statusKey === 'denied' || statusKey === 'format_error' ? ' ms-round-card--warn' : ''}`}>
                             <div className="ms-round-card-head">
                               <span className="ms-round-badge ms-mono">第 {round} 轮</span>
+                              {roleKey && (
+                                <span className="ms-chip ms-chip--info">
+                                  {roundRoleLabels[roleKey] ?? roleKey}
+                                </span>
+                              )}
                               <span className="ms-round-status">{roundStatusLabels[statusKey] ?? statusKey}</span>
                               {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
                               <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
@@ -751,23 +838,22 @@ export function ChatWorkspace({
                                       ? `:${act.start}-${act.end}`
                                       : '';
                                     return (
-                                      <Tooltip key={idx} title="点击在右侧画布查看该源码文件">
+                                      <Tooltip key={idx} title="点击查看源码">
                                         <button
                                           type="button"
                                           className="ms-action-chip ms-action-chip--clickable ms-mono"
                                           onClick={() => handleInspectFileFromStream(act.path!, act.start, act.end)}
                                         >
                                           <FileTextOutlined />
-                                          <span>read {act.path}{rangeText}</span>
+                                          <span>阅读 {act.path}{rangeText}</span>
                                         </button>
                                       </Tooltip>
                                     );
                                   }
-                                  const detailArg = act.query ? ` "${act.query}"` : act.prefix ? ` ${act.prefix}` : '';
                                   return (
                                     <span key={idx} className="ms-action-chip ms-mono">
                                       {act.tool === 'search' ? <SearchOutlined /> : <FileSearchOutlined />}
-                                      <span>{act.tool}{detailArg}</span>
+                                      <span>{formatRoundAction(act)}</span>
                                     </span>
                                   );
                                 })}
@@ -781,8 +867,8 @@ export function ChatWorkspace({
 
                   {runInProgress && (
                     <div className="ms-stream-live-row">
-                      <MsLoader kind="dots" label="审查调查中" />
-                      <span>Agent 正在调取源码并验证上下文…</span>
+                      <MsLoader kind="dots" label="分析中" />
+                      <span>正在分析代码…</span>
                     </div>
                   )}
                 </section>
@@ -834,9 +920,17 @@ export function ChatWorkspace({
 
         {showRightPane && (
           <section className="ms-workbench-right" aria-label="审查分诊与源码画布">
+            {selectedRun?.status === 'paused' && (
+              <PauseBudgetBanner
+                key={selectedRun.id}
+                scanId={detail.id}
+                run={selectedRun}
+                onUpdated={onRefreshDetail}
+              />
+            )}
             {selectedRun && selectedRun.status !== 'running' ? (
               <ReportSwitcher
-                key={selectedRun.id}
+                key={`${selectedRun.id}:${selectedRun.status}`}
                 scanId={detail.id}
                 runId={selectedRun.id}
                 goal={detail.goal}
@@ -908,27 +1002,27 @@ function LiveAuditCanvas({
     <div className="ms-audit-canvas">
       <div className="ms-report-topbar">
         <div className="ms-report-topbar-main">
-          <span className="ms-report-goal">{goal || '未填写需求的审查'}</span>
+          <span className="ms-report-goal">{goal || '全面安全审查'}</span>
           {runNumber > 0 && (
-            <span className="ms-badge ms-mono">Run #{String(runNumber).padStart(2, '0')}</span>
+            <span className="ms-badge">第 {runNumber} 次</span>
           )}
         </div>
         <div className="ms-report-topbar-status">
           {running ? (
             <span className="ms-live-pill">
-              <MsLoader kind="wave" label="取证进行中" />
-              <span>取证调查中（已读 {recentReadPaths.size} 文件）</span>
+              <MsLoader kind="wave" label="分析中" />
+              <span>分析中（已读 {recentReadPaths.size} 文件）</span>
             </span>
           ) : (
-            <span className="ms-badge">快照就绪 · 等待运行</span>
+            <span className="ms-badge">代码已就绪 · 等待开始</span>
           )}
-          <Tooltip title={maximized ? '恢复双栏协作视图' : '最大化画布'}>
+          <Tooltip title={maximized ? '恢复双栏' : '全屏查看'}>
             <Button
               type="text"
               size="small"
               icon={maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
               onClick={onToggleMaximize}
-              aria-label={maximized ? '恢复双栏协作视图' : '最大化画布'}
+              aria-label={maximized ? '恢复双栏' : '全屏查看'}
             />
           </Tooltip>
         </div>
@@ -942,7 +1036,7 @@ function LiveAuditCanvas({
         items={[
           {
             key: 'code',
-            label: '快照源码浏览',
+            label: '代码浏览',
             children: (
               <div className="ms-canvas-code-tab">
                 <SnapshotBrowserPane
@@ -960,7 +1054,7 @@ function LiveAuditCanvas({
           },
           {
             key: 'timeline',
-            label: `执行时间线 (${events.length})`,
+            label: `执行记录 (${events.length})`,
             children: (
               <div className="ms-canvas-scroll">
                 <ExecutionTimeline events={events} />
@@ -969,6 +1063,136 @@ function LiveAuditCanvas({
           },
         ]}
       />
+    </div>
+  );
+}
+
+function PauseBudgetBanner({
+  scanId,
+  run,
+  onUpdated,
+}: {
+  scanId: string;
+  run: ScanRun;
+  onUpdated: () => void;
+}) {
+  const showCallsInput = (run.max_calls ?? 0) > 0 || (run.max_tokens ?? 0) === 0;
+  const showTokensInput = (run.max_tokens ?? 0) > 0 || (run.max_calls ?? 0) === 0;
+  const [addCalls, setAddCalls] = useState((run.max_calls ?? 0) > 0 ? '10' : '');
+  const [addTokens, setAddTokens] = useState((run.max_tokens ?? 0) > 0 ? '100000' : '');
+  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'stop' | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const parseNonNeg = (raw: string, max: number) => {
+    const n = Number.parseInt(raw.trim(), 10);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(max, n);
+  };
+
+  const handleResume = async (unlimited: boolean) => {
+    setErr(null);
+    const calls = parseNonNeg(addCalls, 500);
+    const tokens = parseNonNeg(addTokens, 10_000_000);
+    if (!unlimited && calls <= 0 && tokens <= 0) {
+      setErr('请填写大于 0 的追加额度，或选择不限额度继续');
+      return;
+    }
+    setBusy(unlimited ? 'unlimited' : 'resume');
+    try {
+      await resumeRun(scanId, run.id, unlimited ? { unlimited: true } : { add_calls: calls, add_tokens: tokens });
+      onUpdated();
+    } catch (error) {
+      setErr(error instanceof ApiError ? error.message : '恢复审查失败，请重试');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleStop = async () => {
+    setErr(null);
+    setBusy('stop');
+    try {
+      await stopPausedRun(scanId, run.id);
+      onUpdated();
+    } catch (error) {
+      setErr(error instanceof ApiError ? error.message : '结束审查失败，请重试');
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="ms-pause-banner" role="region" aria-label="单次预算提醒暂停确认">
+      <div className="ms-pause-banner-head">
+        <span className="ms-pause-banner-title">
+          <PauseCircleOutlined /> 已达到单次预算提醒，审查已在检查点安全暂停
+        </span>
+        <span className="ms-pause-banner-meta ms-mono">
+          调用 {run.used_calls ?? 0}/{run.max_calls ? run.max_calls : '不限'}
+          {' · '}
+          Token {(run.used_tokens ?? 0).toLocaleString()}/{run.max_tokens ? run.max_tokens.toLocaleString() : '不限'}
+        </span>
+      </div>
+      <div className="ms-pause-banner-controls">
+        {showCallsInput && (
+          <label className="ms-pause-banner-input">
+            <span>追加次数</span>
+            <Input
+              type="number"
+              min={0}
+              max={500}
+              size="small"
+              value={addCalls}
+              disabled={busy !== null}
+              onChange={(e) => setAddCalls(e.target.value)}
+            />
+          </label>
+        )}
+        {showTokensInput && (
+          <label className="ms-pause-banner-input">
+            <span>追加 Token</span>
+            <Input
+              type="number"
+              min={0}
+              max={10000000}
+              step={10000}
+              size="small"
+              value={addTokens}
+              disabled={busy !== null}
+              onChange={(e) => setAddTokens(e.target.value)}
+            />
+          </label>
+        )}
+        <div className="ms-pause-banner-actions">
+          <Button
+            type="primary"
+            size="small"
+            loading={busy === 'resume'}
+            disabled={busy !== null && busy !== 'resume'}
+            onClick={() => void handleResume(false)}
+          >
+            追加额度继续
+          </Button>
+          <Button
+            size="small"
+            loading={busy === 'unlimited'}
+            disabled={busy !== null && busy !== 'unlimited'}
+            onClick={() => void handleResume(true)}
+          >
+            不限额度继续
+          </Button>
+          <Button
+            size="small"
+            danger
+            loading={busy === 'stop'}
+            disabled={busy !== null && busy !== 'stop'}
+            onClick={() => void handleStop()}
+          >
+            就此结束
+          </Button>
+        </div>
+      </div>
+      {err && <Alert type="error" showIcon message={err} />}
     </div>
   );
 }

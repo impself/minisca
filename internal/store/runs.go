@@ -6,7 +6,11 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// ErrRunNotPaused 表示目标运行不存在或当前不处于 paused 状态。
+var ErrRunNotPaused = errors.New("run is not paused")
 
 // RunReportResult 是 FinishRunReport 终态事务的输出。
 type RunReportResult struct {
@@ -61,6 +65,133 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 		return RunReportResult{}, err
 	}
 	return RunReportResult{Status: status, Report: report}, nil
+}
+
+// PauseRunReport 在同一事务保存因超预算触发暂停的阶段报告、暂停原因与 run.paused 事件。
+// 不设置 finished_at，供用户决策后从检查点恢复或就此结束。
+func (s *Store) PauseRunReport(ctx context.Context, runID, pauseReason string, report []byte) (RunReportResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx,
+		`UPDATE review_runs
+		 SET status='paused', report=$2::jsonb, pause_reason=$3, failure=NULL
+		 WHERE id=$1::uuid AND status='running'`,
+		runID, string(report), pauseReason)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		var prev RunReportResult
+		if err := tx.QueryRow(ctx,
+			`SELECT status, COALESCE(report, '{}'::jsonb) FROM review_runs WHERE id=$1::uuid`, runID,
+		).Scan(&prev.Status, &prev.Report); err != nil {
+			return RunReportResult{}, err
+		}
+		prev.Previous = true
+		return prev, nil
+	}
+
+	var runScanID string
+	if err := tx.QueryRow(ctx,
+		`SELECT task_id::text FROM review_runs WHERE id=$1::uuid`, runID).Scan(&runScanID); err != nil {
+		return RunReportResult{}, err
+	}
+	if err := emitEvent(ctx, tx, runScanID, "run.paused",
+		map[string]any{"run_id": runID, "status": "paused", "reason": pauseReason}); err != nil {
+		return RunReportResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RunReportResult{}, err
+	}
+	return RunReportResult{Status: "paused", Report: report}, nil
+}
+
+// ResumePausedRun 将处于 paused 状态的运行追加预算并原子恢复为 running，写入 run.resumed 事件。
+func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCalls, addTokens int, unlimited bool) (Run, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Run{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var updated Run
+	err = tx.QueryRow(ctx,
+		`UPDATE review_runs
+		 SET status = 'running',
+		     pause_reason = '',
+		     failure = NULL,
+		     max_calls = CASE WHEN $3 THEN 0 WHEN max_calls > 0 THEN max_calls + $4 ELSE 0 END,
+		     max_tokens = CASE WHEN $3 THEN 0 WHEN max_tokens > 0 THEN max_tokens + $5 ELSE 0 END
+		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
+		 RETURNING id::text, status, focus, max_calls, max_tokens, pause_reason,
+		           composed_goal, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
+		           started_at, finished_at`,
+		runID, scanID, unlimited, addCalls, addTokens,
+	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
+		&updated.ComposedGoal, &updated.SnapshotDigest, &updated.Model, &updated.Report,
+		&updated.StartedAt, &updated.FinishedAt)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return Run{}, ErrRunAlreadyRunning
+		}
+		if errors.Is(err, pgx.ErrNoRows) {
+			return Run{}, ErrRunNotPaused
+		}
+		return Run{}, fmt.Errorf("resume paused run %s: %w", runID, err)
+	}
+
+	if err := emitEvent(ctx, tx, scanID, "run.resumed", map[string]any{
+		"run_id":     runID,
+		"status":     "running",
+		"max_calls":  updated.MaxCalls,
+		"max_tokens": updated.MaxTokens,
+	}); err != nil {
+		return Run{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Run{}, err
+	}
+	return updated, nil
+}
+
+// FinalizePausedRun 在用户选择不继续追加预算时，将 paused 运行落为 completed 终态并写入 run.finished。
+func (s *Store) FinalizePausedRun(ctx context.Context, scanID, runID string) (RunReportResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var report []byte
+	err = tx.QueryRow(ctx,
+		`UPDATE review_runs
+		 SET status = 'completed', pause_reason = '', failure = NULL, finished_at = now()
+		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
+		 RETURNING COALESCE(report, '{}'::jsonb)`,
+		runID, scanID,
+	).Scan(&report)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RunReportResult{}, ErrRunNotPaused
+	}
+	if err != nil {
+		return RunReportResult{}, fmt.Errorf("finalize paused run %s: %w", runID, err)
+	}
+	if err := emitEvent(ctx, tx, scanID, "run.finished", map[string]any{
+		"run_id":         runID,
+		"status":         "completed",
+		"finalized_from": "paused",
+	}); err != nil {
+		return RunReportResult{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RunReportResult{}, err
+	}
+	return RunReportResult{Status: "completed", Report: report}, nil
 }
 
 // RecoverInterruptedRuns 把仍处于 running 状态的运行标记为实例中断失败，

@@ -90,8 +90,8 @@ export function TasksView({ onOpenScan, onDeletedScan }: {
   return (
     <div className="ms-workpage">
       <header className="ms-workpage-head">
-        <h2>任务总览</h2>
-        <p>全部审查会话的状态与规模；打开任务回到审查工作台。</p>
+        <h2>审查记录</h2>
+        <p>查看全部代码审查状态，点击任意行进入详情。</p>
       </header>
       <div className="ms-tasks-toolbar">
         <Input
@@ -185,7 +185,7 @@ function TasksRow({
       }}
     >
       <td className="ms-tasks-name">
-        <span className="ms-tasks-title">{scan.goal || '未填写需求的审查'}</span>
+        <span className="ms-tasks-title">{scan.goal || '默认全量审查'}</span>
       </td>
       <td><StatusChip view={chip} /></td>
       <td className="ms-mono">{scan.id.slice(0, 8)}</td>

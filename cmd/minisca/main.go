@@ -82,8 +82,8 @@ func usage() {
   minisca <command> [args]
 
 命令:
-  review run --task <任务编号> [--prompt <审查重点>]
-              经 WorkerHost 启动 Python 单 Agent 审查并保存报告
+  review run --task <任务编号> [--prompt <审查重点>] [--mode verify|single] [--max-calls N] [--max-tokens N]
+              经 WorkerHost 启动 Python Agent 审查并保存报告
   review show <runID>  导出报告、读取记录和调用用量
   serve [--addr 127.0.0.1:8080]
               启动本地 Web 服务，查询已保存的会话
@@ -94,10 +94,10 @@ func usage() {
   task create --zip <file> --goal <text>
               安全导入源码 ZIP 并创建 Task
   task list   列出全部 Task 与导入状态
-  task show <taskID> [--tree|--search|--file|--coverage]
+  task show <taskID> [--tree|--search|--file|--coverage|--symbols|--semgrep]
               查询 Task 详情；--tree 分页目录、--search 文本检索、
-              --file 分段原文、--coverage 覆盖报告；
-              --analyze/--deny-read/--focus 构造读取范围
+              --file 分段原文、--coverage 覆盖报告、--symbols 结构导航、
+              --semgrep 本地规则扫描；--analyze/--deny-read/--focus 构造读取范围
   help        显示本帮助`)
 }
 

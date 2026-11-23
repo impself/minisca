@@ -332,11 +332,11 @@ function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }
       size="small"
       className="ms-anno-select"
       aria-label="人工判定"
-      placeholder="待人工核查"
+      placeholder="待审核"
       value={annotation?.verdict}
       disabled={busy}
       options={[
-        { value: 'confirmed', label: '已确认' },
+        { value: 'confirmed', label: '确认漏洞' },
         { value: 'false_positive', label: '误报' },
       ]}
       onChange={(verdict) => {
@@ -400,15 +400,15 @@ function CandidateNoteButton({ scanId, runId, index, annotation, onAnnotate }: {
           <div className="ms-anno-pop-actions">
             <Button size="small" disabled={busy} onClick={() => void save('false_positive')}>误报</Button>
             <Button size="small" type="primary" disabled={busy} onClick={() => void save(annotation?.verdict === 'false_positive' ? 'confirmed' : (annotation?.verdict ?? 'confirmed'))}>
-              保存为已确认
+              保存并确认
             </Button>
           </div>
         </div>
       }
     >
-      <Tooltip title={annotation?.note ? `理由：${annotation.note}` : '填写判定理由'}>
-        <Button type="text" size="small" icon={<EditOutlined />} className="ms-anno-note-btn" aria-label="填写判定理由">
-          {annotation?.note ? '已附理由' : '理由'}
+      <Tooltip title={annotation?.note ? `备注：${annotation.note}` : '添加备注'}>
+        <Button type="text" size="small" icon={<EditOutlined />} className="ms-anno-note-btn" aria-label="添加备注">
+          {annotation?.note ? '已备注' : '备注'}
         </Button>
       </Tooltip>
     </Popover>
@@ -448,6 +448,12 @@ function CandidateCard({
   const hasVerifiedEvidence = Boolean(item.refs?.some((r) => Boolean(r.evidence_id)));
   const isFP = annotation?.verdict === 'false_positive';
   const isConfirmed = annotation?.verdict === 'confirmed';
+  const review = item.verification_review;
+  const reviewBadge = review?.status === 'confirmed_both'
+    ? { label: '独立复核确认', cls: 'ms-chip--ok', tip: review.reason || '经独立会话交叉核对确认成立' }
+    : review?.status === 'disputed'
+      ? { label: '复核有分歧', cls: 'ms-chip--warn', tip: review.reason || '初判与独立复核结论不一致，请核对依据' }
+      : { label: '待复核', cls: 'ms-chip--muted', tip: review?.reason || '未完成独立复核' };
 
   return (
     <li
@@ -461,9 +467,12 @@ function CandidateCard({
       onClick={onFocus}
     >
       <div className="ms-candidate-head">
-        <span className="ms-cand-code ms-mono">#C{String(index + 1).padStart(2, '0')}</span>
+        <span className="ms-cand-code ms-mono">#{String(index + 1).padStart(2, '0')}</span>
         <ExclamationCircleOutlined className="ms-cand-icon" />
         <strong>{item.title}</strong>
+        <Tooltip title={reviewBadge.tip}>
+          <span className={`ms-chip ${reviewBadge.cls}`}>{reviewBadge.label}</span>
+        </Tooltip>
         <div className="ms-candidate-verdict-group" onClick={(e) => e.stopPropagation()}>
           <CandidateVerdictSelect
             scanId={scanId}
@@ -482,18 +491,19 @@ function CandidateCard({
         </div>
       </div>
 
-      {/* 三态独立证据状态条 */}
-      <div className="ms-evidence-triad">
-        <span className={`ms-chip ${hasVerifiedEvidence ? 'ms-chip--ok' : 'ms-chip--warn'}`}>
-          <SafetyOutlined /> 源码证据：{hasVerifiedEvidence ? '充分' : '引用待核对'}
+      <div className="ms-evidence-meta">
+        <span className={hasVerifiedEvidence ? 'ms-evidence-meta-ok' : 'ms-evidence-meta-warn'}>
+          <SafetyOutlined /> {hasVerifiedEvidence ? '已关联源码证据' : '引用待核对'}
         </span>
-        <span className="ms-chip ms-chip--muted">
-          运行验证：{item.verification || '未运行验证'}
-        </span>
+        <span className="ms-baseline-sep">·</span>
+        <span>{item.verification || '未运行验证'}</span>
         {annotation?.note && (
-          <span className="ms-triad-note" title={annotation.note}>
-            人工备注：{annotation.note}
-          </span>
+          <>
+            <span className="ms-baseline-sep">·</span>
+            <span className="ms-triad-note" title={annotation.note}>
+              备注：{annotation.note}
+            </span>
+          </>
         )}
       </div>
 
@@ -523,22 +533,22 @@ function CandidateCard({
         </div>
       </div>
 
-      {/* ② 漏洞描述 */}
+      {/* ② 问题描述 */}
       {item.description && (
         <div className="ms-cand-section">
-          <span className="ms-field-key">漏洞描述</span>
+          <span className="ms-field-key">问题描述</span>
           <p className="ms-candidate-text">{item.description}</p>
         </div>
       )}
 
-      {/* ③ PoC / 验证状态 */}
+      {/* ③ 验证思路 */}
       {item.poc && (
         <div className="ms-cand-section">
-          <span className="ms-field-key">PoC／触发</span>
+          <span className="ms-field-key">验证思路</span>
           <div className="ms-code-block ms-cand-poc">
             <div className="ms-code-bar">
-              <span className="ms-mono">{item.verification || '未运行验证'}</span>
-              <CopyButton text={item.poc} label="复制 PoC" />
+              <span>{item.verification || '未运行验证'}</span>
+              <CopyButton text={item.poc} label="复制" />
             </div>
             <pre className="ms-mono">{item.poc}</pre>
           </div>
@@ -553,10 +563,10 @@ function CandidateCard({
         </div>
       )}
 
-      {/* ⑤ 漏洞链路 Trace */}
+      {/* ⑤ 调用链路 */}
       {item.trace && (
         <div className="ms-cand-section">
-          <span className="ms-field-key">漏洞链路</span>
+          <span className="ms-field-key">调用链路</span>
           <ol className="ms-trace">
             {traceNodes(item.trace).map((node, i) => (
               <li key={i} className="ms-trace-node ms-mono">
@@ -566,6 +576,62 @@ function CandidateCard({
             ))}
           </ol>
         </div>
+      )}
+
+      {/* 独立复核详情：分歧直接展开提醒；已确认默认折叠，点击按需查看 */}
+      {review && review.status === 'disputed' && (
+        <div className="ms-cand-section ms-review-dispute">
+          <span className="ms-field-key">复核分歧</span>
+          {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
+          {review.verifier_refs && review.verifier_refs.length > 0 && (
+            <div className="ms-candidate-refs">
+              {review.verifier_refs.map((ref, i) => (
+                <RefLink
+                  key={`vr-${i}`}
+                  scanId={scanId}
+                  runId={runId}
+                  ref={ref}
+                  active={Boolean(
+                    activeTarget
+                    && activeTarget.path === ref.path
+                    && activeTarget.start === ref.start
+                    && activeTarget.end === ref.end,
+                  )}
+                  onOpen={onOpenRef}
+                  onInspectTarget={onInspectTarget}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {review && review.status !== 'disputed' && (review.status === 'confirmed_both' || (review.verifier_refs && review.verifier_refs.length > 0)) && (
+        <details className="ms-review-fold">
+          <summary>独立复核已确认 · 查看复核依据与引用</summary>
+          <div className="ms-review-fold-body">
+            {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
+            {review.verifier_refs && review.verifier_refs.length > 0 && (
+              <div className="ms-candidate-refs">
+                {review.verifier_refs.map((ref, i) => (
+                  <RefLink
+                    key={`vr-${i}`}
+                    scanId={scanId}
+                    runId={runId}
+                    ref={ref}
+                    active={Boolean(
+                      activeTarget
+                      && activeTarget.path === ref.path
+                      && activeTarget.start === ref.start
+                      && activeTarget.end === ref.end,
+                    )}
+                    onOpen={onOpenRef}
+                    onInspectTarget={onInspectTarget}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        </details>
       )}
     </li>
   );
@@ -630,12 +696,9 @@ export function InlineCodeInspector({
       <div className="ms-inspector-bar">
         <div className="ms-inspector-title">
           <CodeOutlined />
-          <span className="ms-mono ms-inspector-path" title={rangeLabel}>{rangeLabel}</span>
-          {target.evidenceDetail && (
-            <span className="ms-chip ms-chip--ok ms-mono" title={`内容摘要 ${target.evidenceDetail.sha256}`}>
-              sha256:{target.evidenceDetail.sha256.slice(0, 8)}
-            </span>
-          )}
+          <Tooltip title={`${rangeLabel}${target.evidenceDetail ? ` · 内容校验 ${target.evidenceDetail.sha256.slice(0, 12)}` : ''}`}>
+            <span className="ms-mono ms-inspector-path">{rangeLabel}</span>
+          </Tooltip>
           {covFile && covFile.ranges.length > 0 && (
             <span className="ms-inspector-read-hint ms-mono">
               已读 {covFile.ranges.map(([s, e]) => `${s}-${e}`).join('、')}
@@ -649,7 +712,7 @@ export function InlineCodeInspector({
               value={viewMode}
               onChange={(val) => setViewMode(val as 'evidence' | 'full')}
               options={[
-                { label: '取证片段', value: 'evidence' },
+                { label: '证据片段', value: 'evidence' },
                 { label: '完整文件', value: 'full' },
               ]}
             />
@@ -722,6 +785,13 @@ export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelec
 }
 
 type TriageFilter = 'all' | 'candidates' | 'pending' | 'confirmed' | 'false_positive' | 'excluded' | 'open';
+
+const openItemKindLabels: Record<string, string> = {
+  open: '待确认',
+  reference_out_of_read: '引用待核对',
+  missing_evidence: '缺少依据',
+  investigation_stopped: '分析中止',
+};
 
 export function ReportView({
   report,
@@ -855,6 +925,11 @@ export function ReportView({
 
   const handleOpenRef = onOpenRef ?? (() => {});
 
+  const covTotalCount = rep.coverage.files?.length ?? rep.coverage.files_read?.length ?? 0;
+  const covReadCount = rep.coverage.files
+    ? rep.coverage.files.filter((f) => !f.unread_reason).length
+    : covTotalCount;
+
   const filterBar = (
     <div className="ms-triage-bar">
       <div className="ms-triage-filters">
@@ -864,12 +939,12 @@ export function ReportView({
           onChange={(val) => setFilter(val as TriageFilter)}
           options={[
             { label: '全部', value: 'all' },
-            { label: `候选 ${rep.candidates.length}`, value: 'candidates' },
-            { label: `待核查 ${counts.pending}`, value: 'pending' },
+            { label: `问题 ${rep.candidates.length}`, value: 'candidates' },
+            { label: `待审核 ${counts.pending}`, value: 'pending' },
             { label: `已确认 ${counts.confirmed}`, value: 'confirmed' },
             { label: `误报 ${counts.fp}`, value: 'false_positive' },
             { label: `已排除 ${rep.excluded.length}`, value: 'excluded' },
-            { label: `未决 ${rep.open_items.length}`, value: 'open' },
+            { label: `待补充 ${rep.open_items.length}`, value: 'open' },
           ]}
         />
       </div>
@@ -878,8 +953,8 @@ export function ReportView({
           allowClear
           size="small"
           prefix={<SearchOutlined />}
-          placeholder="搜索候选标题、文件路径、描述…"
-          aria-label="筛选漏洞报告条目"
+          placeholder="搜索问题标题、文件路径或描述…"
+          aria-label="筛选问题条目"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="ms-triage-search"
@@ -981,7 +1056,7 @@ export function ReportView({
             size="small"
             items={[{
               key: 'excluded',
-              label: `已排除项与反证（${visibleExcluded.length}）`,
+              label: `已排除项（${visibleExcluded.length}）`,
               children: excludedContent,
             }]}
           />
@@ -989,59 +1064,71 @@ export function ReportView({
       )}
 
       {visibleOpenItems.length > 0 && (
-        <section className="ms-open-section" aria-label="未决项">
+        <section className="ms-open-section" aria-label="待补充核查">
           <div className="ms-open-head">
             <QuestionCircleOutlined style={{ color: 'var(--ms-warning-text)' }} />
-            <span>未决项与缺失材料（{visibleOpenItems.length}）</span>
+            <span>待补充核查（{visibleOpenItems.length}）</span>
           </div>
           <ul className="ms-open-list">
-            {visibleOpenItems.map((item, i) => (
-              <li key={i} className="ms-open-card">
-                <div className="ms-open-card-main">
-                  <span className="ms-field-key">{item.kind}</span>
-                  <span>{item.detail}</span>
-                </div>
-                {onPrefillFollowUp && (
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<FileSearchOutlined />}
-                    onClick={() => onPrefillFollowUp(`针对未决项「${item.kind}：${item.detail}」补充调查并给出明确结论。`)}
-                  >
-                    补充审查此项
-                  </Button>
-                )}
-              </li>
-            ))}
+            {visibleOpenItems.map((item, i) => {
+              const kindLabel = openItemKindLabels[item.kind] ?? item.kind;
+              return (
+                <li key={i} className="ms-open-card">
+                  <div className="ms-open-card-main">
+                    <span className="ms-field-key">{kindLabel}</span>
+                    <span>{item.detail}</span>
+                  </div>
+                  {onPrefillFollowUp && (
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<FileSearchOutlined />}
+                      onClick={() => onPrefillFollowUp(`针对待补充项「${item.detail}」继续核对相关源码并给出明确结论。`)}
+                    >
+                      补充分析
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
 
       {filter === 'all' && (
-        <div className="ms-coverage">
-          <div className="ms-code-bar">
-            <span>覆盖分布概览</span>
-            <CopyButton
-              text={coverageLines.join('\n')}
-              label="复制覆盖明细"
-            />
-          </div>
-          {rep.coverage.files && rep.coverage.files.length > 0 && (
-            <div className="ms-coverage-map-wrap">
-              <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
-              <div className="ms-coverage-legend" aria-hidden="true">
-                <span><i className="ms-cov-full" />已读</span>
-                <span><i className="ms-cov-partial" />部分读取</span>
-                <span><i className="ms-cov-unread" />未读取</span>
-                <span><i className="ms-cov-candidate-dot" />存在候选</span>
+        <Collapse
+          size="small"
+          items={[{
+            key: 'coverage',
+            label: `文件阅读覆盖（已读 ${covReadCount}/${covTotalCount}）`,
+            children: (
+              <div className="ms-coverage">
+                <div className="ms-code-bar">
+                  <span>覆盖分布概览</span>
+                  <CopyButton
+                    text={coverageLines.join('\n')}
+                    label="复制覆盖明细"
+                  />
+                </div>
+                {rep.coverage.files && rep.coverage.files.length > 0 && (
+                  <div className="ms-coverage-map-wrap">
+                    <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
+                    <div className="ms-coverage-legend" aria-hidden="true">
+                      <span><i className="ms-cov-full" />已读</span>
+                      <span><i className="ms-cov-partial" />部分读取</span>
+                      <span><i className="ms-cov-unread" />未读取</span>
+                      <span><i className="ms-cov-candidate-dot" />存在候选</span>
+                    </div>
+                  </div>
+                )}
+                <pre className="ms-mono ms-coverage-body">
+                  {coverageLines.join('\n') || '（无覆盖记录）'}
+                  {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
+                </pre>
               </div>
-            </div>
-          )}
-          <pre className="ms-mono ms-coverage-body">
-            {coverageLines.join('\n') || '（无覆盖记录）'}
-            {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
-          </pre>
-        </div>
+            ),
+          }]}
+        />
       )}
     </div>
   );

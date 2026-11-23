@@ -13,6 +13,7 @@ func TestRunUsage(t *testing.T) {
 		{"task"},
 		{"task", "list", "extra"},
 		{"task", "show", "invalid-id"},
+		{"task", "show", "00000000-0000-0000-0000-000000000001", "--symbols", "--semgrep"},
 		{"task", "create"},
 		{"task", "create", "--unknown"},
 		{"db", "unknown"},
@@ -36,6 +37,8 @@ func TestReviewArguments(t *testing.T) {
 		{"review", "unknown"},
 		{"review", "show", "invalid-id"},
 		{"review", "run", "--task", "invalid-id"},
+		{"review", "run", "--task", "00000000-0000-0000-0000-000000000001", "--mode", "bad"},
+		{"review", "run", "--task", "00000000-0000-0000-0000-000000000001", "--max-calls", "-1"},
 	} {
 		if err := run(args); !errors.Is(err, errUsage) {
 			t.Errorf("参数 %v 应在连接数据库前拒绝", args)

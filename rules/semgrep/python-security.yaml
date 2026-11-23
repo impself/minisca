@@ -1,0 +1,38 @@
+rules:
+  - id: minisca.python.cwe78-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: "检测到 subprocess 启用 shell=True，存在 OS 命令注入线索（CWE-78），须回读调用方核对输入来源与转义。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+
+  - id: minisca.python.cwe89-sqlite-format
+    languages: [python]
+    severity: ERROR
+    message: "检测到 SQL 语句通过字符串拼接或格式化执行（CWE-89），须回读参数来源与绑定状态。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: $CONN.execute(f"...", ...)
+          - pattern: $CONN.execute("..." % $ARGS, ...)
+          - pattern: $CONN.execute($SQL + $ARG, ...)
+
+  - id: minisca.python.cwe502-pickle-load
+    languages: [python]
+    severity: ERROR
+    message: "检测到使用 pickle.load/loads 反序列化（CWE-502），须回读数据来源是否受控。"
+    metadata:
+      cwe: "CWE-502"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: pickle.load(...)
+          - pattern: pickle.loads(...)

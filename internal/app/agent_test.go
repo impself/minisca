@@ -180,10 +180,10 @@ func TestAgentCheckWithGoalIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	result, err := service.RunAgentCheck(ctx, python, filepath.Join(service.DataDir, "agent-work"),
-		imported.Task.ID, tools.Scope{}, time.Second, time.Second)
+		imported.Task.ID, tools.Scope{}, 5*time.Second, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestAgentCheckWithGoalIntegration(t *testing.T) {
 	if err := json.Unmarshal(result.Probes["probes"], &probes); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"tree", "search", "read", "env"} {
+	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep", "env"} {
 		if !probes[name].OK {
 			t.Errorf("探针 %s 未通过：%s", name, result.Probes["probes"])
 		}
@@ -203,6 +203,90 @@ func TestAgentCheckWithGoalIntegration(t *testing.T) {
 		t.Fatal("读取探针没有返回证据编号")
 	}
 	t.Logf("probes=%s", result.Probes["probes"])
+}
+
+// TestReportSubmitVerifierAttributionIntegration：confirmed_both 必须有
+// 来自该复核工作项、覆盖候选位置的独立取证。evidence_reads 按区间幂等，
+// Worker 与 Verifier 读同一区间共享 evidence_id——只补归属行才算独立取证。
+func TestReportSubmitVerifierAttributionIntegration(t *testing.T) {
+	service := newTestService(t)
+	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), ScanInput{Goal: "核对复核归属"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := *imported.Task.SourceDigest
+	runID, err := service.Store.StartReview(t.Context(), imported.Task.ID, digest,
+		"verify-attr", "", "", store.RunIdempotency{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	workerEv, err := service.Store.RecordEvidence(ctx, runID, store.Evidence{
+		SnapshotDigest: digest, Path: "main.go", StartLine: 1, EndLine: 20,
+		ContentSHA256: "sha", Role: "worker", WorkID: "W1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	buildMsg := func(review map[string]any) map[string]jsonv1.RawMessage {
+		report := map[string]any{
+			"format_version": "2",
+			"stop_reason":    "model_concluded",
+			"candidates": []any{map[string]any{
+				"title":               "候选",
+				"location":            map[string]any{"path": "main.go", "start": 5, "end": 8},
+				"refs":                []any{map[string]any{"evidence_id": workerEv, "path": "main.go", "start": 5, "end": 8}},
+				"verification_review": review,
+			}},
+			"excluded":   []any{},
+			"open_items": []any{},
+		}
+		raw, err := jsonv1.Marshal(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]jsonv1.RawMessage{
+			"type":   jsonv1.RawMessage(`"report.submit"`),
+			"report": raw,
+		}
+	}
+	submit := func(review map[string]any) map[string]any {
+		return service.handleRunFinish(ctx, imported.Task.ID, runID, tools.Scope{}, nil, false, buildMsg(review))
+	}
+
+	refs := []any{map[string]any{"evidence_id": workerEv, "path": "main.go", "start": 5, "end": 8}}
+	// 1. 引用的是 Worker 读过的同一证据，复核工作项没有独立读取记录。
+	if res := submit(map[string]any{
+		"status": "confirmed_both", "work_id": "V-C1", "verifier_verdict": "support",
+		"reason": "r", "verifier_refs": refs,
+	}); res["type"] == "report.accepted" {
+		t.Fatalf("无复核归属的证据不能支撑双方独立确认：%v", res)
+	}
+	// 2. 引用为空的 confirmed_both 同样拒绝。
+	if res := submit(map[string]any{
+		"status": "confirmed_both", "work_id": "V-C1", "verifier_verdict": "support",
+		"reason": "r", "verifier_refs": []any{},
+	}); res["type"] == "report.accepted" {
+		t.Fatalf("空复核引用的 confirmed_both 应被拒绝：%v", res)
+	}
+	// 3. Verifier 亲自读取同一区间：evidence_id 幂等共享，归属行新增，通过。
+	verifierEv, err := service.Store.RecordEvidence(ctx, runID, store.Evidence{
+		SnapshotDigest: digest, Path: "main.go", StartLine: 1, EndLine: 20,
+		ContentSHA256: "sha", Role: "verifier", WorkID: "V-C1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verifierEv != workerEv {
+		t.Fatalf("同区间读取应共享 evidence_id：%s vs %s", verifierEv, workerEv)
+	}
+	if res := submit(map[string]any{
+		"status": "confirmed_both", "work_id": "V-C1", "verifier_verdict": "support",
+		"reason": "r", "verifier_refs": refs,
+	}); res["type"] != "report.accepted" {
+		t.Fatalf("补齐复核工作项独立读取归属后应通过：%v", res)
+	}
 }
 
 func TestAgentRequestIdentityIntegration(t *testing.T) {
@@ -227,7 +311,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	gate := modelgate.New(service.Store.Pool())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID)
+	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID, false, nil)
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(workerhost.Config{
@@ -250,7 +334,9 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	wantTypes := []string{"model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
+	// V2 Planner 在首次模型请求前先用 tree 探测快照布局，tool.request 也
+	// 纳入身份断言。
+	wantTypes := []string{"tool.request", "model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
 	if len(requests) != len(wantTypes) {
 		t.Fatalf("请求数量不符：%d，stderr=%q", len(requests), host.Stderr())
 	}

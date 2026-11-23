@@ -1,0 +1,29 @@
+rules:
+  - id: minisca.ts.cwe918-dynamic-fetch
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "检测到向动态目标地址发起 fetch 请求（CWE-918 SSRF 线索），须回读调用链路与 URL 白名单校验。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern: fetch($URL, ...)
+      - pattern-not: fetch("...", ...)
+
+  - id: minisca.ts.cwe798-env-default-secret
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到环境变量凭据使用了硬编码默认值回退（CWE-798），须核查部署约束与认证配置。"
+    metadata:
+      cwe: "CWE-798"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: process.env.$VAR ?? "$DEFAULT"
+          - pattern: process.env.$VAR || "$DEFAULT"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(SECRET|TOKEN|KEY|PASSWORD|PIN).*
+      - metavariable-regex:
+          metavariable: $DEFAULT
+          regex: .+

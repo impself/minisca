@@ -26,18 +26,21 @@ var ErrTaskRunning = errors.New("task is importing or running")
 // 生成、时间有序），Go 侧统一用 string 承载，SQL 里以显式 cast 往来。
 // SourcePath/SourceDigest/ImportError 用指针表达 NULL：importing 阶段均为 nil。
 type Task struct {
-	ID             string
-	Goal           string
-	ImportStatus   string
-	SourcePath     *string
-	SourceDigest   *string
-	ImportError    *string
-	IdempotencyKey *string
-	ContentDigest  *string
-	ProjectID      *string
-	CreatedAt      time.Time
-	AnalyzePaths   []string
-	DenyReadPaths  []string
+	ID                  string
+	Goal                string
+	ImportStatus        string
+	SourcePath          *string
+	SourceDigest        *string
+	ImportError         *string
+	IdempotencyKey      *string
+	ContentDigest       *string
+	ProjectID           *string
+	CreatedAt           time.Time
+	AnalyzePaths        []string
+	DenyReadPaths       []string
+	HasRunningRun       bool
+	HasPausedRun        bool
+	PendingVerdictCount int
 }
 
 type TaskInput struct {
@@ -237,9 +240,29 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 		return []Task{}, total, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT `+taskColumns+`
-		 FROM tasks WHERE `+filter(3)+`
-		 ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, args...)
+		`SELECT `+taskColumns+`,
+			EXISTS(SELECT 1 FROM review_runs rr WHERE rr.task_id = t.id AND rr.status = 'running'),
+			EXISTS(SELECT 1 FROM review_runs rr WHERE rr.task_id = t.id AND rr.status = 'paused'),
+			COALESCE(lr.pending_verdicts, 0)
+		 FROM tasks t
+		 LEFT JOIN LATERAL (
+			SELECT GREATEST(
+				CASE WHEN jsonb_typeof(r.report->'candidates') = 'array'
+					THEN jsonb_array_length(r.report->'candidates')
+					ELSE 0
+				END - (
+					SELECT count(*) FROM candidate_annotations a
+					WHERE a.run_id = r.id AND a.kind = 'candidate'
+				),
+				0
+			)::int AS pending_verdicts
+			FROM review_runs r
+			WHERE r.task_id = t.id AND r.status IN ('completed', 'paused') AND r.report IS NOT NULL
+			ORDER BY r.started_at DESC, r.id DESC
+			LIMIT 1
+		 ) lr ON TRUE
+		 WHERE `+filter(3)+`
+		 ORDER BY t.created_at DESC, t.id DESC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks page: %w", err)
 	}
@@ -247,9 +270,9 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 
 	tasks := []Task{}
 	for rows.Next() {
-		t, err := scanTask(rows)
-		if err != nil {
-			return nil, 0, err
+		var t Task
+		if err := rows.Scan(append(taskDest(&t), &t.HasRunningRun, &t.HasPausedRun, &t.PendingVerdictCount)...); err != nil {
+			return nil, 0, fmt.Errorf("scan task page: %w", err)
 		}
 		tasks = append(tasks, t)
 	}
@@ -259,15 +282,20 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 	return tasks, total, nil
 }
 
+func taskDest(t *Task) []any {
+	return []any{
+		&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError,
+		&t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt, &t.AnalyzePaths, &t.DenyReadPaths,
+	}
+}
+
 // scanTask 把 tasks 的 SELECT 列序映射到 Task 字段。SELECT 与此处任一侧
 // 改动必须同步另一侧；ListTasks/CreateTask/GetTask 共用本函数。
 func scanTask(row interface {
 	Scan(dest ...any) error
 }) (Task, error) {
 	var t Task
-	err := row.Scan(&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError,
-		&t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt, &t.AnalyzePaths, &t.DenyReadPaths)
-	if err != nil {
+	if err := row.Scan(taskDest(&t)...); err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
 	}
 	return t, nil

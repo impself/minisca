@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -13,9 +14,29 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
-// 工具注册表：反映服务端真实能力与限制，值取自 tools 包常量。
-// V2 接入的分析器（Semgrep、Tree-sitter）随验收追加，不提前注册。
-func toolRegistry() []gin.H {
+// 工具注册表：反映服务端真实能力与限制，值取自 tools 包常量与本地实时检测结果。
+func toolRegistry(ctx context.Context) []gin.H {
+	inv := tools.InspectSemgrep(ctx, tools.SemgrepOptions{})
+	semgrepLimits := gin.H{
+		"driver":                inv.Driver,
+		"rules_version":         inv.RulesVersion,
+		"rule_files_count":      inv.RuleFilesCount,
+		"rule_count":            inv.RuleCount,
+		"languages":             strings.Join(inv.Languages, ","),
+		"max_findings_per_call": tools.MaxSemgrepLimit,
+		"offline_metrics":       true,
+	}
+	if inv.EngineVersion != "" {
+		semgrepLimits["engine_version"] = inv.EngineVersion
+	}
+	semgrepDetails := gin.H{
+		"rules_dir":    inv.RulesDir,
+		"rules_digest": inv.RulesDigest,
+		"rules":        inv.Rules,
+	}
+	if inv.Error != "" {
+		semgrepDetails["error"] = inv.Error
+	}
 	return []gin.H{
 		{
 			"name": "tree", "status": "available",
@@ -32,12 +53,23 @@ func toolRegistry() []gin.H {
 			"summary": "分段读取原文，读取区间进入覆盖与证据登记",
 			"limits":  gin.H{"max_lines_per_read": tools.MaxReadLines, "max_bytes_per_read": tools.ReadMaxBytes},
 		},
+		{
+			"name": "symbols", "status": "available",
+			"summary": "基于 Tree-sitter 官方 Go 绑定的定义与调用引用导航，保留同名符号歧义",
+			"limits":  gin.H{"tool_version": tools.TreeSitterVersion, "max_items_per_call": tools.MaxSymbolsLimit, "languages": "go,python,java,ts"},
+		},
+		{
+			"name": "semgrep", "status": inv.Status,
+			"summary": "受控运行本地固定 Semgrep 规则集生成安全线索（不含在线规则库，结果须回读源码核对）",
+			"limits":  semgrepLimits,
+			"details": semgrepDetails,
+		},
 	}
 }
 
 // listTools 实现 GET /api/tools：平台工具注册表（只读展示）。
 func (a api) listTools(c *gin.Context) {
-	respondJSON(c, http.StatusOK, gin.H{"tools": toolRegistry()})
+	respondJSON(c, http.StatusOK, gin.H{"tools": toolRegistry(c.Request.Context())})
 }
 
 // listSkills 实现 GET /api/skills 与 POST /api/skills。

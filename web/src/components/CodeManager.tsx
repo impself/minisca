@@ -92,14 +92,14 @@ export function CodeManager() {
   return (
     <div className="ms-workpage">
       <header className="ms-workpage-head">
-        <h2>代码管理</h2>
-        <p>已导入的源码快照；浏览不写入调查的覆盖与证据记录。</p>
+        <h2>代码包</h2>
+        <p>查看已上传的代码文件。</p>
       </header>
       <div className="ms-code-manager">
         <div className="ms-code-list">
           {error && <Alert type="error" showIcon message="快照列表加载失败" description={error} />}
           {!scans && !error && <Skeleton active paragraph={{ rows: 6 }} />}
-          {scans && scans.length === 0 && <Empty description="还没有已就绪的源码快照" />}
+          {scans && scans.length === 0 && <Empty description="暂无可用代码包" />}
           {scans?.map((scan) => (
             <button
               type="button"
@@ -110,7 +110,7 @@ export function CodeManager() {
             >
               <FileOutlined />
               <span className="ms-code-item-main">
-                <span className="ms-code-item-title">{scan.goal || '未填写需求的审查'}</span>
+                <span className="ms-code-item-title">{scan.goal || '默认全量审查'}</span>
                 <span className="ms-code-item-meta ms-mono">
                   {scan.id.slice(0, 8)} · <time title={formatTime(scan.created_at)}>{relativeTime(scan.created_at)}</time>
                 </span>
@@ -119,7 +119,7 @@ export function CodeManager() {
           ))}
         </div>
         <div className="ms-code-tree">
-          {!selected && <Empty description="选择一个快照查看文件" />}
+          {!selected && <Empty description="选择左侧代码包浏览文件" />}
           {selected && filesError && <Alert type="error" showIcon message={filesError} />}
           {selected && !files && !filesError && <Skeleton active paragraph={{ rows: 8 }} />}
           {tree && (

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // TestBackfillRunEvidenceUpgrade 模拟迁移 022 的升级路径：迁移前的运行已
@@ -41,16 +43,10 @@ func TestBackfillRunEvidenceUpgrade(t *testing.T) {
 		t.Fatalf("StartReview: %v", err)
 	}
 	// 升级前的读取登记：不带运行编号，不写 run_evidence（旧口径）。
-	evGood, err := st.RecordEvidence(ctx, "", Evidence{SnapshotDigest: "digest-hist",
-		Path: "a.go", StartLine: 1, EndLine: 5, ContentSHA256: "aa"})
-	if err != nil {
-		t.Fatalf("record good evidence: %v", err)
-	}
-	evWrong, err := st.RecordEvidence(ctx, "", Evidence{SnapshotDigest: "digest-other",
-		Path: "b.go", StartLine: 1, EndLine: 2, ContentSHA256: "bb"})
-	if err != nil {
-		t.Fatalf("record wrong-digest evidence: %v", err)
-	}
+	// 直接写 evidence_reads——当前 RecordEvidence 的 SQL 引用了 024 的
+	// 归属列，不能跑在冻结的升级前 schema 上。
+	evGood := insertLegacyEvidence(t, pool, "digest-hist", "a.go", 1, 5, "aa")
+	evWrong := insertLegacyEvidence(t, pool, "digest-other", "b.go", 1, 2, "bb")
 	// 检查点：同一运行的读取记录里混入有效编号、非法编号与摘要不符的
 	// 编号；另存一个无运行编号的检查点（不得产生任何关联）。
 	if _, err := st.SaveCheckpoint(ctx, Checkpoint{ScanID: task.ID, RunID: runID, Version: "1",
@@ -84,4 +80,20 @@ func TestBackfillRunEvidenceUpgrade(t *testing.T) {
 	if _, err := st.GetEvidence(ctx, task.ID, runID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrEvidenceNotFound) {
 		t.Fatalf("不存在的编号应保持缺失: %v", err)
 	}
+}
+
+// insertLegacyEvidence 按升级前的旧口径登记读取：只写 evidence_reads，
+// 不产生 run_evidence 关联。
+func insertLegacyEvidence(t *testing.T, pool *pgxpool.Pool, digest, path string, start, end int, sha string) string {
+	t.Helper()
+	var id string
+	if err := pool.QueryRow(context.Background(),
+		`INSERT INTO evidence_reads (snapshot_digest, path, start_line, end_line, content_sha256)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (snapshot_digest, path, start_line, end_line)
+		 DO UPDATE SET content_sha256 = EXCLUDED.content_sha256
+		 RETURNING evidence_id::text`, digest, path, start, end, sha).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

@@ -50,12 +50,25 @@ export const groupLabels: Record<HistoryGroup, string> = {
   earlier: '更早',
 };
 
-// stopReasonLabels 报告停止原因的中文标签（清单顶栏与图谱视图共用）。
+// shortTime 生成用于列表与状态条的简洁时间文本，去掉冗长时区后缀。
+export function shortTime(value: string | number): string {
+  const date = new Date(value);
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
+// stopReasonLabels 报告停止原因的自然中文标签。
 export const stopReasonLabels: Record<string, string> = {
-  model_concluded: '模型给出结论',
-  rounds_exhausted: '调查轮次用尽',
-  model_unavailable: '模型不可用',
-  format_error: '回复格式错误',
+  model_concluded: '已完成',
+  budget_exhausted: '已达预算上限',
+  rounds_exhausted: '已达轮次上限',
+  model_unavailable: '模型暂不可用',
+  format_error: '输出异常',
 };
 
 // traceNodes 把模型的自由文本 trace（"A → B → C"）按箭头切成链路步骤；

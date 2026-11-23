@@ -134,8 +134,8 @@ export function ProjectManager() {
   return (
     <div className="ms-workpage">
       <header className="ms-workpage-head">
-        <h2>项目管理</h2>
-        <p>项目用于归类审查与通用会话；配置保存在服务端，换浏览器仍在。</p>
+        <h2>项目</h2>
+        <p>创建并管理用于归类代码审查的项目。</p>
       </header>
       <div className="ms-tasks-toolbar">
         <Input.Search

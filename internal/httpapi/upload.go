@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -106,8 +107,15 @@ func (a api) createScan(c *gin.Context) {
 			}
 		}
 	}
+	maxCalls, okCalls := parseOptionalNonNegInt(c.PostForm("max_calls"))
+	maxTokens, okTokens := parseOptionalNonNegInt(c.PostForm("max_tokens"))
+	if !okCalls || !okTokens || !validBudgetBounds(maxCalls, maxTokens) {
+		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
+		return
+	}
 	result, err := a.svc.ImportTask(c.Request.Context(), path, app.ScanInput{
 		Goal: prompt, Key: idemKey, SkillIDs: skillIDs, Scope: scope,
+		MaxCalls: maxCalls, MaxTokens: maxTokens,
 	})
 	switch {
 	case err == nil:
@@ -134,6 +142,18 @@ func (a api) createScan(c *gin.Context) {
 type createBody struct {
 	ScanID       string `json:"scan_id"`
 	ImportStatus string `json:"import_status"`
+}
+
+func parseOptionalNonNegInt(raw string) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, true
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < 0 {
+		return 0, false
+	}
+	return v, true
 }
 
 // limitBody 限制请求体总量；实际超限时 multipart 解析返回 MaxBytesError，

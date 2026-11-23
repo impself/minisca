@@ -34,7 +34,7 @@ func TestReviewExpiredContext(t *testing.T) {
 	client := llm.New(config.LLMConfig{BaseURL: "http://127.0.0.1:1", Timeout: 1})
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if _, err := client.Review(ctx, "只读审查", "检查已过期请求"); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := client.Review(ctx, "只读审查", "检查已过期请求", 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("应保留超时原因：%v", err)
 	}
 }

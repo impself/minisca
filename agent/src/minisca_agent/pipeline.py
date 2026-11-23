@@ -1,16 +1,17 @@
-"""调查流水线：组织输入、循环与报告输出。V1 单 Agent。"""
+"""调查流水线：组织输入、角色交接、盲复核与报告输出。"""
 
+import copy
 import os
 import threading
 
-from . import protocol
-from .base_agent import BaseAgent
+from . import context_selector, protocol, roles
+from .base_agent import MAX_MODEL_ROUNDS, BaseAgent
 from .dispatcher import ToolDispatcher
 from .llm_client import LLMClient
 
 
 class ScanPipeline:
-    """组装阶段：check 模式跑工具与环境探针；run 模式跑调查循环。"""
+    """组装阶段：check 模式跑工具与环境探针；run 模式跑单/多角色调查循环。"""
 
     def __init__(self, channel: protocol.Channel, start_message: dict) -> None:
         self._channel = channel
@@ -40,6 +41,21 @@ class ScanPipeline:
                                "lines": len((read.get("lines") or []))}
         else:
             results["read"] = {"ok": False, "error": "no file in tree"}
+        symbols = self._tools.symbols(limit=10)
+        results["symbols"] = {
+            "ok": self._tools.ok(symbols),
+            "tool_version": symbols.get("tool_version", ""),
+            "count": len(symbols.get("items") or []),
+            "ambiguous": bool(symbols.get("ambiguous")),
+        }
+        semgrep = self._tools.semgrep(limit=10)
+        results["semgrep"] = {
+            "ok": self._tools.ok(semgrep),
+            "status": semgrep.get("status", ""),
+            "tool_version": semgrep.get("tool_version", ""),
+            "rules_version": semgrep.get("rules_version", ""),
+            "count": len(semgrep.get("findings") or []),
+        }
         results["env"] = env_probe()
         return results
 
@@ -58,7 +74,7 @@ class ScanPipeline:
             return
         if mtype == "resume":
             self._channel.reply(message, "error", code="resume_unsupported",
-                                message="V1 不支持恢复")
+                                message="V2 暂不支持恢复")
             return
         self._channel.reply(message, "error", code="unknown_type",
                             message=f"unknown message type {mtype!r}")
@@ -75,24 +91,172 @@ class ScanPipeline:
     def done(self) -> bool:
         return self._finished
 
-    # -- run 模式：调查循环 → 检查点 → 报告提交 → 结束申请 --
+    # -- run 模式：规划/调查/独立复核 → 检查点 v2 → 报告提交 → 结束申请 --
 
     def run(self) -> None:
-        protocol.log("run loop starting")
-        agent = BaseAgent(self._channel, self._tools, self._llm,
-                          self._start.get("goal", ""))
+        goal = str(self._start.get("goal") or "")
+        run_id = str(self._start.get("run_id") or "")
+        snapshot_id = str(self._start.get("snapshot_id") or "")
+        mode = str(self._start.get("pipeline_mode") or "verify").lower()
+        if mode not in ("single", "verify"):
+            mode = "verify"
+        max_tokens = int(self._start.get("max_context_tokens") or context_selector.DEFAULT_MAX_CONTEXT_TOKENS)
+        scope = self._start.get("scope") if isinstance(self._start.get("scope"), dict) else {}
+        resume_state = self._start.get("resume_checkpoint") if isinstance(self._start.get("resume_checkpoint"), dict) else None
+
+        protocol.log(f"run loop starting (pipeline_mode={mode}, resumed={bool(resume_state)})")
+        handoff_dicts: list[dict] = []
+        planner_snapshot: dict = {}
+        verifier_snapshots: list[dict] = []
+        investigation_snapshot: dict = {}
+        stage = "done"
+
         try:
-            report = agent.run()
-            protocol.log("report ready, saving checkpoint")
-            # 把实际调查状态（用户目标、调查过程、报告草稿）经
-            # checkpoint.save 提交，Go 校验身份后保存确认。
+            if mode == "single":
+                worker_rounds = int(self._start.get("max_rounds") or (MAX_MODEL_ROUNDS + 2))
+                worker = BaseAgent(
+                    self._channel,
+                    self._tools,
+                    self._llm,
+                    goal,
+                    role="worker",
+                    purpose="investigate",
+                    work_id="W1",
+                    max_rounds=worker_rounds,
+                    max_context_tokens=max_tokens,
+                    resume_state=resume_state.get("investigation") if resume_state else None,
+                )
+                report = worker.run()
+                investigation_snapshot = worker.snapshot()
+                for cand in report.get("candidates") or []:
+                    if isinstance(cand, dict):
+                        cand["verification_review"] = roles.compare_verdicts("candidate", None)
+                stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
+            else:
+                resumed_stage = str(resume_state.get("stage") or "") if resume_state else ""
+                if (
+                    resume_state
+                    and resumed_stage == "verifier"
+                    and isinstance(resume_state.get("report_draft"), dict)
+                    and (resume_state["report_draft"].get("candidates") or [])
+                ):
+                    handoff_dicts = [h for h in (resume_state.get("handoffs") or []) if isinstance(h, dict)]
+                    planner_snapshot = dict(resume_state.get("planner") or {})
+                    investigation_snapshot = dict(resume_state.get("investigation") or {})
+                    prior_verifiers = [v for v in (resume_state.get("verifier_snapshots") or []) if isinstance(v, dict)]
+                    report, verifier_snapshots = roles.run_verifier_for_report(
+                        self._channel,
+                        self._tools,
+                        self._llm,
+                        copy.deepcopy(resume_state["report_draft"]),
+                        snapshot_id=snapshot_id,
+                        goal=goal,
+                        scope=scope,
+                        resume_only_unverified=True,
+                        prior_snapshots=prior_verifiers,
+                    )
+                    stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
+                elif (
+                    resume_state
+                    and resumed_stage == "worker"
+                    and isinstance(resume_state.get("handoffs"), list)
+                    and resume_state["handoffs"]
+                ):
+                    handoff_dicts = [h for h in resume_state["handoffs"] if isinstance(h, dict)]
+                    planner_snapshot = dict(resume_state.get("planner") or {})
+                    primary = handoff_dicts[0]
+                    combined_q = "；".join(
+                        f"[{h.get('work_id', 'W1')}] {h.get('open_question', '')}"
+                        for h in handoff_dicts
+                    )
+                    primary_handoff = {**primary, "open_question": combined_q}
+                    worker = BaseAgent(
+                        self._channel,
+                        self._tools,
+                        self._llm,
+                        goal,
+                        role="worker",
+                        purpose="investigate",
+                        work_id=str(primary.get("work_id") or "W1"),
+                        handoff=primary_handoff,
+                        max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
+                        max_context_tokens=max_tokens,
+                        resume_state=resume_state.get("investigation") if isinstance(resume_state.get("investigation"), dict) else None,
+                    )
+                    report = worker.run()
+                    investigation_snapshot = worker.snapshot()
+                    stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
+                    if report.get("stop_reason") == "model_concluded" and (report.get("candidates") or []):
+                        report, verifier_snapshots = roles.run_verifier_for_report(
+                            self._channel,
+                            self._tools,
+                            self._llm,
+                            report,
+                            snapshot_id=snapshot_id,
+                            goal=goal,
+                            scope=scope,
+                        )
+                        stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
+                else:
+                    packets, early_report, planner_snapshot = roles.run_planner(
+                        self._channel,
+                        self._tools,
+                        self._llm,
+                        run_id=run_id,
+                        snapshot_id=snapshot_id,
+                        goal=goal,
+                        scope=scope,
+                    )
+                    if early_report is not None:
+                        report = early_report
+                        investigation_snapshot = planner_snapshot
+                        stage = "planner" if report.get("stop_reason") == "budget_exhausted" else "done"
+                    else:
+                        handoff_dicts = [p.to_dict() for p in packets]
+                        combined_q = "；".join(f"[{p.work_id}] {p.open_question}" for p in packets)
+                        primary = packets[0]
+                        primary_handoff = {**primary.to_dict(), "open_question": combined_q}
+                        worker = BaseAgent(
+                            self._channel,
+                            self._tools,
+                            self._llm,
+                            goal,
+                            role="worker",
+                            purpose="investigate",
+                            work_id=primary.work_id,
+                            handoff=primary_handoff,
+                            max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
+                            max_context_tokens=max_tokens,
+                        )
+                        report = worker.run()
+                        investigation_snapshot = worker.snapshot()
+                        stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
+                        if report.get("stop_reason") == "model_concluded" and (report.get("candidates") or []):
+                            report, verifier_snapshots = roles.run_verifier_for_report(
+                                self._channel,
+                                self._tools,
+                                self._llm,
+                                report,
+                                snapshot_id=snapshot_id,
+                                goal=goal,
+                                scope=scope,
+                            )
+                            stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
+
+            protocol.log("report ready, saving checkpoint v2")
             saved = self._channel.call(
                 "checkpoint.save",
                 params={
-                    "version": "1",
+                    "version": "2",
                     "state": {
-                        "goal": self._start.get("goal", ""),
-                        "investigation": agent.snapshot(),
+                        "goal": goal,
+                        "pipeline_mode": mode,
+                        "stage": stage,
+                        "handoffs": handoff_dicts,
+                        "planner": planner_snapshot,
+                        "investigation": investigation_snapshot,
+                        "verifier_snapshots": verifier_snapshots,
+                        "omitted_refs": report.get("omitted_refs") or [],
                         "report_draft": report,
                         "stop_reason": report.get("stop_reason", ""),
                     },

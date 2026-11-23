@@ -90,8 +90,8 @@ export function SkillManager() {
   return (
     <div className="ms-workpage">
       <header className="ms-workpage-head">
-        <h2>技能管理</h2>
-        <p>新审查可直接套用的需求模板；随平台保存，换浏览器仍在。</p>
+        <h2>审查技能</h2>
+        <p>创建并管理可复用的审查重点模板。</p>
       </header>
       {error && <Alert type="error" showIcon message="技能库加载失败" description={error} />}
       {!skills && !error && <Skeleton active paragraph={{ rows: 6 }} />}
@@ -137,10 +137,10 @@ export function SkillManager() {
           <Input placeholder="一句话说明审查重点（可选）" maxLength={40} />
         </Form.Item>
         <Form.Item
-          name="instructions" label="调查指令"
-          rules={[{ required: true, message: '请输入调查指令' }, { max: 2000, message: '调查指令不超过 2000 字' }]}
+          name="instructions" label="审查指令"
+          rules={[{ required: true, message: '请输入审查指令' }, { max: 2000, message: '审查指令不超过 2000 字' }]}
         >
-          <Input.TextArea placeholder="注入 Agent 执行目标的调查方法论（检查清单、排查路径、判定标准）" rows={5} maxLength={2000} showCount />
+          <Input.TextArea placeholder="输入审查步骤、关注点与判定标准" rows={5} maxLength={2000} showCount />
         </Form.Item>
         <div className="ms-skill-form-actions">
           {editing && (

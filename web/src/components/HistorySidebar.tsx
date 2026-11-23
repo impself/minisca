@@ -3,6 +3,7 @@ import { App as AntApp, Button, Dropdown, Input, Segmented, Tooltip } from 'antd
 import type { InputRef, MenuProps } from 'antd';
 import {
   AppstoreOutlined,
+  BugOutlined,
   CaretRightOutlined,
   CodeOutlined,
   DeleteOutlined,
@@ -14,6 +15,8 @@ import {
   MessageOutlined,
   MoonOutlined,
   PlusOutlined,
+  PushpinFilled,
+  PushpinOutlined,
   ReloadOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
@@ -21,7 +24,6 @@ import {
   SettingOutlined,
   SunOutlined,
   ThunderboltOutlined,
-  ToolOutlined,
   UnorderedListOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -32,7 +34,7 @@ import type { Project, ScanItem } from '../api';
 import type { ThemeMode } from '../theme';
 import type { SidebarStyle } from './SettingsPanel';
 import { formatTime, groupKeyOf, groupLabels, type HistoryGroup } from '../format';
-import { agentSessionView, importStatusView } from '../status';
+import { agentSessionView, importStatusView, runStatusViewMap } from '../status';
 import { StatusDot } from './StatusChip';
 
 export interface SidebarItem {
@@ -42,6 +44,9 @@ export interface SidebarItem {
   kind: 'scan' | 'agent';
   status?: ScanItem['import_status'];
   projectId?: string;
+  running?: boolean;
+  paused?: boolean;
+  pendingVerdicts?: number;
 }
 
 interface HistorySidebarProps {
@@ -76,10 +81,12 @@ interface HistorySidebarProps {
 }
 
 type KindFilter = 'all' | 'scan' | 'agent';
+type StatusFilter = 'all' | 'pending' | 'running';
 
 const groupOrder: HistoryGroup[] = ['today', 'yesterday', 'week', 'earlier'];
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const GROUP_PREVIEW = 6;
+const PINNED_STORAGE_KEY = 'ms-sb-pinned-sessions';
 
 function sidebarTime(timestamp: number) {
   const date = new Date(timestamp);
@@ -94,18 +101,18 @@ const viewGroups: Array<{ label: string; items: Array<{ key: WorkspaceView; labe
   {
     label: '工作台',
     items: [
-      { key: 'chat', label: '审查工作台', icon: <SafetyCertificateOutlined /> },
-      { key: 'tasks', label: '任务总览', icon: <UnorderedListOutlined /> },
+      { key: 'chat', label: '代码审查', icon: <SafetyCertificateOutlined /> },
+      { key: 'findings', label: '漏洞台账', icon: <BugOutlined /> },
+      { key: 'tasks', label: '审查记录', icon: <UnorderedListOutlined /> },
     ],
   },
   {
-    label: '资产配置',
+    label: '配置',
     items: [
-      { key: 'code', label: '代码快照', icon: <CodeOutlined /> },
-      { key: 'skills', label: '技能库', icon: <ThunderboltOutlined /> },
-      { key: 'tools', label: '工具注册', icon: <ToolOutlined /> },
-      { key: 'projects', label: '项目空间', icon: <AppstoreOutlined /> },
-      { key: 'models', label: '模型配置', icon: <RobotOutlined /> },
+      { key: 'code', label: '代码包', icon: <CodeOutlined /> },
+      { key: 'skills', label: '审查技能', icon: <ThunderboltOutlined /> },
+      { key: 'projects', label: '项目', icon: <AppstoreOutlined /> },
+      { key: 'models', label: '模型与用量', icon: <RobotOutlined /> },
     ],
   },
 ];
@@ -137,10 +144,29 @@ export function HistorySidebar({
   hasMore,
   onLoadMore,
 }: HistorySidebarProps) {
-  const newLabel = '新建审查 / 对话';
+  const newLabel = '新建审查';
   const { message, modal } = AntApp.useApp();
   const [query, setQuery] = useState('');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PINNED_STORAGE_KEY) ?? '[]');
+      return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+  const togglePin = (key: string) => {
+    setPinnedKeys((current) => {
+      const next = current.includes(key)
+        ? current.filter((item) => item !== key)
+        : [key, ...current];
+      localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
+  const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const [focusSearch, setFocusSearch] = useState(false);
   const searchRef = useRef<InputRef>(null);
   const timer = useRef<number>(0);
@@ -186,17 +212,31 @@ export function HistorySidebar({
   const counts = useMemo(() => {
     let scan = 0;
     let agent = 0;
+    let pending = 0;
+    let running = 0;
     for (const item of items) {
-      if (item.kind === 'scan') scan++;
-      else agent++;
+      if (item.kind === 'scan') {
+        scan++;
+        if ((item.pendingVerdicts ?? 0) > 0) pending++;
+        if (item.running || item.paused || item.status === 'importing') running++;
+      } else {
+        agent++;
+      }
     }
-    return { total: items.length, scan, agent };
+    return { total: items.length, scan, agent, pending, running };
   }, [items]);
 
   const filteredItems = useMemo(() => {
-    if (kindFilter === 'all') return items;
-    return items.filter((item) => item.kind === kindFilter);
-  }, [items, kindFilter]);
+    let list = kindFilter === 'all' ? items : items.filter((item) => item.kind === kindFilter);
+    if (kindFilter !== 'agent' && statusFilter !== 'all') {
+      list = list.filter((item) => {
+        if (item.kind !== 'scan') return false;
+        if (statusFilter === 'pending') return (item.pendingVerdicts ?? 0) > 0;
+        return Boolean(item.running || item.paused || item.status === 'importing');
+      });
+    }
+    return list;
+  }, [items, kindFilter, statusFilter]);
 
   const grouped = useMemo(() => {
     const map = new Map<HistoryGroup, SidebarItem[]>();
@@ -209,10 +249,16 @@ export function HistorySidebar({
     return map;
   }, [filteredItems]);
 
+  const pinnedItems = useMemo(() => {
+    const byKey = new Map(filteredItems.map((item) => [item.key, item]));
+    return pinnedKeys.map((key) => byKey.get(key)).filter((item): item is SidebarItem => Boolean(item));
+  }, [filteredItems, pinnedKeys]);
+
   const scopeGroups = useMemo(() => {
     const personal: SidebarItem[] = [];
     const byProject = new Map<string, SidebarItem[]>();
     for (const item of filteredItems) {
+      if (pinnedSet.has(item.key)) continue;
       if (!item.projectId) {
         personal.push(item);
         continue;
@@ -236,7 +282,7 @@ export function HistorySidebar({
       }
     }
     return groups;
-  }, [filteredItems, projects]);
+  }, [filteredItems, projects, pinnedSet]);
 
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => {
     try {
@@ -262,6 +308,7 @@ export function HistorySidebar({
 
   const [menuOpenKey, setMenuOpenKey] = useState<string | null>(null);
   const itemMenu = (item: SidebarItem): MenuProps['items'] => {
+    const isPinned = pinnedSet.has(item.key);
     const projectEntries: NonNullable<MenuProps['items']> = [
       ...projects.map((project) => ({
         key: project.id,
@@ -270,25 +317,32 @@ export function HistorySidebar({
       })),
       ...(item.projectId ? [{ key: '__none', label: '移出项目', danger: false }] : []),
     ];
-    const entries: NonNullable<MenuProps['items']> = [...projectEntries];
+    const entries: NonNullable<MenuProps['items']> = [
+      { key: '__pin', label: isPinned ? '取消置顶' : '置顶会话', icon: <PushpinOutlined /> },
+    ];
+    if (projectEntries.length > 0) {
+      entries.push({ type: 'divider' }, ...projectEntries);
+    }
     if (onDeleteSession) {
-      if (entries.length > 0) entries.push({ type: 'divider' });
+      entries.push({ type: 'divider' });
       entries.push({
         key: '__delete',
         label: '删除会话',
         icon: <DeleteOutlined />,
         danger: true,
-        disabled: item.kind === 'scan' && item.status === 'importing',
+        disabled: item.kind === 'scan' && (item.status === 'importing' || item.running),
       });
-    }
-    if (entries.length === 0) {
-      return [{ key: '__empty', label: '暂无可用操作', disabled: true }];
     }
     return entries;
   };
-  const onItemMenuClick = (item: SidebarItem, info: { key: string }) => {
+  const onItemMenuClick = (item: SidebarItem, info: { key: string; domEvent?: { stopPropagation?: () => void } }) => {
+    info.domEvent?.stopPropagation?.();
     setMenuOpenKey(null);
     if (info.key === '__empty') return;
+    if (info.key === '__pin') {
+      togglePin(item.key);
+      return;
+    }
     if (info.key === '__delete') {
       if (!onDeleteSession) return;
       modal.confirm({
@@ -317,9 +371,15 @@ export function HistorySidebar({
   };
 
   const renderRow = (item: SidebarItem) => {
+    const isPinned = pinnedSet.has(item.key);
     const status = item.kind === 'agent'
       ? agentSessionView
-      : importStatusView[item.status ?? 'ready'];
+      : item.running
+        ? runStatusViewMap.running
+        : item.paused
+          ? runStatusViewMap.paused
+          : importStatusView[item.status ?? 'ready'];
+    const pendingCount = item.kind === 'scan' ? (item.pendingVerdicts ?? 0) : 0;
     const selected = item.key === selectedKey;
     const menuItems = itemMenu(item);
     return (
@@ -330,42 +390,46 @@ export function HistorySidebar({
         onOpenChange={(open) => setMenuOpenKey(open ? item.key : null)}
         menu={{ items: menuItems, onClick: (info) => onItemMenuClick(item, info) }}
       >
-        <div
-          className={`ms-history-item${selected ? ' ms-history-item--selected' : ''}`}
-          role="button"
-          tabIndex={0}
-          aria-current={selected ? 'page' : undefined}
-          aria-label={`${item.label}，${status.label}，创建于 ${formatTime(item.timestamp)}`}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onSelect(item);
-              return;
-            }
-            if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
-              event.preventDefault();
-              setMenuOpenKey(item.key);
-            }
-          }}
-          onClick={() => onSelect(item)}
-        >
-          <span className={`ms-history-kind-badge ms-history-kind-badge--${item.kind}`} aria-hidden="true">
-            {item.kind === 'agent' ? <MessageOutlined /> : <FileZipOutlined />}
-          </span>
-          <span className="ms-history-body">
-            <span className="ms-history-title" title={item.label}>{item.label}</span>
-            <span className="ms-history-meta">
-              <StatusDot view={status} loading={item.kind !== 'agent' && item.status === 'importing'} />
-              <span className="ms-history-meta-sep">·</span>
-              <time
-                dateTime={new Date(item.timestamp).toISOString()}
-                className="ms-history-time-inline"
-                title={`创建于 ${formatTime(item.timestamp)}`}
-              >
-                {sidebarTime(item.timestamp)}
-              </time>
+        <div className={`ms-history-item${selected ? ' ms-history-item--selected' : ''}`}>
+          <button
+            type="button"
+            className="ms-history-select"
+            aria-current={selected ? 'page' : undefined}
+            aria-label={`${item.label}，${status.label}，创建于 ${formatTime(item.timestamp)}`}
+            onKeyDown={(event) => {
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault();
+                setMenuOpenKey(item.key);
+              }
+            }}
+            onClick={() => onSelect(item)}
+          >
+            <span className={`ms-history-kind-badge ms-history-kind-badge--${item.kind}`} aria-hidden="true">
+              {item.kind === 'agent' ? <MessageOutlined /> : <FileZipOutlined />}
             </span>
-          </span>
+            <span className="ms-history-body">
+              <span className="ms-history-title-row">
+                <span className="ms-history-title" title={item.label}>{item.label}</span>
+                {isPinned && <PushpinFilled className="ms-history-pin-icon" aria-label="已置顶" />}
+              </span>
+              <span className="ms-history-meta">
+                <StatusDot view={status} loading={item.kind !== 'agent' && (item.running || item.status === 'importing')} />
+                {pendingCount > 0 && (
+                  <span className="ms-history-pending-badge ms-mono" title="待人工审核漏洞数">
+                    {pendingCount} 待审
+                  </span>
+                )}
+                <span className="ms-history-meta-sep">·</span>
+                <time
+                  dateTime={new Date(item.timestamp).toISOString()}
+                  className="ms-history-time-inline"
+                  title={`创建于 ${formatTime(item.timestamp)}`}
+                >
+                  {sidebarTime(item.timestamp)}
+                </time>
+              </span>
+            </span>
+          </button>
           <Dropdown
             trigger={['click']}
             menu={{ items: menuItems, onClick: (info) => onItemMenuClick(item, info) }}
@@ -390,7 +454,7 @@ export function HistorySidebar({
     <div className="ms-navigation">
       <aside id="workspace-rail" className="ms-workspace-rail" aria-label="工作区工具栏">
         <div className="ms-rail-top">
-          <Tooltip title={railExpanded ? undefined : 'MiniSCA 源码审查工作台'} placement="right">
+          <Tooltip title={railExpanded ? undefined : 'MiniSCA'} placement="right">
             <button
               type="button"
               className="ms-rail-brand"
@@ -404,7 +468,7 @@ export function HistorySidebar({
               {railExpanded && (
                 <span className="ms-rail-brand-text">
                   <strong>MiniSCA</strong>
-                  <small>源码审查工作台</small>
+                  <small>代码审查</small>
                 </span>
               )}
             </button>
@@ -473,7 +537,7 @@ export function HistorySidebar({
           </Tooltip>
           <Tooltip title={railExpanded ? undefined : '设置'} placement="right">
             <Button type="text" icon={<SettingOutlined />} onClick={onOpenSettings} aria-label="打开设置">
-              {railExpanded && '工作台设置'}
+              {railExpanded && '设置'}
             </Button>
           </Tooltip>
         </div>
@@ -499,8 +563,8 @@ export function HistorySidebar({
           allowClear
           prefix={<SearchOutlined />}
           suffix={query ? null : <kbd className="ms-search-kbd">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
-          placeholder="搜索会话标题或审查需求…"
-          aria-label="搜索会话标题或审查需求"
+          placeholder="搜索审查记录…"
+          aria-label="搜索审查记录"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           className="ms-search"
@@ -511,13 +575,39 @@ export function HistorySidebar({
             size="small"
             block
             value={kindFilter}
-            onChange={(val) => setKindFilter(val as KindFilter)}
+            onChange={(val) => {
+              const next = val as KindFilter;
+              setKindFilter(next);
+              if (next === 'agent') setStatusFilter('all');
+            }}
             options={[
               { label: `全部 ${counts.total}`, value: 'all' },
               { label: `审查 ${counts.scan}`, value: 'scan' },
               { label: `对话 ${counts.agent}`, value: 'agent' },
             ]}
           />
+          {kindFilter !== 'agent' && (
+            <div className="ms-sidebar-status-filters" role="group" aria-label="状态快捷筛选">
+              <button
+                type="button"
+                className={`ms-status-filter-pill${statusFilter === 'pending' ? ' is-active' : ''}`}
+                aria-pressed={statusFilter === 'pending'}
+                onClick={() => setStatusFilter((s) => (s === 'pending' ? 'all' : 'pending'))}
+              >
+                <span>待审核</span>
+                <span className="ms-mono">{counts.pending}</span>
+              </button>
+              <button
+                type="button"
+                className={`ms-status-filter-pill${statusFilter === 'running' ? ' is-active' : ''}`}
+                aria-pressed={statusFilter === 'running'}
+                onClick={() => setStatusFilter((s) => (s === 'running' ? 'all' : 'running'))}
+              >
+                <span>进行中</span>
+                <span className="ms-mono">{counts.running}</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {listError && (
@@ -546,46 +636,71 @@ export function HistorySidebar({
                   {grouped.get(group)!.map(renderRow)}
                 </section>
               ))
-            : scopeGroups.map((group) => {
-              const isCollapsed = collapsedGroups.has(group.id);
-              const containsSelected = group.items.some((item) => item.key === selectedKey);
-              const previewCount = expandedGroups.has(group.id) ? group.items.length : GROUP_PREVIEW;
-              const hidden = group.items.length - previewCount;
-              return (
-                <section key={group.id} className="ms-history-group">
-                  <button
-                    type="button"
-                    className="ms-scope-head"
-                    onClick={() => toggleGroup(group.id)}
-                    aria-expanded={!isCollapsed}
-                  >
-                    <CaretRightOutlined className={`ms-scope-caret${isCollapsed ? '' : ' ms-scope-caret--open'}`} />
-                    <span className="ms-scope-icon" aria-hidden="true">
-                      {group.isProject ? <FolderOutlined /> : <UserOutlined />}
-                    </span>
-                    <span className="ms-scope-name">{group.label}</span>
-                    <span className="ms-scope-count ms-mono">{group.items.length}</span>
-                    {isCollapsed && containsSelected && <i className="ms-scope-hint" aria-label="当前会话在此组" />}
-                  </button>
-                  {!isCollapsed && (
-                    <>
-                      {group.items.slice(0, previewCount).map(renderRow)}
-                      {hidden > 0 && (
-                        <Button
-                          type="text"
-                          size="small"
-                          className="ms-scope-more"
-                          onClick={() => showMore(group.id)}
-                          aria-label={`再显示该组 ${hidden} 条会话`}
-                        >
-                          再显示 {hidden} 条
-                        </Button>
+            : (
+              <>
+                {pinnedItems.length > 0 && (() => {
+                  const isCollapsed = collapsedGroups.has('__pinned');
+                  const containsSelected = pinnedItems.some((item) => item.key === selectedKey);
+                  return (
+                    <section key="__pinned" className="ms-history-group">
+                      <button
+                        type="button"
+                        className="ms-scope-head"
+                        onClick={() => toggleGroup('__pinned')}
+                        aria-expanded={!isCollapsed}
+                      >
+                        <CaretRightOutlined className={`ms-scope-caret${isCollapsed ? '' : ' ms-scope-caret--open'}`} />
+                        <span className="ms-scope-icon" aria-hidden="true"><PushpinOutlined /></span>
+                        <span className="ms-scope-name">已置顶</span>
+                        <span className="ms-scope-count ms-mono">{pinnedItems.length}</span>
+                        {isCollapsed && containsSelected && <i className="ms-scope-hint" aria-label="当前会话在此组" />}
+                      </button>
+                      {!isCollapsed && pinnedItems.map(renderRow)}
+                    </section>
+                  );
+                })()}
+                {scopeGroups.map((group) => {
+                  const isCollapsed = collapsedGroups.has(group.id);
+                  const containsSelected = group.items.some((item) => item.key === selectedKey);
+                  const previewCount = expandedGroups.has(group.id) ? group.items.length : GROUP_PREVIEW;
+                  const hidden = group.items.length - previewCount;
+                  return (
+                    <section key={group.id} className="ms-history-group">
+                      <button
+                        type="button"
+                        className="ms-scope-head"
+                        onClick={() => toggleGroup(group.id)}
+                        aria-expanded={!isCollapsed}
+                      >
+                        <CaretRightOutlined className={`ms-scope-caret${isCollapsed ? '' : ' ms-scope-caret--open'}`} />
+                        <span className="ms-scope-icon" aria-hidden="true">
+                          {group.isProject ? <FolderOutlined /> : <UserOutlined />}
+                        </span>
+                        <span className="ms-scope-name">{group.label}</span>
+                        <span className="ms-scope-count ms-mono">{group.items.length}</span>
+                        {isCollapsed && containsSelected && <i className="ms-scope-hint" aria-label="当前会话在此组" />}
+                      </button>
+                      {!isCollapsed && (
+                        <>
+                          {group.items.slice(0, previewCount).map(renderRow)}
+                          {hidden > 0 && (
+                            <Button
+                              type="text"
+                              size="small"
+                              className="ms-scope-more"
+                              onClick={() => showMore(group.id)}
+                              aria-label={`再显示该组 ${hidden} 条会话`}
+                            >
+                              再显示 {hidden} 条
+                            </Button>
+                          )}
+                        </>
                       )}
-                    </>
-                  )}
-                </section>
-              );
-            })}
+                    </section>
+                  );
+                })}
+              </>
+            )}
 
           {filteredItems.length === 0 && !loading && !listError && (
             <div className="ms-history-empty">
@@ -593,13 +708,15 @@ export function HistorySidebar({
               <p>
                 {query
                   ? `没有匹配“${query}”的会话`
-                  : kindFilter === 'scan'
-                    ? '还没有源码审查会话'
-                    : kindFilter === 'agent'
-                      ? '还没有通用对话'
-                      : '还没有会话'}
+                  : statusFilter !== 'all'
+                    ? (statusFilter === 'pending' ? '当前没有待审核漏洞的审查' : '当前没有进行中的审查')
+                    : kindFilter === 'scan'
+                      ? '还没有源码审查会话'
+                      : kindFilter === 'agent'
+                        ? '还没有通用对话'
+                        : '还没有会话'}
               </p>
-              <span>上传 ZIP 发起源码审查，或直接输入问题开始对话。</span>
+              <span>上传 ZIP 代码包开始审查，或直接输入问题对话。</span>
             </div>
           )}
 

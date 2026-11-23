@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Empty, Input, Skeleton, Switch, Tabs, Tooltip } from 'antd';
+import { Alert, Button, Collapse, Dropdown, Empty, Input, Skeleton, Switch, Tabs, Tooltip } from 'antd';
 import {
   DownloadOutlined,
+  DownOutlined,
   FileTextOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
@@ -19,7 +20,7 @@ import {
   type SnapshotFile,
 } from '../api';
 import { formatTime, runStatusView, stopReasonLabels } from '../format';
-import { coverageRoleLabel, coverageStatusView, modelCallStatusView } from '../status';
+import { coverageRoleLabel, coverageStatusView, modelCallPurposeLabels, modelCallStatusView } from '../status';
 import { CopyButton } from './CopyButton';
 import { SnapshotCodeViewer } from './EvidenceCode';
 import { StatusChip } from './StatusChip';
@@ -35,7 +36,7 @@ import { RunComparePanel } from './RunCompare';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import type { ScanEventMsg } from '../events';
 
-export type ReportTab = 'list' | 'code' | 'graph' | 'timeline' | 'compare' | 'calls' | 'annotations';
+export type ReportTab = 'list' | 'code' | 'graph' | 'compare' | 'calls';
 
 export interface ReportSwitcherProps {
   scanId: string;
@@ -355,60 +356,191 @@ export function ReportSwitcher({
     ...(item.refs?.map((ref) => ref.path) ?? []),
   ]));
 
+  const effectiveTab = tab === 'compare' && runs.length <= 1 ? 'list' : tab;
+
   const statStrip = (
-    <div className="ms-stat-strip">
-      <div className="ms-stat-card ms-stat-card--error">
-        <span className="ms-stat-value ms-mono">{rep.candidates.length}</span>
-        <span className="ms-stat-label">候选</span>
+    <div className="ms-stat-summary">
+      <div className="ms-stat-strip">
+        <div className="ms-stat-card ms-stat-card--error">
+          <span className="ms-stat-value ms-mono">{rep.candidates.length}</span>
+          <span className="ms-stat-label">发现问题</span>
+        </div>
+        <div className="ms-stat-card ms-stat-card--success">
+          <span className="ms-stat-value ms-mono">{rep.excluded.length}</span>
+          <span className="ms-stat-label">已排除</span>
+        </div>
+        <div className="ms-stat-card ms-stat-card--warning">
+          <span className="ms-stat-value ms-mono">{rep.open_items.length}</span>
+          <span className="ms-stat-label">待确认</span>
+        </div>
+        <div className="ms-stat-card">
+          <span className="ms-stat-value ms-mono">{coverageLabel}</span>
+          <span className="ms-stat-label">已读文件</span>
+        </div>
       </div>
-      <div className="ms-stat-card ms-stat-card--success">
-        <span className="ms-stat-value ms-mono">{rep.excluded.length}</span>
-        <span className="ms-stat-label">已排除</span>
-      </div>
-      <div className="ms-stat-card ms-stat-card--warning">
-        <span className="ms-stat-value ms-mono">{rep.open_items.length}</span>
-        <span className="ms-stat-label">未决</span>
-      </div>
-      <div className="ms-stat-card">
-        <span className="ms-stat-value ms-mono">{coverageLabel}</span>
-        <span className="ms-stat-label">覆盖文件</span>
-      </div>
-      <div className="ms-stat-card">
-        <span className="ms-stat-value ms-mono">{report.model_calls.length}</span>
-        <span className="ms-stat-label">调用{unknownCalls > 0 ? ` · ${unknownCalls} 未知` : ''}</span>
-      </div>
-      <div className="ms-stat-card">
-        <span className="ms-stat-value ms-mono">{tokens.toLocaleString('zh-CN')}</span>
-        <span className="ms-stat-label">token</span>
+      <div className="ms-stat-usage">
+        <span>
+          模型调用 <strong className="ms-mono">{report.model_calls.length}</strong> 次
+          {unknownCalls > 0 ? `（${unknownCalls} 次结果未知）` : ''}
+          {' · '}消耗 <strong className="ms-mono">{tokens.toLocaleString('zh-CN')}</strong> tokens
+        </span>
       </div>
     </div>
   );
+
+  const exportMenu = {
+    items: [
+      {
+        key: 'md',
+        icon: <FileTextOutlined />,
+        label: <a href={`${downloadBase}.md`} download>导出 Markdown 报告</a>,
+      },
+      {
+        key: 'json',
+        icon: <DownloadOutlined />,
+        label: <a href={`${downloadBase}.json`} download>导出 JSON 数据</a>,
+      },
+    ],
+  };
+
+  const tabItems = [
+    {
+      key: 'list',
+      label: `问题清单 (${rep.candidates.length})`,
+      children: (
+        <div className={`ms-triage-split${currentTarget ? ' ms-triage-split--inspecting' : ''}`}>
+          <div className="ms-triage-list-pane">
+            <ReportView
+              report={report}
+              scanId={scanId}
+              runId={runId}
+              activeTarget={currentTarget}
+              onInspectTarget={(next) => setTarget(next)}
+              onOpenRef={(sel) => {
+                onOpenRef?.(sel);
+                setTarget({
+                  path: sel.detail.path,
+                  start: sel.reference.start,
+                  end: sel.reference.end,
+                  evidenceId: sel.reference.evidence_id,
+                  evidenceDetail: sel.detail,
+                  reference: sel.reference,
+                });
+              }}
+              onPrefillFollowUp={onPrefillFollowUp}
+            />
+          </div>
+          {currentTarget && (
+            <div className="ms-triage-inspector-pane">
+              <InlineCodeInspector
+                scanId={scanId}
+                target={currentTarget}
+                coverageFiles={coverageFiles}
+                onClose={() => setTarget(null)}
+              />
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'code',
+      label: `源码浏览 (${coverageLabel})`,
+      children: (
+        <div className="ms-canvas-code-tab">
+          <SnapshotBrowserPane
+            scanId={scanId}
+            coverageFiles={coverageFiles}
+            candidatePaths={candidatePaths}
+            selectedPath={currentTarget?.path}
+            highlightRange={
+              currentTarget?.start !== undefined && currentTarget?.end !== undefined
+                ? { start: currentTarget.start, end: currentTarget.end }
+                : undefined
+            }
+            onSelectPath={(path) => setTarget({ path })}
+          />
+          {coverageFiles.length > 0 && (
+            <div className="ms-canvas-coverage-drawer">
+              <CoverageTable files={coverageFiles} />
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      key: 'graph',
+      label: '证据图谱',
+      children: (
+        <div className="ms-report-graph-host">
+          <GraphWorkbench
+            scanId={scanId}
+            report={report}
+            onInspectTarget={(next) => {
+              setTarget(next);
+              setTab('list');
+            }}
+          />
+        </div>
+      ),
+    },
+    ...(runs.length > 1 ? [{
+      key: 'compare',
+      label: `多轮对比 (${runs.length})`,
+      children: <div className="ms-canvas-scroll"><RunComparePanel scanId={scanId} runId={runId} runs={runs} /></div>,
+    }] : []),
+    {
+      key: 'calls',
+      label: '执行明细',
+      children: (
+        <div className="ms-canvas-scroll">
+          <RunPanel report={report} runs={runs} />
+          <CallsPanel report={report} />
+          <Collapse
+            size="small"
+            className="ms-detail-collapse"
+            items={[
+              {
+                key: 'timeline',
+                label: `执行时间线（${events.length} 条）`,
+                children: <ExecutionTimeline events={events} />,
+              },
+              {
+                key: 'annotations',
+                label: `人工审核汇总（${report.annotations.length} 条已判定）`,
+                children: <AnnotationsPanel report={report} scanId={scanId} runId={runId} />,
+              },
+            ]}
+          />
+        </div>
+      ),
+    },
+  ];
 
   return (
     <div className="ms-audit-canvas">
       <div className="ms-report-topbar">
         <div className="ms-report-topbar-main">
-          <span className="ms-report-goal" title={goal || undefined}>{goal || '未填写需求的审查'}</span>
-          <span className="ms-report-id ms-mono" title={runId}>
-            run {runId.slice(0, 8)}<CopyButton text={runId} label="复制 run_id" />
+          <span className="ms-report-goal" title={goal || undefined}>{goal || '全面安全审查'}</span>
+          <span className="ms-report-id ms-mono" title={`运行编号 ${runId}`}>
+            #{runId.slice(0, 8)}<CopyButton text={runId} label="复制运行编号" />
           </span>
         </div>
         <div className="ms-report-topbar-status">
           <span className="ms-badge">{stopReasonLabels[rep.stop_reason] ?? rep.stop_reason}</span>
-          <Tooltip title="下载 JSON 报告">
-            <Button href={`${downloadBase}.json`} download type="text" size="small" icon={<DownloadOutlined />} aria-label="下载 JSON 报告" />
-          </Tooltip>
-          <Tooltip title="下载 Markdown 报告">
-            <Button href={`${downloadBase}.md`} download type="text" size="small" icon={<FileTextOutlined />} aria-label="下载 Markdown 报告" />
-          </Tooltip>
+          <Dropdown menu={exportMenu} trigger={['click']}>
+            <Button size="small" icon={<DownloadOutlined />}>
+              导出 <DownOutlined />
+            </Button>
+          </Dropdown>
           {onToggleMaximize && (
-            <Tooltip title={maximized ? '恢复双栏协作视图' : '最大化审查画布'}>
+            <Tooltip title={maximized ? '恢复双栏' : '全屏查看'}>
               <Button
                 type="text"
                 size="small"
                 icon={maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
                 onClick={onToggleMaximize}
-                aria-label={maximized ? '恢复双栏协作视图' : '最大化审查画布'}
+                aria-label={maximized ? '恢复双栏' : '全屏查看'}
               />
             </Tooltip>
           )}
@@ -419,128 +551,10 @@ export function ReportSwitcher({
 
       <Tabs
         className="ms-report-tabs ms-canvas-tabs"
-        activeKey={tab}
+        activeKey={effectiveTab}
         onChange={(key) => setTab(key as ReportTab)}
         size="small"
-        items={[
-          {
-            key: 'list',
-            label: `漏洞分诊 (${rep.candidates.length})`,
-            children: (
-              <div className={`ms-triage-split${currentTarget ? ' ms-triage-split--inspecting' : ''}`}>
-                <div className="ms-triage-list-pane">
-                  <ReportView
-                    report={report}
-                    scanId={scanId}
-                    runId={runId}
-                    activeTarget={currentTarget}
-                    onInspectTarget={(next) => setTarget(next)}
-                    onOpenRef={(sel) => {
-                      onOpenRef?.(sel);
-                      setTarget({
-                        path: sel.detail.path,
-                        start: sel.reference.start,
-                        end: sel.reference.end,
-                        evidenceId: sel.reference.evidence_id,
-                        evidenceDetail: sel.detail,
-                        reference: sel.reference,
-                      });
-                    }}
-                    onPrefillFollowUp={onPrefillFollowUp}
-                  />
-                </div>
-                {currentTarget && (
-                  <div className="ms-triage-inspector-pane">
-                    <InlineCodeInspector
-                      scanId={scanId}
-                      target={currentTarget}
-                      coverageFiles={coverageFiles}
-                      onClose={() => setTarget(null)}
-                    />
-                  </div>
-                )}
-              </div>
-            ),
-          },
-          {
-            key: 'code',
-            label: `源码与覆盖 (${coverageLabel})`,
-            children: (
-              <div className="ms-canvas-code-tab">
-                <SnapshotBrowserPane
-                  scanId={scanId}
-                  coverageFiles={coverageFiles}
-                  candidatePaths={candidatePaths}
-                  selectedPath={currentTarget?.path}
-                  highlightRange={
-                    currentTarget?.start !== undefined && currentTarget?.end !== undefined
-                      ? { start: currentTarget.start, end: currentTarget.end }
-                      : undefined
-                  }
-                  onSelectPath={(path) => setTarget({ path })}
-                />
-                {coverageFiles.length > 0 && (
-                  <div className="ms-canvas-coverage-drawer">
-                    <CoverageTable files={coverageFiles} />
-                  </div>
-                )}
-              </div>
-            ),
-          },
-          {
-            key: 'graph',
-            label: '证据图谱',
-            children: (
-              <div className="ms-report-graph-host">
-                <GraphWorkbench
-                  scanId={scanId}
-                  report={report}
-                  onInspectTarget={(next) => {
-                    // 历史证据无法回查时的快照入口：与分诊视图共用同一个
-                    // 检视目标，并切回分诊页签让内联检视器可见。
-                    setTarget(next);
-                    setTab('list');
-                  }}
-                />
-              </div>
-            ),
-          },
-          {
-            key: 'timeline',
-            label: '时间线',
-            children: <div className="ms-canvas-scroll"><ExecutionTimeline events={events} /></div>,
-          },
-          {
-            key: 'compare',
-            label: runs.length > 1 ? `对比 (${runs.length})` : '对比',
-            children: <div className="ms-canvas-scroll"><RunComparePanel scanId={scanId} runId={runId} runs={runs} /></div>,
-          },
-          {
-            key: 'calls',
-            label: `运行与账本 (${report.model_calls.length})`,
-            children: (
-              <div className="ms-canvas-scroll">
-                <RunPanel report={report} runs={runs} />
-                <CallsPanel report={report} />
-              </div>
-            ),
-          },
-          {
-            key: 'annotations',
-            label: '判定与导出',
-            children: (
-              <div className="ms-canvas-scroll">
-                <div className="ms-detail-panel">
-                  <div className="ms-detail-row">
-                    <Button type="primary" icon={<DownloadOutlined />} href={`${downloadBase}.json`} download>下载 JSON 报告</Button>
-                    <Button icon={<FileTextOutlined />} href={`${downloadBase}.md`} download>下载 Markdown 报告</Button>
-                  </div>
-                </div>
-                <AnnotationsPanel report={report} scanId={scanId} runId={runId} />
-              </div>
-            ),
-          },
-        ]}
+        items={tabItems}
       />
     </div>
   );
@@ -629,14 +643,16 @@ function CallsPanel({ report }: { report: RunReport }) {
     <div className="ms-detail-panel">
       <table className="ms-detail-table">
         <thead>
-          <tr><th>调用</th><th>状态</th><th>prompt</th><th>completion</th></tr>
+          <tr><th>调用编号</th><th>阶段</th><th>状态</th><th>输入 Token</th><th>输出 Token</th></tr>
         </thead>
         <tbody>
           {report.model_calls.map((call) => {
             const state = modelCallStatusView[call.status] ?? { label: call.status, tone: 'muted' as const };
+            const stage = call.purpose ? (modelCallPurposeLabels[call.purpose] ?? call.purpose) : '—';
             return (
               <tr key={call.call_id}>
                 <td className="ms-mono">{call.call_id.slice(0, 8)}</td>
+                <td>{stage}</td>
                 <td><StatusChip view={state} /></td>
                 <td className="ms-mono">{call.prompt_tokens ?? '—'}</td>
                 <td className="ms-mono">{call.completion_tokens ?? '—'}</td>
@@ -645,7 +661,7 @@ function CallsPanel({ report }: { report: RunReport }) {
           })}
         </tbody>
       </table>
-      <p className="ms-chat-meta">已知 token 合计 {tokens.toLocaleString('zh-CN')}；未知用量 {unknown} 条以 — 显示。</p>
+      <p className="ms-chat-meta">已结算合计 {tokens.toLocaleString('zh-CN')} tokens；{unknown > 0 ? `${unknown} 条结果未知以 — 显示。` : '全部调用已结算。'}</p>
     </div>
   );
 }

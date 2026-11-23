@@ -1,4 +1,4 @@
-.PHONY: build build-web run test test-race vet fmt fmt-check agent-check web-check doccheck check clean
+.PHONY: build build-web run test test-race vet fmt fmt-check agent-check eval-check web-check doccheck check clean
 
 build:
 	go build -o main.exe ./cmd/minisca
@@ -28,13 +28,17 @@ agent-check:
 	cd agent && uv run --locked python -m compileall -q src tests
 	cd agent && uv run --locked python -B -m unittest discover -s tests
 
+eval-check:
+	cd eval && uv run --locked python -m compileall -q src tests
+	cd eval && uv run --locked python -B -m unittest discover -s tests
+
 web-check:
 	cd web && npm run typecheck
 
 doccheck: AGENTS.md README.md
 	$(if $(wildcard docs/outputs/CodeScan-Distributed-*.md),$(info docs OK),$(error Development plan missing))
 
-check: fmt-check vet agent-check web-check test doccheck
+check: fmt-check vet agent-check eval-check web-check test doccheck
 
 clean:
 	rm -f main.exe

@@ -1,0 +1,50 @@
+rules:
+  - id: minisca.java.cwe502-object-input-stream
+    languages: [java]
+    severity: ERROR
+    message: "检测到使用 ObjectInputStream.readObject 反序列化不可信字节流（CWE-502），须回读入口鉴权与类过滤逻辑。"
+    metadata:
+      cwe: "CWE-502"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: (ObjectInputStream $IN).readObject()
+          - pattern: new ObjectInputStream(...).readObject()
+
+  - id: minisca.java.cwe327-aes-ecb
+    languages: [java]
+    severity: ERROR
+    message: "检测到使用 AES ECB 模式加密（CWE-327），缺少语义安全性与完整性校验。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern: Cipher.getInstance($ALG)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: ^"?AES/ECB.*
+
+  - id: minisca.java.cwe327-md5-digest
+    languages: [java]
+    severity: WARNING
+    message: "检测到使用 MD5 摘要算法（CWE-327），若用于密钥派生或凭据摘要存在碰撞与弱口令风险。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v2.0"
+    pattern: MessageDigest.getInstance("MD5")
+
+  - id: minisca.java.cwe798-hardcoded-passphrase
+    languages: [java]
+    severity: ERROR
+    message: "检测到硬编码敏感口令或密钥常量（CWE-798），须核查运行配置来源。"
+    metadata:
+      cwe: "CWE-798"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern: String $VAR = "$VAL";
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(PASSPHRASE|SECRET|API_KEY).*
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: .+

@@ -1,0 +1,326 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// FindingsFilter 控制跨会话漏洞台账查询条件。
+type FindingsFilter struct {
+	Scope        string // "latest"（默认，每审查最新有报告运行）或 "all"
+	ProjectID    string // "" 全部，"__personal" 个人会话，或项目 UUID
+	Verdict      string // "" | "pending" | "confirmed" | "false_positive"
+	ReviewStatus string // "" | "confirmed_both" | "disputed" | "unverified"
+	Query        string
+}
+
+// FindingsSummary 统计当前作用域与项目下全部候选的分布（不受判定/复核筛选二次缩小）。
+type FindingsSummary struct {
+	Total         int `json:"total"`
+	Pending       int `json:"pending"`
+	Confirmed     int `json:"confirmed"`
+	FalsePositive int `json:"false_positive"`
+	ConfirmedBoth int `json:"confirmed_both"`
+	Disputed      int `json:"disputed"`
+	Unverified    int `json:"unverified"`
+}
+
+// FindingItem 是一条可在台账页直接分诊与跳转源码核对的候选问题。
+type FindingItem struct {
+	ScanID       string    `json:"scan_id"`
+	ScanGoal     string    `json:"scan_goal"`
+	ProjectID    *string   `json:"project_id,omitzero"`
+	ProjectName  string    `json:"project_name"`
+	RunID        string    `json:"run_id"`
+	RunStartedAt time.Time `json:"run_started_at"`
+	RunStatus    string    `json:"run_status"`
+	ItemIndex    int       `json:"item_index"`
+	Title        string    `json:"title"`
+	Location     string    `json:"location"`
+	Path         string    `json:"path"`
+	StartLine    int       `json:"start_line"`
+	EndLine      int       `json:"end_line"`
+	Description  string    `json:"description"`
+	PoC          string    `json:"poc"`
+	Verification string    `json:"verification"`
+	Impact       string    `json:"impact"`
+	HasEvidence  bool      `json:"has_evidence"`
+	ReviewStatus string    `json:"review_status"`
+	ReviewReason string    `json:"review_reason,omitzero"`
+	Verdict      string    `json:"verdict"`
+	Note         string    `json:"note"`
+}
+
+// FindingsResult 是 /api/findings 的返回结构。
+type FindingsResult struct {
+	Findings []FindingItem   `json:"findings"`
+	Summary  FindingsSummary `json:"summary"`
+}
+
+type findingRunRow struct {
+	ScanID       string
+	ScanGoal     string
+	ProjectID    *string
+	ProjectName  string
+	RunID        string
+	RunStartedAt time.Time
+	RunStatus    string
+	ReportJSON   []byte
+}
+
+type annotationKey struct {
+	RunID     string
+	ItemIndex int
+}
+
+type annotationVal struct {
+	Verdict string
+	Note    string
+}
+
+type rawCandidateDoc struct {
+	Candidates []rawCandidate `json:"candidates"`
+}
+
+type rawCandidate struct {
+	Title    string `json:"title"`
+	Location struct {
+		Path  string `json:"path"`
+		Start int    `json:"start"`
+		End   int    `json:"end"`
+	} `json:"location"`
+	Start        int    `json:"start"`
+	End          int    `json:"end"`
+	Description  string `json:"description"`
+	PoC          string `json:"poc"`
+	Verification string `json:"verification"`
+	Impact       string `json:"impact"`
+	Refs         []struct {
+		EvidenceID string `json:"evidence_id"`
+	} `json:"refs"`
+	VerificationReview *struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+	} `json:"verification_review"`
+}
+
+// ListFindings 聚合各审查会话的持久化候选与人工判定。
+func (s *Store) ListFindings(ctx context.Context, filter FindingsFilter) (FindingsResult, error) {
+	where := []string{"r.report IS NOT NULL"}
+	var args []any
+	switch filter.ProjectID {
+	case "":
+	case "__personal":
+		where = append(where, "t.project_id IS NULL")
+	default:
+		args = append(args, filter.ProjectID)
+		where = append(where, fmt.Sprintf("t.project_id = $%d::uuid", len(args)))
+	}
+	whereSQL := strings.Join(where, " AND ")
+
+	var sqlStr string
+	if filter.Scope == "all" {
+		sqlStr = `SELECT t.id::text, t.goal, t.project_id::text, COALESCE(p.name, ''),
+				r.id::text, r.started_at, r.status, r.report
+			FROM review_runs r
+			JOIN tasks t ON t.id = r.task_id
+			LEFT JOIN projects p ON p.id = t.project_id
+			WHERE ` + whereSQL + `
+			ORDER BY r.started_at DESC, r.id DESC`
+	} else {
+		sqlStr = `SELECT scan_id, goal, project_id, project_name, run_id, started_at, run_status, report
+			FROM (
+				SELECT DISTINCT ON (t.id)
+					t.id::text AS scan_id,
+					t.goal AS goal,
+					t.project_id::text AS project_id,
+					COALESCE(p.name, '') AS project_name,
+					r.id::text AS run_id,
+					r.started_at AS started_at,
+					r.status AS run_status,
+					r.report AS report
+				FROM tasks t
+				LEFT JOIN projects p ON p.id = t.project_id
+				JOIN review_runs r ON r.task_id = t.id
+				WHERE ` + whereSQL + `
+				ORDER BY t.id, r.started_at DESC, r.id DESC
+			) latest
+			ORDER BY started_at DESC, run_id DESC`
+	}
+
+	rows, err := s.pool.Query(ctx, sqlStr, args...)
+	if err != nil {
+		return FindingsResult{}, fmt.Errorf("query findings runs: %w", err)
+	}
+	defer rows.Close()
+
+	runs := make([]findingRunRow, 0)
+	runIDs := make([]string, 0)
+	for rows.Next() {
+		var r findingRunRow
+		if err := rows.Scan(&r.ScanID, &r.ScanGoal, &r.ProjectID, &r.ProjectName,
+			&r.RunID, &r.RunStartedAt, &r.RunStatus, &r.ReportJSON); err != nil {
+			return FindingsResult{}, fmt.Errorf("scan finding run: %w", err)
+		}
+		runs = append(runs, r)
+		runIDs = append(runIDs, r.RunID)
+	}
+	if err := rows.Err(); err != nil {
+		return FindingsResult{}, fmt.Errorf("iterate finding runs: %w", err)
+	}
+
+	annotations := make(map[annotationKey]annotationVal)
+	if len(runIDs) > 0 {
+		annRows, err := s.pool.Query(ctx,
+			`SELECT run_id::text, item_index, verdict, note
+			 FROM candidate_annotations
+			 WHERE kind = 'candidate' AND run_id = ANY($1::uuid[])`, runIDs)
+		if err != nil {
+			return FindingsResult{}, fmt.Errorf("query finding annotations: %w", err)
+		}
+		defer annRows.Close()
+		for annRows.Next() {
+			var k annotationKey
+			var v annotationVal
+			if err := annRows.Scan(&k.RunID, &k.ItemIndex, &v.Verdict, &v.Note); err != nil {
+				return FindingsResult{}, fmt.Errorf("scan finding annotation: %w", err)
+			}
+			annotations[k] = v
+		}
+		if err := annRows.Err(); err != nil {
+			return FindingsResult{}, fmt.Errorf("iterate finding annotations: %w", err)
+		}
+	}
+
+	return assembleFindings(runs, annotations, filter), nil
+}
+
+func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annotationVal, filter FindingsFilter) FindingsResult {
+	out := FindingsResult{
+		Findings: make([]FindingItem, 0),
+	}
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+
+	for _, run := range runs {
+		if len(run.ReportJSON) == 0 {
+			continue
+		}
+		var doc rawCandidateDoc
+		if err := json.Unmarshal(run.ReportJSON, &doc); err != nil {
+			continue
+		}
+		projectName := run.ProjectName
+		if projectName == "" {
+			if run.ProjectID == nil {
+				projectName = "个人会话"
+			} else {
+				projectName = "已删除项目"
+			}
+		}
+
+		for idx, c := range doc.Candidates {
+			startLine := c.Location.Start
+			if startLine == 0 && c.Start > 0 {
+				startLine = c.Start
+			}
+			endLine := c.Location.End
+			if endLine == 0 && c.End > 0 {
+				endLine = c.End
+			}
+			locPath := c.Location.Path
+			locText := locPath
+			if locPath != "" && (startLine > 0 || endLine > 0) {
+				locText = fmt.Sprintf("%s:%d-%d", locPath, startLine, endLine)
+			}
+
+			reviewStatus := "unverified"
+			reviewReason := ""
+			if c.VerificationReview != nil {
+				switch c.VerificationReview.Status {
+				case "confirmed_both", "disputed", "unverified":
+					reviewStatus = c.VerificationReview.Status
+				}
+				reviewReason = c.VerificationReview.Reason
+			}
+
+			verdict := "pending"
+			note := ""
+			if ann, ok := annotations[annotationKey{RunID: run.RunID, ItemIndex: idx}]; ok {
+				if ann.Verdict == "confirmed" || ann.Verdict == "false_positive" {
+					verdict = ann.Verdict
+				}
+				note = ann.Note
+			}
+
+			hasEvidence := slices.ContainsFunc(c.Refs, func(ref struct {
+				EvidenceID string `json:"evidence_id"`
+			}) bool {
+				return strings.TrimSpace(ref.EvidenceID) != ""
+			})
+
+			out.Summary.Total++
+			switch verdict {
+			case "confirmed":
+				out.Summary.Confirmed++
+			case "false_positive":
+				out.Summary.FalsePositive++
+			default:
+				out.Summary.Pending++
+			}
+			switch reviewStatus {
+			case "confirmed_both":
+				out.Summary.ConfirmedBoth++
+			case "disputed":
+				out.Summary.Disputed++
+			default:
+				out.Summary.Unverified++
+			}
+
+			if filter.Verdict != "" && verdict != filter.Verdict {
+				continue
+			}
+			if filter.ReviewStatus != "" && reviewStatus != filter.ReviewStatus {
+				continue
+			}
+			if q != "" {
+				if !strings.Contains(strings.ToLower(c.Title), q) &&
+					!strings.Contains(strings.ToLower(locText), q) &&
+					!strings.Contains(strings.ToLower(c.Description), q) &&
+					!strings.Contains(strings.ToLower(run.ScanGoal), q) {
+					continue
+				}
+			}
+
+			out.Findings = append(out.Findings, FindingItem{
+				ScanID:       run.ScanID,
+				ScanGoal:     run.ScanGoal,
+				ProjectID:    run.ProjectID,
+				ProjectName:  projectName,
+				RunID:        run.RunID,
+				RunStartedAt: run.RunStartedAt,
+				RunStatus:    run.RunStatus,
+				ItemIndex:    idx,
+				Title:        c.Title,
+				Location:     locText,
+				Path:         locPath,
+				StartLine:    startLine,
+				EndLine:      endLine,
+				Description:  c.Description,
+				PoC:          c.PoC,
+				Verification: c.Verification,
+				Impact:       c.Impact,
+				HasEvidence:  hasEvidence,
+				ReviewStatus: reviewStatus,
+				ReviewReason: reviewReason,
+				Verdict:      verdict,
+				Note:         note,
+			})
+		}
+	}
+
+	return out
+}

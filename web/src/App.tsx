@@ -28,17 +28,17 @@ import { ChatWorkspace, type CarriedDraft } from './components/ChatWorkspace';
 import { AgentWorkspace } from './components/AgentWorkspace';
 import type { ReportTab } from './components/ReportSwitcher';
 import { CodeManager } from './components/CodeManager';
+import { FindingsView } from './components/FindingsView';
 import { TasksView } from './components/TasksView';
 import { SkillManager } from './components/SkillManager';
-import { ToolsPanel } from './components/ToolsPanel';
 import { ProjectManager } from './components/ProjectManager';
 import { ModelManager } from './components/ModelManager';
-import { SettingsPanel, type SendKey, type SidebarStyle } from './components/SettingsPanel';
+import { SettingsPanel, type SendKey, type SettingsSection, type SidebarStyle } from './components/SettingsPanel';
 
 export type ThemePref = 'system' | ThemeMode;
 
-// 平台视图：工作台（对话与审查合一）、任务总览，以及系统侧的配置页面。
-export type WorkspaceView = 'chat' | 'tasks' | 'code' | 'skills' | 'tools' | 'projects' | 'models';
+// 平台视图：工作台（代码审查、漏洞台账、审查记录）与配置（代码包、审查技能、项目、模型与用量）。
+export type WorkspaceView = 'chat' | 'findings' | 'tasks' | 'code' | 'skills' | 'projects' | 'models';
 
 function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
   if (pref === 'system') return systemDark ? 'dark' : 'light';
@@ -89,6 +89,11 @@ export default function App() {
   const [railExpanded, setRailExpanded] = useState(false);
   const [view, setView] = useState<WorkspaceView>('chat');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance');
+  const openSettings = useCallback((section: SettingsSection = 'appearance') => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
   const [newChatId, setNewChatId] = useState(0);
   const newAgentId = 0;
   const [themePref, setThemePref] = useState<ThemePref>(() => {
@@ -137,7 +142,7 @@ export default function App() {
   const [canvasTab, setCanvasTab] = useState<ReportTab>('list');
   const [carriedDraft, setCarriedDraft] = useState<CarriedDraft | null>(null);
 
-  const selectScan = useCallback((id: string | null) => {
+  const selectScan = useCallback((id: string | null, runId?: string | null) => {
     const url = new URL(location.href);
     if (url.searchParams.get('scan') !== id || url.searchParams.has('agent')) {
       if (id) url.searchParams.set('scan', id);
@@ -147,7 +152,7 @@ export default function App() {
     }
     setSelectedId(id);
     setSelectedAgentId(null);
-    setSelectedRunId(null);
+    setSelectedRunId(runId ?? null);
     setCanvasTab('list');
     setCanvasOpen(true);
     if (id && window.innerWidth < 1360) {
@@ -312,6 +317,9 @@ export default function App() {
         status: scan.import_status,
         kind: 'scan' as const,
         projectId: scan.project_id,
+        running: scan.running,
+        paused: scan.paused,
+        pendingVerdicts: scan.pending_verdicts,
       };
     });
   }, [scans]);
@@ -371,6 +379,11 @@ export default function App() {
     () => (scans ?? []).filter((item) => item.import_status === 'ready'),
     [scans],
   );
+  const openScanFromView = useCallback((scanId: string, runId?: string) => {
+    setView('chat');
+    void refreshScans();
+    selectScan(scanId, runId ?? null);
+  }, [refreshScans, selectScan]);
   const hasHistory = view === 'chat';
   const historyCollapsed = collapsed || !hasHistory;
   const railWidth = railExpanded ? layoutTokens.expandedRailWidth : layoutTokens.railWidth;
@@ -411,7 +424,7 @@ export default function App() {
               mode={mode}
               themePref={themePref}
               onThemePref={setThemePref}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={() => openSettings('appearance')}
               searchShortcutEnabled={!settingsOpen}
               sidebarStyle={sidebarStyle}
               listError={listError ?? agentListError}
@@ -494,15 +507,15 @@ export default function App() {
                   }}
                   onNewScan={startNewSession}
                   onRefreshDetail={refreshDetail}
+                  onOpenTools={() => openSettings('tools')}
                 />
+              )}
+              {view === 'findings' && (
+                <FindingsView projects={projects} onOpenScan={openScanFromView} />
               )}
               {view === 'tasks' && (
                 <TasksView
-                  onOpenScan={(scanId) => {
-                    setView('chat');
-                    void refreshScans();
-                    selectScan(scanId);
-                  }}
+                  onOpenScan={openScanFromView}
                   onDeletedScan={(scanId) => {
                     if (selectedId === scanId) selectScan(null);
                     void refreshScans(0);
@@ -511,15 +524,15 @@ export default function App() {
               )}
               {view === 'code' && <CodeManager />}
               {view === 'skills' && <SkillManager />}
-              {view === 'tools' && <ToolsPanel />}
               {view === 'projects' && <ProjectManager />}
-              {view === 'models' && <ModelManager />}
+              {view === 'models' && <ModelManager onOpenScan={openScanFromView} />}
             </Layout.Content>
           </Layout>
         </Layout>
         <SettingsPanel
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
+          initialSection={settingsSection}
           themePref={themePref}
           onThemePref={setThemePref}
           sidebarStyle={sidebarStyle}

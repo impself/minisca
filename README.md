@@ -6,10 +6,17 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
 
 ## 当前进度
 
-- **已有实现：** 配置、PostgreSQL 迁移、ZIP 导入、幂等提交、源码工具、Gin HTTP、桌面 Web（清单＋图谱双视图、覆盖分布图）、SSE、WorkerHost、Python 双向 JSONL、共享调用账本、检查点和终态保存；会话内补充重点发起新运行（同重点重复提交复用原运行并关联父运行）。`review run` 与 HTTP 共用 Python 执行路径，`review show` 查询持久记录。
-- **已通过端到端验收：** 真实模型三组审查（Python／Go／Java，页面与 CLI 双路径，运行编号见验收记录）均取得 model_concluded 报告，共 12 候选／9 排除／8 未决、12 次调用全部结算（约 6 万 token）；跨文件链路（如 cli.py→render.py→store.py）带行号引用并可回查原文；停止原因、失败记录与用量账本逐项可查。
+- **已有实现：**
+  - **V1 主链路：** 配置、PostgreSQL 迁移（`001`–`022`）、ZIP 导入、幂等提交、源码工具、Gin HTTP、桌面 Web（Split-Canvas 双栏工作台：统一侧栏、流式输出与可折叠思考过程、会话删除、清单分诊＋图谱双视图、内嵌源码检查器、覆盖分布图、调用账本与 E04/E07 预设与样例体验）、SSE、WorkerHost、Python 双向 JSONL、共享调用账本、检查点和终态保存；会话内补充重点发起新运行（同重点重复提交复用原运行并关联父运行）。`review run` 与 HTTP 共用 Python 执行路径，`review show` 查询持久记录。
+  - **V2 第 1–3 组（`V2-S01`–`V2-S17`）：** `go-tree-sitter v0.25.0` 四语言（Go/Python/Java/TypeScript）结构导航（`symbols`）、`rules/semgrep/` 固定本地规则集（`minisca-semgrep-v2.0`，11 条规则）与受控 `semgrep` 工具、`context_selector` Token 上下文选择器（同文件区间合并、优先级分组与 `omitted_refs`）、`Planner → Worker → Verifier` 角色交接与物理盲复核隔离、报告顶部一致性徽标（`双方独立确认` / `存在分歧` / `未经独立复核`）与轮次角色签名、`modelgate` 运行级预算守卫（`--mode verify|single --max-calls --max-tokens`），以及独立 Python 评测项目 `eval/`（`minisca-eval` 公开拉取与离线对照计分）。
+- **已通过端到端验收：**
+  - **V1 真实模型三组冻结审查：**（Python `4/4/3`、Go `5/3/2`、Java `4/2/3`，页面与 CLI 双路径，运行编号见验收记录）均取得 `model_concluded` 报告，共 **13 候选／9 排除／8 未决**、12 次调用全部结算（59,930 token）；跨文件链路（如 `cli.py→render.py→store.py`）带行号引用并可回查原文；停止原因、失败记录与用量账本逐项可查。
+  - **V1 浏览器级页面验收：**（`http://127.0.0.1:8080`，记录见 `data/doc-updates/20261121-v1-s36-release/BROWSER-ACCEPTANCE.md`）完成欢迎工作台、历史只读零新增请求、Run 切换、清单分诊与源码/覆盖/图谱/导出、`2560–1024` 桌面宽度与浅深色主题，以及公开样例 `dropnote` ZIP 上传→SSE→`model_concluded`（2 候选/6 排除/4 未决、4 调用 15,213 token）→重整持久→UI 删除会话清理。
+  - **V1 独立计分与发布核对：** S35 独立身份初评已于外部标签目录产出（三语言必报命中 8/10、明确事实误报 0、跨文件核心关联 3/3）；S36 发布核对材料已整理至 `data/doc-updates/20261121-v1-s36-release/S36-RELEASE-CHECK.md`。
+  - **V2 第 1–3 组无模型验收（`V2-S01`–`V2-S17`，模型请求 = 0）：** 完成研究 03 CWE 选型表、`semgrep --metrics=off --test` 11/11 全通、四语言公开快照实测、`agent check` 六项探针与 `/api/tools` 五工具核对、`make check`（含 Go/Agent/Eval/Frontend/DocCheck）与 `web` 生产构建，以及对 V1 封存报告的 `minisca-eval` 离线计分验证（记录见 `data/doc-updates/V2/`）。
+  - **V2 第 4 组同预算三组对照与发布前置核对（`V2-S18`–`V2-S24`）：** 在冻结四语言公开样例、`glm-5.3-flash` 模型、五工具集与 `--max-calls 12 --max-tokens 100000` 共享预算下，完成 `rules`（`0` 调用、`21.4s`）与 `single_agent` / `multi_agent_verify`（8/8 正式运行 `model_concluded`）对照归档及独立子代理离线计分（见 `data/doc-updates/V2/S23-20261121/COMPARISON.md`）：全集 **`rules`** 查准率 `70.6% (12/17)` / 召回率 `61.5% (8/13)` / 跨文件 `0/4`；**`single_agent`** `70.8% (17/24)` / `92.3% (12/13)` / `3/4`（`20` 调用、`129,723` tok）；**`multi_agent_verify`** `77.8% (14/18)` / `100.0% (13/13)` / `4/4`（`48` 调用、`177,799` tok，`Verifier` 独立确认 `7` TP、`0` 新增错，真实触发 `budget_exhausted` 平稳降级）。`V2-S19` 浏览器级页面验收通过（`127.0.0.1:8080` 验证五工具、`dropnote`/`logdigest` 角色签名、一致性徽标、标注隔离、源码跳转、下载及刷新零新增调用，见 `data/doc-updates/V2/S19-20261121/BROWSER-ACCEPTANCE.md`）；`V2-S24` 构建、锁文件、`semgrep --test` `11/11` 与 `make check` 全通过（见 `data/doc-updates/V2/S24-20261121/V2-RELEASE-CHECK.md`）。
 - **实测边界（S16）：** 凭据环境白名单与快照完整性实测通过；宿主文件、外部网络与资源上限未做 OS 级隔离，已如实登记为已知缺口（V1 架构前提为自有可信 Agent 代码）。
-- **待完成：** S35 人工计分（独立身份执行）、浏览器级页面验收与 S36 发布核对；V2 起按开发计划推进独立复核、可靠执行与可观测性。
+- **当前下一步：** 开发库迁移已最新；**仅余人工最终签认收尾**（V1 `S35` 人类确认与用时、V2 `S23` 人工核对用时与语义复核签认），随后即可按计划推进 V3 可靠执行。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -20,6 +27,7 @@ Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通�
 | [arch.md](arch.md) | 技术选择、uv 环境、目录、进程通信与架构约束 |
 | [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | V1–V9 排期，12 周可演示版与 24 周扩展版 |
 | [V1 开发规格](docs/specs/V1-单Agent源码审查.md) | 36 个必交步骤、6 个增强步骤（E03–E06 已规划待实施）、接口与逐项运行验收 |
+| [V2 开发规格](docs/specs/V2-独立复核与静态工具.md) | 角色交接、Token 上下文选择、独立复核＋一致性徽标、Tree-sitter、Semgrep 与独立评测（`V2-S01`–`V2-S24`） |
 | [DESIGN.md](DESIGN.md)、[开发约定](AGENTS.md) | 桌面界面规范与编码、修改、测试要求 |
 | [进度记录](docs/PROGRESS.md) | 当前进展、问题、实际检查与结果 |
 
@@ -62,8 +70,9 @@ docker compose up -d postgres
 go run ./cmd/minisca db migrate
 go run ./cmd/minisca task create --zip <授权源码包路径> --goal "核对错误处理"
 go run ./cmd/minisca task list
-go run ./cmd/minisca task show <任务编号>
-go run ./cmd/minisca serve            # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
+go run ./cmd/minisca task show <任务编号> [--symbols] [--symbol <符号名>] [--semgrep]
+go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与 tree/search/read/symbols/semgrep/env 探针
+go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
 ### 启动桌面 Web
@@ -111,18 +120,20 @@ go run ./cmd/minisca serve
 
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
-### 单 Agent 审查入口
+### 审查执行与独立评测入口
 
-`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护"` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。每次模型调用进入 model_calls 账本并结算 token 用量，不做次数限制。公开源码范围限制继续生效。
+`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode verify|single] [--max-calls N] [--max-tokens N] [--max-rounds N]` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。V2 支持多角色独立复核模式（`verify`）与单 Agent 对照模式（`single`），并支持运行级最大调用数与最大 Token 预算守卫。每次模型调用进入 `model_calls` 账本并结算 token 用量，公开源码范围限制继续生效。
 
 `serve` 为页面提交使用同一登记与发送路径。两种执行入口遵守同一实例锁，同一时刻只有一个执行实例（常驻 serve 持锁时 CLI 会排队等待）。通过 `go run ./cmd/minisca review show <运行编号>` 查询已保存结果，不启动 Python 或发送模型请求。页面内发送补充重点会在同一快照上创建新运行：同一重点重复提交复用原运行，新重点关联父运行。
 
+独立评测位于 `eval/`（`minisca_eval`）：使用 `uv run --project eval --locked minisca-eval fetch` 通过公开 `review show` CLI 或 HTTP 拉取持久化报告，使用 `minisca-eval score` 读取仓外人工标签目录离线复算规则扫描、单 Agent 与多角色独立复核指标（零模型调用）。
+
 ## 开发与验证
 
-- internal/app 提供导入与快照查询的共用处理；internal/config、internal/llm、internal/store、internal/workspace 分别管理配置、模型通信、持久化和快照导入。cmd/minisca 提供命令行入口。
-- 在仓库根目录运行 `make check`，检查自有 Go 格式、静态检查和测试，编译检查 Python，检查前端类型，并确认计划文件存在。Go 范围仅为 `cmd` 与 `internal`，Python 为 `agent/src`，前端为 `web`，不执行导入项目或参考仓库中的测试。数据库测试使用 MINISCA_TEST_PG_DSN 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
+- internal/app 提供导入与快照查询的共用处理；internal/config、internal/llm、internal/store、internal/workspace、internal/tools（含 Tree-sitter `symbols.go` 与 Semgrep `semgrep.go`）分别管理配置、模型通信、持久化、快照导入与源码分析。cmd/minisca 提供命令行入口，`rules/semgrep/` 存放固定本地规则与正反例测试。
+- 在仓库根目录运行 `make check`，检查自有 Go 格式、静态检查和测试，编译并单元测试在线 Agent（`agent/`）与独立评测（`eval/`），检查前端类型（`web/`），并确认计划文件存在。Go 范围仅为 `cmd` 与 `internal`，Python 为 `agent` 与 `eval`，前端为 `web`，不执行导入项目或参考仓库中的测试。Semgrep 规则正反例验证在根目录执行 `semgrep scan --metrics=off --test rules/semgrep`（Windows 下建议设置 `PYTHONUTF8=1` 与独立 `SEMGREP_SETTINGS_FILE`）。数据库测试使用 `MINISCA_TEST_PG_DSN` 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
 - 默认测试使用真实文件、ZIP、校验器和专用数据库，不发送供应商请求。模型测试覆盖无效地址、请求取消与已过期上下文；供应商回复、用量和审查质量按授权模型验收另行检查。
 - 前端检查在 `web/` 执行 `npm ci`、`npm run typecheck` 和 `npm run build`。Python 与协议检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
 - docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。
 
-V2 起固定规则扫描、单 Agent、独立复核三组，两个 Agent 组使用相同源码、工具、模型和总预算。质量记录包含查准率、完整预设问题清单的召回率、错误、遗漏、未决、费用与人工时间；性能记录分别计量排队、准入、工具、数据库、模型和事件。后续实验另外确认范围与预算，所有成绩关联实际输入及运行编号。
+V2 起固定规则扫描、单 Agent、独立复核三组，两个 Agent 组使用相同源码、工具、模型和总预算。质量记录包含查准率、完整预设问题清单的召回率、错误、遗漏、未决、费用与人工时间；性能记录分别计量排队、准入、工具、数据库、模型和事件。后续实验（`V2-S18`–`V2-S24`）需另行确认真实模型范围与预算，所有成绩关联实际输入及运行编号。

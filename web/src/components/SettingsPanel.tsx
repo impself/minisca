@@ -6,17 +6,20 @@ import {
   MacCommandOutlined,
   InfoCircleOutlined,
   SettingOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import type { ThemePref } from '../App';
 import type { ChatFontSize, ChatWidth } from '../theme';
+import { ToolsPanel } from './ToolsPanel';
 
 export type SidebarStyle = 'default' | 'compact';
 export type SendKey = 'enter' | 'ctrlEnter';
-type SettingsSection = 'general' | 'appearance' | 'keyboard';
+export type SettingsSection = 'general' | 'appearance' | 'keyboard' | 'tools';
 
 interface SettingsPanelProps {
   open: boolean;
   onClose: () => void;
+  initialSection?: SettingsSection;
   themePref: ThemePref;
   onThemePref: (value: ThemePref) => void;
   sidebarStyle: SidebarStyle;
@@ -33,17 +36,25 @@ const sections = [
   { key: 'general' as const, label: '通用', icon: <InfoCircleOutlined /> },
   { key: 'appearance' as const, label: '外观', icon: <BgColorsOutlined /> },
   { key: 'keyboard' as const, label: '键盘快捷键', icon: <MacCommandOutlined /> },
+  { key: 'tools' as const, label: '分析能力', icon: <ToolOutlined /> },
 ];
 
 const sectionCopy: Record<SettingsSection, { title: string; description: string }> = {
-  general: { title: '通用', description: '工作区、数据和源码审查范围' },
-  appearance: { title: '外观', description: '自定义界面主题、字号和聊天布局' },
-  keyboard: { title: '键盘快捷键', description: '选择适合你的消息发送方式' },
+  general: { title: '通用', description: '工作区与默认范围' },
+  appearance: { title: '外观', description: '界面主题、字号与布局' },
+  keyboard: { title: '键盘快捷键', description: '消息发送快捷键' },
+  tools: { title: '分析能力', description: '当前已启用的代码阅读与静态分析能力' },
 };
 
 export function SettingsPanel(props: SettingsPanelProps) {
-  const [active, setActive] = useState<SettingsSection>('appearance');
+  const [active, setActive] = useState<SettingsSection>(props.initialSection ?? 'appearance');
   const copy = sectionCopy[active];
+
+  useEffect(() => {
+    if (props.open && props.initialSection) {
+      setActive(props.initialSection);
+    }
+  }, [props.open, props.initialSection]);
 
   // 面板声明了 Esc 关闭，显式监听以确保焦点不在对话框内时同样生效。
   useEffect(() => {
@@ -183,7 +194,7 @@ export function SettingsPanel(props: SettingsPanelProps) {
                 <span className="ms-setting-value">整个源码快照</span>
               </div>
               <div className="ms-settings-callout">
-                模型连接与密钥由 Go 服务端统一管理，页面不会读取或保存供应商密钥。
+                模型接入由服务端统一管理。
               </div>
             </div>
           )}
@@ -209,6 +220,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
               </div>
             </div>
           )}
+
+          {active === 'tools' && <ToolsPanel embedded />}
         </section>
       </div>
     </Modal>

@@ -40,11 +40,17 @@ func reviewRun(args []string) error {
 	fs := flag.NewFlagSet("review run", flag.ContinueOnError)
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
+	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）或 single（单 Agent 对照）")
+	maxCalls := fs.Int("max-calls", 0, "运行最大模型调用次数（0 表示不限）")
+	maxTokens := fs.Int("max-tokens", 0, "运行最大总 Token 预算（0 表示不限）")
+	maxRounds := fs.Int("max-rounds", 0, "单会话轮次上限（0 表示默认）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
-	if fs.NArg() != 0 || !isUUIDText(*id) {
-		return fmt.Errorf("%w: 需要 --task <任务编号>", errUsage)
+	if fs.NArg() != 0 || !isUUIDText(*id) ||
+		(*mode != "verify" && *mode != "single") ||
+		*maxCalls < 0 || *maxTokens < 0 || *maxRounds < 0 {
+		return fmt.Errorf("%w: 需要 --task <任务编号> 且参数合法", errUsage)
 	}
 
 	cfg, err := config.Load()
@@ -118,9 +124,14 @@ func reviewRun(args []string) error {
 	if *prompt != "" {
 		goal += "\n本次重点：" + *prompt
 	}
-	result, err := service.RunAgentRun(ctx, "agent/.venv/Scripts/python.exe",
+	result, err := service.RunAgentRunWithOptions(ctx, "agent/.venv/Scripts/python.exe",
 		"data/agent-work", *id, goal, tools.Scope{},
-		30*time.Second, requestTimeout, runID)
+		30*time.Second, requestTimeout, runID, app.RunOptions{
+			PipelineMode: *mode,
+			MaxCalls:     *maxCalls,
+			MaxTokens:    *maxTokens,
+			MaxRounds:    *maxRounds,
+		})
 	if result != nil {
 		for _, line := range result.Stderr {
 			fmt.Printf("stderr:   %s\n", line)

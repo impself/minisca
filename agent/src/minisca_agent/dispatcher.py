@@ -18,9 +18,21 @@ class ToolDispatcher:
                                   params={"needle": needle, "from_path": from_path,
                                           "from_line": from_line, "limit": limit})
 
-    def read(self, path: str, start: int, end: int) -> dict:
+    def read(self, path: str, start: int, end: int, *, role: str = "", work_id: str = "") -> dict:
+        # role/work_id 声明读取归属（planner/worker/verifier 及其工作项），
+        # 供 Go 侧「双方独立确认」核对取证来自独立复核会话。
         return self._channel.call("tool.request", tool="read",
-                                  params={"path": path, "start": start, "end": end})
+                                  params={"path": path, "start": start, "end": end},
+                                  role=role, work_id=work_id)
+
+    def symbols(self, path: str = "", symbol: str = "", mode: str = "all", limit: int = 50) -> dict:
+        return self._channel.call("tool.request", tool="symbols",
+                                  params={"path": path, "symbol": symbol,
+                                          "mode": mode, "limit": limit})
+
+    def semgrep(self, path: str = "", limit: int = 50) -> dict:
+        return self._channel.call("tool.request", timeout=90.0, tool="semgrep",
+                                  params={"path": path, "limit": limit})
 
     def ok(self, response: dict) -> bool:
         return bool(response.get("ok"))

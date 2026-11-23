@@ -1,0 +1,26 @@
+rules:
+  - id: minisca.go.cwe598-token-in-query
+    languages: [go]
+    severity: WARNING
+    message: "检测到从 URL 查询参数读取敏感凭据（CWE-598），可能被日志或代理历史泄漏，须回读传输与日志路径。"
+    metadata:
+      cwe: "CWE-598"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: $R.URL.Query().Get("token")
+          - pattern: $R.URL.Query().Get("secret")
+          - pattern: $R.URL.Query().Get("pin")
+          - pattern: $R.URL.Query().Get("api_key")
+
+  - id: minisca.go.cwe532-log-raw-query
+    languages: [go]
+    severity: WARNING
+    message: "检测到日志直接记录 RawQuery（CWE-532），若请求查询串含令牌会造成敏感信息落盘泄漏。"
+    metadata:
+      cwe: "CWE-532"
+      rules_version: "minisca-semgrep-v2.0"
+    patterns:
+      - pattern-either:
+          - pattern: log.Printf(..., $R.URL.RawQuery, ...)
+          - pattern: log.Println(..., $R.URL.RawQuery, ...)

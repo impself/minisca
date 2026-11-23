@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table,
+  Alert, App as AntApp, Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tabs,
 } from 'antd';
 import type { TableProps } from 'antd';
 import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -16,6 +16,7 @@ import {
 import { formatTime } from '../format';
 import type { StatusView } from '../status';
 import { StatusChip } from './StatusChip';
+import { UsagePanel } from './UsagePanel';
 
 interface FormValues {
   name: string;
@@ -29,9 +30,8 @@ interface FormValues {
 const enabledView: StatusView = { label: '已启用', tone: 'ok' };
 const disabledView: StatusView = { label: '已停用', tone: 'muted' };
 
-// 模型配置管理：只维护公开接入参数，页面不展示也不接收 API 密钥。
-// 供应商密钥由服务端环境注入；停用的配置不出现在会话模型选择器的可选项里。
-export function ModelManager() {
+// 模型与用量管理：只维护公开接入参数，页面不展示也不接收 API 密钥；同时集中展示账本用量。
+export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, runId?: string) => void } = {}) {
   const { message } = AntApp.useApp();
   const [profiles, setProfiles] = useState<ModelProfile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -152,31 +152,51 @@ export function ModelManager() {
   return (
     <div className="ms-workpage">
       <header className="ms-workpage-head">
-        <h2>模型管理</h2>
-        <p>会话使用的接入配置；列表与表单均不含密钥。</p>
+        <div>
+          <h2>模型与用量</h2>
+          <p>管理模型接入配置，集中查看调用次数、Token 消耗与异常记录。</p>
+        </div>
       </header>
-      <Alert
-        type="info"
-        showIcon
-        message="密钥来自服务端环境"
-        description="供应商 API 密钥由服务端环境变量提供，页面不展示、不填写，也不回传密钥。"
-      />
-      <div className="ms-tasks-toolbar">
-        <Button icon={<ReloadOutlined />} onClick={reload} aria-label="刷新模型配置列表">
-          刷新
-        </Button>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-          新建模型配置
-        </Button>
-      </div>
-      {error && <Alert type="error" showIcon message="模型配置加载失败" description={error} />}
-      <Table<ModelProfile>
-        rowKey="id"
-        columns={columns}
-        dataSource={profiles ?? []}
-        loading={profiles === null}
-        pagination={false}
-        size="small"
+      <Tabs
+        defaultActiveKey="profiles"
+        items={[
+          {
+            key: 'profiles',
+            label: '模型接入',
+            children: (
+              <div className="ms-usage-panel">
+                <Alert
+                  type="info"
+                  showIcon
+                  message="密钥来自服务端环境"
+                  description="供应商 API 密钥由服务端环境变量提供，页面不展示、不填写，也不回传密钥。"
+                />
+                <div className="ms-tasks-toolbar">
+                  <Button icon={<ReloadOutlined />} onClick={reload} aria-label="刷新模型配置列表">
+                    刷新
+                  </Button>
+                  <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+                    新建模型配置
+                  </Button>
+                </div>
+                {error && <Alert type="error" showIcon message="模型配置加载失败" description={error} />}
+                <Table<ModelProfile>
+                  rowKey="id"
+                  columns={columns}
+                  dataSource={profiles ?? []}
+                  loading={profiles === null}
+                  pagination={false}
+                  size="small"
+                />
+              </div>
+            ),
+          },
+          {
+            key: 'usage',
+            label: '用量与费用',
+            children: <UsagePanel onOpenScan={onOpenScan} />,
+          },
+        ]}
       />
       <Modal
         open={modalOpen}

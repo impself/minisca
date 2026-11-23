@@ -10,7 +10,7 @@ class LLMClient:
         self._channel = channel
 
     def call(self, purpose: str, instruction: str, materials: str) -> dict:
-        if purpose not in ("investigate", "summarize", "format"):
+        if purpose not in ("plan", "investigate", "verify", "summarize", "format"):
             raise protocol.ProtocolError(f"unknown purpose {purpose!r}")
         # 真实发送时 Go 侧行上行等待（最长 300s）后才可能超时回错；
         # 这里等得略宽，让 Go 的超时先发生，避免请求悬空到本侧超时。

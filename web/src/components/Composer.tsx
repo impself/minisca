@@ -8,24 +8,41 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
-import { ApiError, createScan, type Skill } from '../api';
+import { ApiError, createScan, type RunBudgetOption, type Skill } from '../api';
 import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
+const budgetCallsStorageKey = 'ms-budget-max-calls';
+const budgetTokensStorageKey = 'ms-budget-max-tokens';
+
+function readSavedBudget(key: string, fallback: string): string {
+  try {
+    const val = localStorage.getItem(key);
+    return val === null ? fallback : val;
+  } catch {
+    return fallback;
+  }
+}
+
+function parseBudgetInt(raw: string, max: number): number {
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(max, n);
+}
 
 const scopeTemplates = [
   {
     key: 'focus-auth',
-    label: '重点检查认证与越权',
-    desc: '优先调查身份认证、会话校验与水平/垂直权限控制',
-    snippet: '重点检查身份认证、权限校验与敏感操作越权风险。',
+    label: '重点查认证与越权',
+    desc: '检查登录认证、会话校验和权限控制',
+    snippet: '重点检查身份认证、权限校验与越权访问风险。',
   },
   {
     key: 'trace-sink',
-    label: '跨文件污点与输入验证',
-    desc: '核查入口参数到执行汇聚点的传递路径与已有净化保护',
-    snippet: '重点追踪外部可控输入到文件、命令或数据库操作汇聚点的跨文件调用链与已有保护。',
+    label: '追踪跨文件数据流',
+    desc: '从入口参数追踪到文件、命令或数据库调用',
+    snippet: '重点追踪外部输入到文件、命令或数据库操作的跨文件调用链与现有防护。',
   },
 ];
 
@@ -37,7 +54,7 @@ interface ComposerProps {
   onPromptChange: (value: string) => void;
   onSubmitted: (scanId: string) => void;
   /** 会话内的后续提交：以文本为补充重点发起一次新的审查。 */
-  onFollowUp?: (focus: string, skillIds: string[]) => Promise<void>;
+  onFollowUp?: (focus: string, skillIds: string[], budget?: RunBudgetOption) => Promise<void>;
   onAttachmentChange?: (hasFile: boolean) => void;
   /** 范围草稿（分析对象/禁止读取）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
   onScopeDraftChange?: (hasScope: boolean) => void;
@@ -80,8 +97,25 @@ export function Composer({
   const [scopePopOpen, setScopePopOpen] = useState(false);
   const [analyzePaths, setAnalyzePaths] = useState('');
   const [denyReadPaths, setDenyReadPaths] = useState('');
+  const [maxCallsRaw, setMaxCallsRaw] = useState(() => readSavedBudget(budgetCallsStorageKey, '12'));
+  const [maxTokensRaw, setMaxTokensRaw] = useState(() => readSavedBudget(budgetTokensStorageKey, '100000'));
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(budgetCallsStorageKey, maxCallsRaw);
+      localStorage.setItem(budgetTokensStorageKey, maxTokensRaw);
+    } catch {
+      // 隐私模式下忽略 localStorage 写入失败。
+    }
+  }, [maxCallsRaw, maxTokensRaw]);
+
+  const budgetOption: RunBudgetOption = {
+    maxCalls: parseBudgetInt(maxCallsRaw, 500),
+    maxTokens: parseBudgetInt(maxTokensRaw, 10_000_000),
+  };
+  const hasBudgetCap = Boolean((budgetOption.maxCalls ?? 0) > 0 || (budgetOption.maxTokens ?? 0) > 0);
 
   // 幂等键与提交内容绑定：相同内容重试复用原键（网络未知结果可取回原任务），
   // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
@@ -105,8 +139,8 @@ export function Composer({
   const blocked = Boolean(blockedReason) || locked;
   const sendDisabled = submitting || localIssue !== null || blocked
     || (allowAttachment ? (!file && (hasSourceScope || !onTextSubmit || !prompt.trim())) : !prompt.trim());
-  const bottomHint = blockedReason ?? (hasSourceScope ? '已填写限定路径，上传 ZIP 时提交'
-    : allowAttachment ? 'ZIP 最大 100 MiB，默认分析并可读取整个快照' : '');
+  const bottomHint = blockedReason ?? (hasSourceScope ? '已设置目录范围，上传 ZIP 时生效'
+    : allowAttachment ? '支持 .zip（100 MiB 以内），默认审查全部代码' : '');
 
   const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
 
@@ -132,7 +166,7 @@ export function Composer({
       setSubmitting(true);
       setError(null);
       try {
-        await onFollowUp(focus, selectedSkillIds);
+        await onFollowUp(focus, selectedSkillIds, budgetOption);
         onPromptChange('');
       } catch (err) {
         setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
@@ -167,10 +201,18 @@ export function Composer({
     }
     try {
       const toPaths = (value: string) => value.split('\n').map((path) => path.trim()).filter(Boolean);
-      const result = await createScan(zip, prompt, idemKey.current, selectedSkillIds, scopeProjectId, {
-        analyze: toPaths(analyzePaths),
-        denyRead: toPaths(denyReadPaths),
-      });
+      const result = await createScan(
+        zip,
+        prompt,
+        idemKey.current,
+        selectedSkillIds,
+        scopeProjectId,
+        {
+          analyze: toPaths(analyzePaths),
+          denyRead: toPaths(denyReadPaths),
+        },
+        budgetOption,
+      );
       message.success('已提交，源码导入中');
       setFile(null);
       setAnalyzePaths('');
@@ -270,21 +312,22 @@ export function Composer({
         autoSize={{ minRows: 2, maxRows: 8 }}
         variant="borderless"
         placeholder={allowAttachment
-          ? '输入审查重点、读取限制，或将 ZIP 源码包拖拽到此处…'
-          : '针对当前快照补充审查重点（如深挖某接口、核对保护措施）…'}
+          ? '输入审查重点，或拖入 ZIP 代码包开始分析…'
+          : '输入补充审查重点（例如：重点查某个接口或确认已有防护）…'}
         aria-label="审查需求输入框"
         className="ms-composer-area"
       />
       <div className="ms-composer-toolbar">
         {allowAttachment && (
-          <Tooltip title="添加 ZIP 源码包" placement="top">
+          <Tooltip title="选择 .zip 代码包" placement="top">
             <button
               type="button"
-              className="ms-tool-pill"
-              aria-label="选择 ZIP 压缩包"
+              className="ms-tool-pill ms-tool-pill--text"
+              aria-label="上传 ZIP"
               onClick={() => fileInput.current?.click()}
             >
               <UploadOutlined />
+              <span>上传 ZIP</span>
               <input
                 ref={fileInput}
                 type="file"
@@ -306,25 +349,59 @@ export function Composer({
           onOpenChange={setScopePopOpen}
           content={
             <div className="ms-scope-pop">
-              <p className="ms-skill-pop-title">审查范围与目标</p>
+              <p className="ms-skill-pop-title">审查范围与重点</p>
               {allowAttachment && (
                 <>
+                  <label className="ms-scope-field-label" htmlFor="ms-analyze-paths">重点分析路径</label>
                   <Input.TextArea
-                    aria-label="分析对象"
-                    placeholder="分析对象：每行一个相对路径"
+                    id="ms-analyze-paths"
+                    aria-label="重点分析路径"
+                    placeholder="每行一个相对路径（留空则分析全部）"
                     rows={2}
                     value={analyzePaths}
                     onChange={(event) => setAnalyzePaths(event.target.value)}
                   />
+                  <label className="ms-scope-field-label" htmlFor="ms-deny-paths">排除读取路径</label>
                   <Input.TextArea
-                    aria-label="禁止读取"
-                    placeholder="禁止读取：每行一个相对路径"
+                    id="ms-deny-paths"
+                    aria-label="排除读取路径"
+                    placeholder="每行一个禁止读取的目录或文件"
                     rows={2}
                     value={denyReadPaths}
                     onChange={(event) => setDenyReadPaths(event.target.value)}
                   />
                 </>
               )}
+              <div className="ms-budget-pop-section">
+                <p className="ms-scope-field-label">单次预算提醒（超限暂停询问，留空或 0 不限）</p>
+                <div className="ms-budget-grid">
+                  <label className="ms-budget-field">
+                    <span>调用上限</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={500}
+                      size="small"
+                      placeholder="不限"
+                      value={maxCallsRaw}
+                      onChange={(event) => setMaxCallsRaw(event.target.value)}
+                    />
+                  </label>
+                  <label className="ms-budget-field">
+                    <span>Token 上限</span>
+                    <Input
+                      type="number"
+                      min={0}
+                      max={10000000}
+                      step={10000}
+                      size="small"
+                      placeholder="不限"
+                      value={maxTokensRaw}
+                      onChange={(event) => setMaxTokensRaw(event.target.value)}
+                    />
+                  </label>
+                </div>
+              </div>
               <div className="ms-scope-pop-list">
                 {scopeTemplates.map((tpl) => (
                   <button
@@ -344,11 +421,11 @@ export function Composer({
           <button
             type="button"
             className="ms-tool-pill ms-tool-pill--text"
-            aria-label="设置审查范围与目标"
+            aria-label="设置审查范围"
             disabled={blocked}
           >
             <AimOutlined />
-            审查范围
+            范围{hasBudgetCap ? ` · ${budgetOption.maxCalls || '∞'}次` : ''}
           </button>
         </Popover>
         <Popover
@@ -357,7 +434,7 @@ export function Composer({
           arrow={false}
           content={
             <div className="ms-skill-pop">
-              <p className="ms-skill-pop-title">选用技能（最多三个）</p>
+              <p className="ms-skill-pop-title">审查技能（最多 3 个）</p>
               <Checkbox.Group
                 value={selectedSkillIds}
                 onChange={(values) => onSkillChange(values.map(String).slice(0, 3))}
@@ -374,17 +451,11 @@ export function Composer({
             </div>
           }
         >
-          <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="选用 Agent 技能" disabled={blocked}>
+          <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="选用审查技能" disabled={blocked}>
             <ThunderboltOutlined />
             技能{selectedSkillIds.length > 0 ? ` ${selectedSkillIds.length}/3` : ''}
           </button>
         </Popover>
-        {!allowAttachment && (
-          <span className="ms-tool-chip ms-tool-chip--static">
-            <FileZipOutlined />
-            快照已固定
-          </span>
-        )}
         <span className="ms-composer-spacer" />
         {prompt.length > 0 && (
           <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>

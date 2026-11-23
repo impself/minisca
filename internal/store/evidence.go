@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Evidence 是一次原文读取的可回查记录。
+// Evidence 是一次原文读取的可回查记录。Role/WorkID 记录读取发生时的角色
+// 与工作项：evidence_reads 按区间幂等共享 evidence_id，归属信息落在
+// run_evidence 关联行上。
 type Evidence struct {
 	ID             string
 	SnapshotDigest string
@@ -17,9 +19,12 @@ type Evidence struct {
 	StartLine      int
 	EndLine        int
 	ContentSHA256  string
+	Role           string
+	WorkID         string
 }
 
-// RecordEvidence 登记一次读取，返回 evidence_id；同一快照同一区间幂等。
+// RecordEvidence 登记一次读取，返回 evidence_id；同一快照同一区间幂等，
+// 归属行按（运行, 证据, 工作项）分别保留。
 func (s *Store) RecordEvidence(ctx context.Context, runID string, e Evidence) (string, error) {
 	row := s.pool.QueryRow(ctx,
 		`WITH evidence AS (
@@ -29,12 +34,12 @@ func (s *Store) RecordEvidence(ctx context.Context, runID string, e Evidence) (s
 			DO UPDATE SET content_sha256 = EXCLUDED.content_sha256
 			RETURNING evidence_id
 		), associated AS (
-			INSERT INTO run_evidence (run_id, evidence_id)
-			SELECT NULLIF($6, '')::uuid, evidence_id FROM evidence WHERE $6 <> ''
-			ON CONFLICT DO NOTHING
+			INSERT INTO run_evidence (run_id, evidence_id, role, work_id)
+			SELECT NULLIF($6, '')::uuid, evidence_id, $7, $8 FROM evidence WHERE $6 <> ''
+			ON CONFLICT (run_id, evidence_id, work_id) DO NOTHING
 		)
 		SELECT evidence_id::text FROM evidence`,
-		e.SnapshotDigest, e.Path, e.StartLine, e.EndLine, e.ContentSHA256, runID,
+		e.SnapshotDigest, e.Path, e.StartLine, e.EndLine, e.ContentSHA256, runID, e.Role, e.WorkID,
 	)
 	var id string
 	if err := row.Scan(&id); err != nil {
@@ -67,6 +72,21 @@ func (s *Store) GetEvidence(ctx context.Context, scanID, runID, evidenceID strin
 // ErrEvidenceNotFound 表示 evidence_id 不存在。
 var ErrEvidenceNotFound = errors.New("evidence not found")
 
+// EvidenceReadByWork 核对该证据是否由指定角色与工作项读取（如 Verifier
+// 独立复核工作项），供「双方独立确认」核对取证来源。
+func (s *Store) EvidenceReadByWork(ctx context.Context, runID, evidenceID, role, workID string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM run_evidence
+		 WHERE run_id = $1::uuid AND evidence_id = $2::uuid AND role = $3 AND work_id = $4)`,
+		runID, evidenceID, role, workID,
+	).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("evidence attribution %s %s/%s: %w", evidenceID, role, workID, err)
+	}
+	return exists, nil
+}
+
 // Checkpoint 是一次版本化的调查状态保存。
 type Checkpoint struct {
 	ID      string
@@ -87,4 +107,24 @@ func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) (string, erro
 		return "", fmt.Errorf("save checkpoint: %w", err)
 	}
 	return id, nil
+}
+
+// LatestCheckpoint 读取指定审查运行的最新检查点；无检查点返回 ErrEvidenceNotFound。
+func (s *Store) LatestCheckpoint(ctx context.Context, scanID, runID string) (Checkpoint, error) {
+	var cp Checkpoint
+	err := s.pool.QueryRow(ctx,
+		`SELECT id::text, scan_id::text, run_id::text, version, state
+		 FROM checkpoints
+		 WHERE scan_id=$1::uuid AND run_id=$2::uuid
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT 1`,
+		scanID, runID,
+	).Scan(&cp.ID, &cp.ScanID, &cp.RunID, &cp.Version, &cp.State)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Checkpoint{}, fmt.Errorf("latest checkpoint %s/%s: %w", scanID, runID, ErrEvidenceNotFound)
+	}
+	if err != nil {
+		return Checkpoint{}, fmt.Errorf("latest checkpoint %s/%s: %w", scanID, runID, err)
+	}
+	return cp, nil
 }

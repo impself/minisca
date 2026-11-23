@@ -373,20 +373,34 @@ kbd {
   display: flex;
   align-items: center;
   min-width: 0;
-  padding: 8px;
-  gap: 8px;
+  padding: 4px 6px 4px 8px;
+  gap: 6px;
   border-radius: 8px;
-  cursor: pointer;
   transition: background-color 150ms ease;
+}
+
+.ms-history-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 0;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .ms-history-item:hover {
   background: var(--ms-hover-bg);
 }
 
-.ms-history-item[aria-current='page'] {
+.ms-history-item--selected {
   background: var(--ms-active-bg);
-  box-shadow: inset 0 0 0 1px var(--ms-border);
+  box-shadow: inset 3px 0 0 var(--ms-accent), inset 0 0 0 1px var(--ms-border);
 }
 
 .ms-history-icon {
@@ -395,7 +409,7 @@ kbd {
   font-size: 14px;
 }
 
-.ms-history-item[aria-current='page'] .ms-history-icon {
+.ms-history-item--selected .ms-history-icon {
   color: var(--ms-active-text);
 }
 
@@ -415,7 +429,7 @@ kbd {
   white-space: nowrap;
 }
 
-.ms-history-item[aria-current='page'] .ms-history-title {
+.ms-history-item--selected .ms-history-title {
   font-weight: 600;
 }
 
@@ -555,7 +569,7 @@ kbd {
 }
 
 .ms-scan-header .ms-scan-title {
-  min-width: 0;
+  min-width: 120px;
   max-width: min(36vw, 480px);
   font-size: 15px;
   font-weight: 600;
@@ -760,15 +774,8 @@ kbd {
   font-size: 21px;
 }
 
-.ms-agent-card-name {
-  margin-top: 12px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-  font-weight: 500;
-}
-
 .ms-agent-card h1 {
-  margin: 10px 0 0;
+  margin: 14px 0 0;
   color: var(--ant-color-text);
   font-size: 30px;
   font-weight: 600;
@@ -780,34 +787,6 @@ kbd {
   margin: 8px 0 0;
   color: var(--ant-color-text-secondary);
   font-size: 14px;
-}
-
-.ms-welcome-steps {
-  display: flex;
-  justify-content: center;
-  margin: 16px 0 0;
-  padding: 0;
-  gap: 16px;
-  color: var(--ant-color-text-secondary);
-  list-style: none;
-  font-size: 12px;
-}
-
-.ms-welcome-steps li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ms-welcome-steps .ms-mono {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--ms-border-strong);
-  border-radius: 50%;
-  font-size: 11px;
 }
 
 /* 范围选择器 */
@@ -1984,8 +1963,14 @@ kbd {
   outline-offset: 2px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1360px) {
   .ms-agent-badge,
+  .ms-model-pill-meta {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
   .ms-header-run {
     display: none;
   }
@@ -2221,11 +2206,6 @@ kbd {
   animation: ms-intro-icon-in 400ms ease 600ms forwards;
 }
 
-.ms-intro-play .ms-agent-card-name {
-  opacity: 0;
-  animation: ms-intro-rise 400ms ease 400ms forwards;
-}
-
 .ms-intro-play .ms-agent-card h1 {
   opacity: 0;
   /* 标题用裁剪揭示模拟光圈扫过；宽度首帧占位，无布局跳动。 */
@@ -2236,11 +2216,6 @@ kbd {
 .ms-intro-play .ms-agent-card > p {
   opacity: 0;
   animation: ms-intro-rise 500ms ease 1300ms forwards;
-}
-
-.ms-intro-play .ms-welcome-steps {
-  opacity: 0;
-  animation: ms-intro-rise 400ms ease 1500ms forwards;
 }
 
 .ms-intro-play .ms-agent-card::after {
@@ -2303,10 +2278,8 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   .ms-intro-play .ms-intro-ring,
-  .ms-intro-play .ms-agent-card-name,
   .ms-intro-play .ms-agent-card h1,
-  .ms-intro-play .ms-agent-card > p,
-  .ms-intro-play .ms-welcome-steps {
+  .ms-intro-play .ms-agent-card > p {
     animation: none;
     opacity: 1;
     clip-path: none;
@@ -2322,14 +2295,15 @@ kbd {
 }
 
 @media (max-width: 1000px) {
-  .ms-sider {
+  .ms-shell .ms-sider {
     position: relative;
     z-index: 20;
   }
 
-  .ms-shell--history-open .ms-sider {
+  .ms-shell.ms-shell--history-open .ms-sider {
     position: fixed;
     inset: 0 auto 0 0;
+    z-index: 25;
     width: calc(var(--ms-rail-width) + var(--ms-sidebar-width)) !important;
   }
 
@@ -2382,7 +2356,6 @@ kbd {
     font-size: 22px;
   }
 
-  .ms-welcome-steps,
   .ms-starter-desc {
     display: none;
   }
@@ -2454,7 +2427,8 @@ kbd {
 
 .ms-candidate-head {
   display: flex;
-  align-items: baseline;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   font-size: 14px;
 }
@@ -2901,6 +2875,8 @@ kbd {
   position: relative;
   flex: 1;
   min-width: 0;
+  container-type: inline-size;
+  container-name: ms-graph-canvas;
 }
 
 .ms-graph-empty {
@@ -3634,11 +3610,23 @@ button.ms-ft-row--dir {
 
 /* ── 任务详情：统计条 / 页签 / 明细面板 ────────── */
 
+.ms-stat-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
 .ms-stat-strip {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin-bottom: 12px;
+}
+
+.ms-stat-usage {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .ms-stat-card {
@@ -3676,7 +3664,7 @@ button.ms-ft-row--dir {
 
 @media (max-width: 1100px) {
   .ms-stat-strip {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -3706,6 +3694,19 @@ button.ms-ft-row--dir {
 }
 
 /* 明细面板与表格 */
+.ms-detail-collapse {
+  margin-top: 8px;
+  border-color: var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-detail-collapse .ant-collapse-header {
+  padding: 10px 14px !important;
+  font-size: 13px;
+  font-weight: 500;
+}
+
 .ms-detail-panel {
   display: flex;
   flex-direction: column;
@@ -3850,11 +3851,12 @@ button.ms-ft-row--dir {
   font-size: 13px;
 }
 
-/* 图谱图例卡（左上，面板开关之下） */
+/* 图谱图例卡（右上，与左上切换钮及左下控制条错开） */
 .ms-gc-legend {
   position: absolute;
-  top: 64px;
-  left: 8px;
+  top: 8px;
+  right: 8px;
+  left: auto;
   z-index: 3;
   display: flex;
   flex-direction: column;
@@ -3893,6 +3895,13 @@ button.ms-ft-row--dir {
 
 .ms-gc-legend-line--dash {
   border-top-style: dashed;
+}
+
+@container ms-graph-canvas (max-width: 340px) {
+  .ms-gc-legend,
+  .ms-gc-minimap {
+    display: none;
+  }
 }
 
 /* 执行记录事件色签 */
@@ -4075,6 +4084,15 @@ button.ms-ft-row--dir {
 
 .ms-scope-pop {
   width: 300px;
+}
+
+.ms-scope-field-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .ms-scope-pop-list {
@@ -4689,12 +4707,75 @@ button.ms-ft-row--dir {
   color: var(--ant-color-text-tertiary);
 }
 
-.ms-evidence-triad {
+.ms-evidence-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-top: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ms-evidence-meta-ok {
+  color: var(--ms-success-text);
+  font-weight: 500;
+}
+
+.ms-evidence-meta-warn {
+  color: var(--ms-warning-text);
+  font-weight: 500;
+}
+
+.ms-review-fold {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ms-border);
+}
+
+.ms-review-fold > summary {
+  cursor: pointer;
+  color: var(--ms-success-text);
+  font-size: 12px;
+  font-weight: 500;
+  list-style: none;
+  user-select: none;
+}
+
+.ms-review-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ms-review-fold > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-review-fold[open] > summary::before {
+  content: '▾';
+}
+
+.ms-review-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.ms-review-dispute {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ms-warning-text) 28%, var(--ms-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ms-warning-text) 6%, var(--ms-surface));
 }
 
 .ms-triad-note {
@@ -4803,6 +4884,7 @@ button.ms-ft-row--dir {
 .ms-inspector-bar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -4813,15 +4895,18 @@ button.ms-ft-row--dir {
 
 .ms-inspector-title {
   display: flex;
+  flex: 1 1 220px;
   align-items: center;
   min-width: 0;
   gap: 8px;
 }
 
 .ms-inspector-path {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--ant-color-text);
   font-size: 12px;
   font-weight: 600;
 }
@@ -5257,4 +5342,486 @@ button.ms-ft-row--dir {
     animation: none;
     opacity: 0.7;
   }
+}
+
+/* ── 侧栏会话置顶与状态快捷筛选 ─────────────────── */
+
+.ms-sidebar-status-filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.ms-status-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 7px;
+  background: var(--ms-surface);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.ms-status-filter-pill:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-status-filter-pill.is-active {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+  font-weight: 500;
+}
+
+.ms-history-title-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ms-history-title-row .ms-history-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-history-pin-icon {
+  flex: none;
+  color: var(--ms-accent);
+  font-size: 11px;
+}
+
+.ms-history-pending-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ms-warning-text) 14%, var(--ms-surface));
+  color: var(--ms-warning-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/* ── 设置内嵌分析能力与工作页新视图 ───────────────── */
+
+.ms-tools-embedded .ms-tools-list {
+  max-width: none;
+}
+
+.ms-stat-card--interactive {
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.ms-stat-card--interactive:hover {
+  border-color: var(--ms-accent);
+}
+
+.ms-stat-card--selected {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 6%, var(--ms-surface));
+  box-shadow: 0 0 0 1px var(--ms-accent);
+}
+
+/* ── 漏洞台账 ─────────────────────────────────── */
+
+.ms-findings-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.ms-findings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-findings-search {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.ms-findings-title-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ms-findings-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-findings-title {
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-findings-tag {
+  margin-inline-end: 0;
+}
+
+.ms-findings-loc-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ms-findings-loc {
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-findings-scan-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ms-findings-scan-goal {
+  overflow: hidden;
+  color: var(--ant-color-text);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-findings-scan-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11.5px;
+}
+
+.ms-findings-expand {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 8px;
+}
+
+.ms-findings-expand-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+}
+
+.ms-findings-expand-grid p {
+  margin: 4px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ms-findings-field-label {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.ms-findings-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── 模型与用量总览 ───────────────────────────── */
+
+.ms-usage-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ms-usage-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ms-usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ms-usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+  min-width: 0;
+}
+
+.ms-usage-card h3 {
+  margin: 0;
+  color: var(--ant-color-text);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ms-usage-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-usage-reason-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  margin-inline-end: 0;
+  font-size: 12px;
+}
+
+@media (max-width: 960px) {
+  .ms-usage-grid,
+  .ms-findings-expand-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── 单次预算控制与暂停确认条 ───────────────────────── */
+
+.ms-budget-pop-section {
+  margin-top: 10px;
+  margin-bottom: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-budget-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ms-budget-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-pause-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 16px 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ms-warning-text) 34%, var(--ms-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ms-warning-text) 7%, var(--ms-surface));
+}
+
+.ms-pause-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-pause-banner-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ms-warning-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-pause-banner-meta {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-pause-banner-controls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ms-pause-banner-input {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 118px;
+  color: var(--ant-color-text-secondary);
+  font-size: 11.5px;
+}
+
+.ms-pause-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ── Semgrep 引擎状态与规则清单 ──────────────────────── */
+
+.ms-engine-strip {
+  display: flex;
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.ms-engine-chip,
+.ms-baseline-engine-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 999px;
+  background: var(--ms-surface);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+}
+
+.ms-engine-chip:hover,
+.ms-baseline-engine-btn:hover {
+  border-color: var(--ms-accent);
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+.ms-engine-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ms-warning-text);
+  flex: none;
+}
+
+.ms-engine-dot.is-ready {
+  background: var(--ms-success-text);
+}
+
+.ms-engine-sep {
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-engine-link {
+  color: var(--ms-accent);
+  font-weight: 500;
+}
+
+.ms-semgrep-inventory {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-semgrep-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ms-semgrep-note code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-semgrep-lang-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ms-semgrep-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 2px 4px 2px 0;
+  list-style: none;
+}
+
+.ms-semgrep-rule-row {
+  padding: 8px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-app-bg);
+}
+
+.ms-semgrep-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.ms-semgrep-rule-id {
+  color: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-semgrep-rule-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ms-semgrep-rule-tags .ant-tag {
+  margin-inline-end: 0;
+}
+
+.ms-semgrep-rule-file {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-semgrep-rule-msg {
+  margin: 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
 }

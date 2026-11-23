@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,9 +14,11 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
-// runTaskShow 实现会话详情与源码查询。主动作四选一：默认详情、--tree
-// 分页目录、--search 文本检索、--file 分段原文；--coverage 输出覆盖报告。
-// --focus/--analyze/--deny-read 构造本次查询的读取范围。
+// runTaskShow 实现会话详情与源码查询。主动作六选一：默认详情、--tree
+// 分页目录、--search 文本检索、--file 分段原文、--coverage 覆盖报告、
+// --symbols 结构导航、--semgrep 本地规则线索；--symbols/--semgrep 可选
+// 搭配 --file 限定文件或目录前缀。--focus/--analyze/--deny-read 构造
+// 本次查询的读取范围。
 func runTaskShow(args []string) error {
 	if len(args) < 1 || !isUUIDText(args[0]) {
 		return fmt.Errorf("%w: 需要 task show <任务编号> [查询参数]", errUsage)
@@ -23,26 +26,40 @@ func runTaskShow(args []string) error {
 	id := args[0]
 	fs := flag.NewFlagSet("task show", flag.ContinueOnError)
 	var (
-		tree      = fs.Bool("tree", false, "列出分页目录")
-		prefix    = fs.String("prefix", "", "tree 的目录前缀过滤")
-		limit     = fs.Int("limit", 20, "单页条数")
-		offset    = fs.Int("offset", 0, "tree 起始位置")
-		search    = fs.String("search", "", "文本检索")
-		fromPath  = fs.String("from-path", "", "检索继续的文件")
-		fromLine  = fs.Int("from-line", 0, "检索继续的行")
-		file      = fs.String("file", "", "读取的快照内文件路径")
-		startLine = fs.Int("start-line", 1, "起始行")
-		endLine   = fs.Int("end-line", 0, "结束行；0 表示读到单次上限")
-		coverage  = fs.Bool("coverage", false, "输出覆盖报告")
-		focus     = fs.String("focus", "", "审查重点（不改变读取范围）")
-		analyze   []string
-		denyRead  []string
+		tree       = fs.Bool("tree", false, "列出分页目录")
+		prefix     = fs.String("prefix", "", "tree 的目录前缀过滤")
+		limit      = fs.Int("limit", 20, "单页条数")
+		offset     = fs.Int("offset", 0, "tree 起始位置")
+		search     = fs.String("search", "", "文本检索")
+		fromPath   = fs.String("from-path", "", "检索继续的文件")
+		fromLine   = fs.Int("from-line", 0, "检索继续的行")
+		file       = fs.String("file", "", "读取或筛选的快照内路径")
+		startLine  = fs.Int("start-line", 1, "起始行")
+		endLine    = fs.Int("end-line", 0, "结束行；0 表示读到单次上限")
+		coverage   = fs.Bool("coverage", false, "输出覆盖报告")
+		symbols    = fs.Bool("symbols", false, "Tree-sitter 结构导航")
+		symbol     = fs.String("symbol", "", "按精确符号名过滤")
+		symbolMode = fs.String("symbol-mode", "all", "导航角色：all|definitions|references")
+		semgrep    = fs.Bool("semgrep", false, "Semgrep 固定本地规则扫描")
+		asJSON     = fs.Bool("json", false, "以 JSON 输出 --semgrep 规则扫描结果")
+		focus      = fs.String("focus", "", "审查重点（不改变读取范围）")
+		analyze    []string
+		denyRead   []string
 	)
 	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { analyze = append(analyze, p); return nil })
 	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { denyRead = append(denyRead, p); return nil })
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	readMode := *file != "" && !*symbols && !*semgrep
+	actions := countTrue(*tree, *search != "", readMode, *coverage, *symbols, *semgrep)
+	if actions > 1 {
+		return fmt.Errorf("%w: --tree/--search/--file/--coverage/--symbols/--semgrep 一次只能一个", errUsage)
+	}
+	if *asJSON && !*semgrep {
+		return fmt.Errorf("%w: --json 仅支持配合 --semgrep 使用", errUsage)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -54,11 +71,6 @@ func runTaskShow(args []string) error {
 	}
 	defer st.Close()
 	service := app.Service{Store: st, DataDir: "data"}
-
-	actions := countTrue(*tree, *search != "", *file != "", *coverage)
-	if actions > 1 {
-		return fmt.Errorf("%w: --tree/--search/--file/--coverage 一次只能一个", errUsage)
-	}
 
 	// 详情视图不依赖快照读取，保持原有输出。
 	if actions == 0 {
@@ -75,6 +87,10 @@ func runTaskShow(args []string) error {
 		return printTree(svc, *prefix, *offset, *limit)
 	case *search != "":
 		return printSearch(svc, *search, *fromPath, *fromLine, *limit)
+	case *symbols:
+		return printSymbols(svc, tools.SymbolsQuery{Path: *file, Symbol: *symbol, Mode: *symbolMode, Limit: *limit})
+	case *semgrep:
+		return printSemgrep(ctx, svc, tools.SemgrepOptions{Path: *file, Limit: *limit}, *asJSON)
 	case *file != "":
 		end := *endLine
 		if end == 0 {
@@ -226,6 +242,67 @@ func printCoverage(svc *tools.Service) error {
 			}
 		}
 		fmt.Printf("  %-52s %-9s %s\n", r.Path, r.Role, status)
+	}
+	return nil
+}
+
+func printSymbols(svc *tools.Service, q tools.SymbolsQuery) error {
+	if q.Limit < 1 || q.Limit > tools.MaxSymbolsLimit {
+		return fmt.Errorf("%w: limit 1–%d", errUsage, tools.MaxSymbolsLimit)
+	}
+	res, err := svc.Symbols(q)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("结构导航（%s，返回 %d 条，歧义=%v，截断=%v）\n",
+		res.ToolVersion, len(res.Items), res.Ambiguous, res.Truncated)
+	for _, it := range res.Items {
+		fmt.Printf("  %-44s %d-%d  %-10s %-10s %s  | %s\n",
+			it.Path, it.Start, it.End, it.Language, it.Role, it.Symbol, it.Snippet)
+	}
+	if res.SkippedDenied > 0 || res.UnsupportedFiles > 0 {
+		fmt.Printf("跳过: 禁止读取 %d 个；未支持文件 %d 个\n", res.SkippedDenied, res.UnsupportedFiles)
+	}
+	return nil
+}
+
+func printSemgrep(ctx context.Context, svc *tools.Service, opts tools.SemgrepOptions, asJSON bool) error {
+	if opts.Limit < 1 || opts.Limit > tools.MaxSemgrepLimit {
+		return fmt.Errorf("%w: limit 1–%d", errUsage, tools.MaxSemgrepLimit)
+	}
+	res, err := svc.Semgrep(ctx, opts)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		encoded, merr := json.MarshalIndent(res, "", "  ")
+		if merr != nil {
+			return merr
+		}
+		fmt.Println(string(encoded))
+		if res.Status == "failed" {
+			return fmt.Errorf("semgrep 扫描失败: %s", res.Error)
+		}
+		return nil
+	}
+	digestShort := res.RulesDigest
+	if len(digestShort) > 12 {
+		digestShort = digestShort[:12]
+	}
+	fmt.Printf("Semgrep 规则扫描（状态=%s 工具=%s 规则=%s#%s 已扫=%d 命中=%d 截断=%v）\n",
+		res.Status, res.ToolVersion, res.RulesVersion, digestShort, res.ScannedFiles, len(res.Findings), res.Truncated)
+	if res.Error != "" {
+		fmt.Printf("状态说明: %s\n", res.Error)
+	}
+	for _, f := range res.Findings {
+		fmt.Printf("  [%s] %s (%s) %s:%d-%d: %s\n    %s\n",
+			f.Severity, f.RuleID, f.CWE, f.Path, f.Start, f.End, f.Message, f.Snippet)
+	}
+	if res.SkippedDenied > 0 || res.UnsupportedFiles > 0 {
+		fmt.Printf("跳过: 禁止读取 %d 个；未支持文件 %d 个\n", res.SkippedDenied, res.UnsupportedFiles)
+	}
+	if res.Status == "failed" {
+		return fmt.Errorf("semgrep 扫描失败: %s", res.Error)
 	}
 	return nil
 }

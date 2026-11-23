@@ -30,11 +30,15 @@ var (
 
 // Config 固定解释器与等待期限；期限必须为正。
 type Config struct {
-	PythonPath     string        // uv 预备环境的固定解释器
-	WorkDir        string        // Python 工作目录（与受审源码分开）
-	StartTimeout   time.Duration // 握手期限
-	RequestTimeout time.Duration // 单次请求期限
-	Args           []string      // 固定为 -m minisca_agent；测试注入脚本覆盖
+	PythonPath       string          // uv 预备环境的固定解释器
+	WorkDir          string          // Python 工作目录（与受审源码分开）
+	StartTimeout     time.Duration   // 握手期限
+	RequestTimeout   time.Duration   // 单次请求期限
+	Args             []string        // 固定为 -m minisca_agent；测试注入脚本覆盖
+	PipelineMode     string          // 可选："verify" | "single"
+	MaxRounds        int             // 可选：单会话轮次上限覆盖
+	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
+	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
@@ -127,7 +131,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: hello: %w", ErrHandshake, err)
 	}
-	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode, goal, runID), cfg.StartTimeout)
+	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode, goal, runID, cfg), cfg.StartTimeout)
 	if err != nil {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: start: %w", ErrHandshake, err)
@@ -427,7 +431,7 @@ func hello() map[string]any {
 	}
 }
 
-func startOf(executorID, scanID, snapshotID, mode, goal, runID string) map[string]any {
+func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Config) map[string]any {
 	message := map[string]any{
 		"protocol_version": ProtocolVersion,
 		"type":             "start",
@@ -441,6 +445,18 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string) map[strin
 	// run_id 绑定后随 start 下发：Python 主动请求从此携带完整执行身份。
 	if runID != "" {
 		message["run_id"] = runID
+	}
+	if cfg.PipelineMode != "" {
+		message["pipeline_mode"] = cfg.PipelineMode
+	}
+	if cfg.MaxRounds > 0 {
+		message["max_rounds"] = cfg.MaxRounds
+	}
+	if cfg.MaxContextTokens > 0 {
+		message["max_context_tokens"] = cfg.MaxContextTokens
+	}
+	if len(cfg.ResumeCheckpoint) > 0 {
+		message["resume_checkpoint"] = cfg.ResumeCheckpoint
 	}
 	return message
 }

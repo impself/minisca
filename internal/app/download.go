@@ -68,6 +68,16 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 						Start int    `json:"start"`
 						End   int    `json:"end"`
 					} `json:"refs"`
+					VerificationReview *struct {
+						Status          string `json:"status"`
+						VerifierVerdict string `json:"verifier_verdict"`
+						Reason          string `json:"reason"`
+						VerifierRefs    []struct {
+							Path  string `json:"path"`
+							Start int    `json:"start"`
+							End   int    `json:"end"`
+						} `json:"verifier_refs"`
+					} `json:"verification_review"`
 				} `json:"candidates"`
 				Excluded []struct {
 					Title  string `json:"title"`
@@ -107,6 +117,20 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	for i, cand := range rep.Candidates {
 		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, cand.Title)
 		fmt.Fprintf(&b, "- 位置：`%s:%d-%d`\n", cand.Location.Path, cand.Location.Start, cand.Location.End)
+		if cand.VerificationReview != nil {
+			label := "未经独立复核"
+			switch cand.VerificationReview.Status {
+			case "confirmed_both":
+				label = "双方独立确认"
+			case "disputed":
+				label = "存在分歧"
+			}
+			if cand.VerificationReview.Reason != "" {
+				fmt.Fprintf(&b, "- 独立复核：%s（%s）\n", label, cand.VerificationReview.Reason)
+			} else {
+				fmt.Fprintf(&b, "- 独立复核：%s\n", label)
+			}
+		}
 		if cand.Description != "" {
 			fmt.Fprintf(&b, "- 描述：%s\n", cand.Description)
 		}

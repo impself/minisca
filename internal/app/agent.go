@@ -29,11 +29,26 @@ type AgentCheckResult struct {
 // 时遵守，Go 入口兜底。
 const materialsByteLimit = 150_000
 
-// RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用同一执行路径）；
-// runID 必须已经存在于 review_runs。goal 是随 start 下发的完整执行
-// 目标（由调用方组合任务原文、补充重点与技能指令）。任何阶段的失败
-// （准备、启动、等待）都会补写 failed 终态后返回。
+// RunOptions 控制单次审查运行的角色管线模式、预算上限与检查点续跑。零值即 V2 默认行为。
+type RunOptions struct {
+	PipelineMode     string
+	MaxCalls         int
+	MaxTokens        int
+	MaxRounds        int
+	MaxContextTokens int
+	PauseOnBudget    bool
+	ResumeCheckpoint json.RawMessage
+	ResumeReport     []byte
+}
+
+// RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用同一执行路径）。
 func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
+	return s.RunAgentRunWithOptions(ctx, pythonPath, workDir, taskID, goal, scope,
+		startTimeout, requestTimeout, runID, RunOptions{})
+}
+
+// RunAgentRunWithOptions 支持指定管线模式与运行级调用/Token 预算（供 CLI 与评测对照复用）。
+func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, opts RunOptions) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
 	}
@@ -51,9 +66,9 @@ func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID, 
 			runErr = errors.Join(runErr, saveErr)
 		}
 	}()
-	gate := modelgate.New(s.Store.Pool())
+	gate := modelgate.NewWithBudget(s.Store.Pool(), opts.MaxCalls, opts.MaxTokens)
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, runID, gate)
+		startTimeout, requestTimeout, runID, gate, opts)
 }
 
 // RunAgentCheck 诊断入口：握手 + 可选工具探针。
@@ -69,10 +84,10 @@ func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string,
 		goal = details.Task.Goal
 	}
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, "", gate)
+		startTimeout, requestTimeout, "", gate, RunOptions{})
 }
 
-func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service) (result *AgentCheckResult, runErr error) {
+func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service, opts RunOptions) (result *AgentCheckResult, runErr error) {
 	absPython, err := filepath.Abs(pythonPath)
 	if err != nil {
 		return nil, err
@@ -107,10 +122,14 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 	}
 
 	cfg := workerhost.Config{
-		PythonPath:     absPython,
-		WorkDir:        workDir,
-		StartTimeout:   startTimeout,
-		RequestTimeout: requestTimeout,
+		PythonPath:       absPython,
+		WorkDir:          workDir,
+		StartTimeout:     startTimeout,
+		RequestTimeout:   requestTimeout,
+		PipelineMode:     opts.PipelineMode,
+		MaxRounds:        opts.MaxRounds,
+		MaxContextTokens: opts.MaxContextTokens,
+		ResumeCheckpoint: opts.ResumeCheckpoint,
 	}
 	executorID := newExecutorID()
 	// check 模式表示带任务绑定并执行工具探针；run 模式执行调查循环；
@@ -123,7 +142,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		mode = "run"
 	}
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID))
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, opts.PauseOnBudget, opts.ResumeReport))
 	if err != nil {
 		return nil, err
 	}
@@ -194,10 +213,11 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 // 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
 // 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
 // 运行的覆盖依据。effScope 是报告保存入口核对候选位置的生效范围。
-func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string) func(map[string]json.RawMessage) map[string]any {
+func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string, pauseOnBudget bool, resumeReport []byte) func(map[string]json.RawMessage) map[string]any {
 	var runCov *tools.Coverage
 	if svc != nil {
 		runCov = svc.FreshCoverage()
+		restoreCoverageFromReport(runCov, resumeReport)
 	}
 	return func(msg map[string]json.RawMessage) map[string]any {
 		switch rawString(msg, "type") {
@@ -208,7 +228,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, msg)
+			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, pauseOnBudget, msg)
 		default:
 			return s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
 		}
@@ -222,14 +242,20 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
 	// purpose/instruction/materials 由 Python 放在消息顶层。材料内容按
 	// UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
-	if len([]byte(rawString(msg, "materials"))) > materialsByteLimit {
+	instruction := rawString(msg, "instruction")
+	materials := rawString(msg, "materials")
+	if len([]byte(materials)) > materialsByteLimit {
 		return failResult("materials_too_large")
 	}
-	decision, err := gate.Authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"))
+	// 发送前按输入估算预留预算，并取回按剩余预算允许的输出上限。
+	estInput := modelgate.EstimateTokens(instruction + materials)
+	decision, err := gate.Authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"), estInput)
 	if err != nil {
 		reason := "send_failed"
 		if errors.Is(err, modelgate.ErrDuplicateRequest) {
 			reason = "duplicate"
+		} else if errors.Is(err, modelgate.ErrBudgetExhausted) {
+			reason = "budget_exhausted"
 		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
@@ -241,7 +267,7 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
 			"error": "no send grant for this request", "call_id": decision.CallID}
 	}
-	reply, err := s.LLM.Review(ctx, rawString(msg, "instruction"), rawString(msg, "materials"))
+	reply, err := s.LLM.Review(ctx, instruction, materials, decision.AllowedOutputTokens)
 	if err != nil {
 		// 发送失败/结果未知：V1 不自动重发，原编号保留。
 		if uerr := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); uerr != nil {
@@ -302,7 +328,7 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 		"status": rawString(msg, "status"),
 		"note":   rawString(msg, "note"),
 	}
-	for _, key := range []string{"actions", "usage", "error"} {
+	for _, key := range []string{"role", "work_id", "actions", "usage", "error"} {
 		if msg[key] != nil {
 			payload[key] = msg[key]
 		}
@@ -318,8 +344,10 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 // 重复完成返回既有记录。stop_reason 不是 model_concluded 时按失败归档
 // （模型不可用、轮次用尽等中止不得标成功），报告与原因原样保留。
 // 候选位置须属于分析对象（effScope 内 role=primary）且被引用证据覆盖；
-// open_items 只要求是对象列表，条目字段由 Python 侧入口校验。
-func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
+// confirmed_both 的复核引用还须由该复核工作项（role=verifier）亲自读取
+// 并覆盖候选位置。open_items 只要求是对象列表，条目字段由 Python 侧入
+// 口校验。
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, pauseOnBudget bool, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -338,9 +366,15 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		Start int    `json:"start"`
 		End   int    `json:"end"`
 	}
+	type verificationReview struct {
+		Status       string      `json:"status"`
+		WorkID       string      `json:"work_id"`
+		VerifierRefs []sourceRef `json:"verifier_refs"`
+	}
 	type finding struct {
-		Location location    `json:"location"`
-		Refs     []sourceRef `json:"refs"`
+		Location           location            `json:"location"`
+		Refs               []sourceRef         `json:"refs"`
+		VerificationReview *verificationReview `json:"verification_review"`
 	}
 	var report struct {
 		FormatVersion string            `json:"format_version"`
@@ -350,9 +384,37 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		OpenItems     []json.RawMessage `json:"open_items"`
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil ||
-		report.FormatVersion != "1" || report.StopReason == "" ||
+		(report.FormatVersion != "1" && report.FormatVersion != "2") || report.StopReason == "" ||
 		report.Candidates == nil || report.Excluded == nil || report.OpenItems == nil {
-		return failResult("report requires version 1, stop_reason and result lists")
+		return failResult("report requires version 1 or 2, stop_reason and result lists")
+	}
+	// verifierWork 非空时（肯定复核核对）：覆盖位置的引用还必须由该复核
+	// 工作项（role=verifier）亲自读取——共享 evidence_id 不代表共享取证。
+	verifyRefs := func(refs []sourceRef, loc *location, verifierWork string) (bool, error) {
+		locationCovered := false
+		for _, ref := range refs {
+			if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
+				return false, fmt.Errorf("invalid source reference")
+			}
+			evidence, err := s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
+			if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
+				return false, fmt.Errorf("reference outside run evidence")
+			}
+			if loc != nil && evidence.Path == loc.Path && loc.Start >= evidence.StartLine && loc.End <= evidence.EndLine {
+				if verifierWork == "" {
+					locationCovered = true
+					continue
+				}
+				byWork, err := s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, "verifier", verifierWork)
+				if err != nil {
+					return false, err
+				}
+				if byWork {
+					locationCovered = true
+				}
+			}
+		}
+		return locationCovered, nil
 	}
 	for _, group := range []struct {
 		name      string
@@ -369,31 +431,40 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 			if len(item.Refs) == 0 {
 				return failResult(fmt.Sprintf("%s %d requires source references", group.name, i))
 			}
-			locationCovered := false
-			for _, ref := range item.Refs {
-				if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
-					return failResult(fmt.Sprintf("%s %d has an invalid source reference", group.name, i))
-				}
-				evidence, err := s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
-				if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
-					return failResult(fmt.Sprintf("%s %d reference outside run evidence", group.name, i))
-				}
-				if group.locations && evidence.Path == item.Location.Path &&
-					item.Location.Start >= evidence.StartLine && item.Location.End <= evidence.EndLine {
-					locationCovered = true
-				}
+			var locPtr *location
+			if group.locations {
+				locPtr = &item.Location
+			}
+			locationCovered, err := verifyRefs(item.Refs, locPtr, "")
+			if err != nil {
+				return failResult(fmt.Sprintf("%s %d %v", group.name, i, err))
 			}
 			if group.locations && !locationCovered {
 				return failResult(fmt.Sprintf("%s %d location not covered by referenced evidence", group.name, i))
 			}
+			if item.VerificationReview != nil {
+				vr := item.VerificationReview
+				if group.locations && vr.Status == "confirmed_both" {
+					// 「双方独立确认」必须有至少一条来自该复核工作项、覆盖
+					// 候选位置的独立取证；引用为空或只引用 Worker 证据同样
+					// 拒绝。分歧或未复核的引用只要求证据真实属于本次运行。
+					if vr.WorkID == "" {
+						return failResult(fmt.Sprintf("%s %d confirmed_both requires verifier work item", group.name, i))
+					}
+					independentlyCovered, err := verifyRefs(vr.VerifierRefs, &item.Location, vr.WorkID)
+					if err != nil {
+						return failResult(fmt.Sprintf("%s %d verifier %v", group.name, i, err))
+					}
+					if !independentlyCovered {
+						return failResult(fmt.Sprintf("%s %d verifier reference does not independently cover candidate location", group.name, i))
+					}
+				} else if len(vr.VerifierRefs) > 0 {
+					if _, err := verifyRefs(vr.VerifierRefs, nil, ""); err != nil {
+						return failResult(fmt.Sprintf("%s %d verifier %v", group.name, i, err))
+					}
+				}
+			}
 		}
-	}
-	status := "completed"
-	var failure *string
-	if report.StopReason != "model_concluded" {
-		status = "failed"
-		reason := report.StopReason
-		failure = &reason
 	}
 	out := msg["report"]
 	if runCov != nil {
@@ -403,11 +474,53 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		}
 		out = injected
 	}
+	if pauseOnBudget && report.StopReason == "budget_exhausted" {
+		result, err := s.Store.PauseRunReport(ctx, runID, "budget_exhausted", out)
+		if err != nil {
+			return failResult(err.Error())
+		}
+		return map[string]any{"type": "report.accepted", "paused": true, "previous": result.Previous}
+	}
+	status := "completed"
+	var failure *string
+	if report.StopReason != "model_concluded" {
+		status = "failed"
+		reason := report.StopReason
+		failure = &reason
+	}
 	result, err := s.Store.FinishRunReport(ctx, runID, status, out, failure)
 	if err != nil {
 		return failResult(err.Error())
 	}
 	return map[string]any{"type": "report.accepted", "previous": result.Previous}
+}
+
+func restoreCoverageFromReport(cov *tools.Coverage, report []byte) {
+	if cov == nil || len(report) == 0 {
+		return
+	}
+	var doc struct {
+		Coverage struct {
+			Files []struct {
+				Path       string   `json:"path"`
+				Ranges     [][2]int `json:"ranges"`
+				TotalLines int      `json:"total_lines"`
+			} `json:"files"`
+		} `json:"coverage"`
+	}
+	if err := json.Unmarshal(report, &doc); err != nil {
+		return
+	}
+	for _, f := range doc.Coverage.Files {
+		if f.Path == "" || f.TotalLines <= 0 {
+			continue
+		}
+		for _, r := range f.Ranges {
+			if r[0] >= 1 && r[1] >= r[0] {
+				cov.Record(f.Path, r[0], r[1], f.TotalLines)
+			}
+		}
+	}
 }
 
 // injectRunCoverage 把单运行覆盖清单写进报告 coverage 字段：逐文件给出
@@ -500,12 +613,16 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
+		// role/work_id 是读取归属（planner/worker/verifier 及其工作项），
+		// 供「双方独立确认」核对取证来自独立复核会话。
 		evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
 			SnapshotDigest: snapshotDigest,
 			Path:           result.Path,
 			StartLine:      result.Start,
 			EndLine:        result.End,
 			ContentSHA256:  result.SHA256,
+			Role:           rawString(msg, "role"),
+			WorkID:         rawString(msg, "work_id"),
 		})
 		if err != nil {
 			return failResult(err.Error())
@@ -519,6 +636,50 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"lines": result.Lines, "truncated": result.Truncated,
 			"continue_line": result.ContinueLine, "role": result.Role.String(),
 			"evidence_id": evidenceID}
+	case "symbols":
+		if svc == nil {
+			return failResult("no snapshot bound for tool probes")
+		}
+		var params struct {
+			Path   string `json:"path"`
+			Symbol string `json:"symbol"`
+			Mode   string `json:"mode"`
+			Limit  int    `json:"limit"`
+		}
+		if err := json.Unmarshal(msg["params"], &params); err != nil {
+			return failResult("bad symbols params")
+		}
+		result, err := svc.Symbols(tools.SymbolsQuery{
+			Path: params.Path, Symbol: params.Symbol, Mode: params.Mode, Limit: params.Limit,
+		})
+		if err != nil {
+			return failResult(err.Error())
+		}
+		return map[string]any{"type": "tool.result", "ok": true, "tool": "symbols",
+			"tool_version": result.ToolVersion, "items": result.Items,
+			"ambiguous": result.Ambiguous, "truncated": result.Truncated,
+			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles}
+	case "semgrep":
+		if svc == nil {
+			return failResult("no snapshot bound for tool probes")
+		}
+		var params struct {
+			Path  string `json:"path"`
+			Limit int    `json:"limit"`
+		}
+		if err := json.Unmarshal(msg["params"], &params); err != nil {
+			return failResult("bad semgrep params")
+		}
+		result, err := svc.Semgrep(ctx, tools.SemgrepOptions{Path: params.Path, Limit: params.Limit})
+		if err != nil {
+			return failResult(err.Error())
+		}
+		return map[string]any{"type": "tool.result", "ok": result.Status != "failed", "tool": "semgrep",
+			"status": result.Status, "error": result.Error,
+			"tool_version": result.ToolVersion, "rules_version": result.RulesVersion,
+			"rules_digest": result.RulesDigest, "scanned_files": result.ScannedFiles,
+			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles,
+			"truncated": result.Truncated, "findings": result.Findings}
 	default:
 		return failResult("unsupported tool " + tool)
 	}

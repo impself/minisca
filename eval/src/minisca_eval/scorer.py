@@ -1,0 +1,405 @@
+"""独立离线计分器：按仓库口径统计规则基线、单 Agent 与独立复核三组质量与成本。"""
+
+import re
+from pathlib import Path
+
+DEFAULT_LINE_TOLERANCE = 4
+
+
+def normalize_rel_path(raw: str) -> str:
+    return raw.replace("\\", "/").lstrip("./")
+
+
+def _extract_locations(item: dict) -> list[tuple[str, int, int]]:
+    """提取报告条目的全部有效源码位置（主位置居首，合并全部 refs 且去重保序）。"""
+    seen: set[tuple[str, int, int]] = set()
+    out: list[tuple[str, int, int]] = []
+
+    def add(path_raw: object, start_raw: object, end_raw: object) -> None:
+        if not path_raw:
+            return
+        path = normalize_rel_path(str(path_raw))
+        if not path:
+            return
+        start = int(start_raw or 0)
+        end = int(end_raw or start)
+        key = (path, start, end)
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+
+    loc = item.get("location")
+    if isinstance(loc, dict) and loc.get("path"):
+        add(loc["path"], loc.get("start"), loc.get("end"))
+    if item.get("path"):
+        add(item["path"], item.get("start"), item.get("end"))
+    for ref in item.get("refs") or []:
+        if isinstance(ref, dict) and ref.get("path"):
+            add(ref["path"], ref.get("start"), ref.get("end"))
+    return out
+
+
+def _extract_location(item: dict) -> tuple[str, int, int]:
+    locs = _extract_locations(item)
+    return locs[0] if locs else ("", 0, 0)
+
+
+def _range_distance(loc_a: tuple[str, int, int], loc_b: tuple[str, int, int]) -> int | None:
+    path_a, start_a, end_a = loc_a
+    path_b, start_b, end_b = loc_b
+    if not path_a or not path_b:
+        return None
+    if path_a != path_b and not path_a.endswith("/" + path_b) and not path_b.endswith("/" + path_a):
+        return None
+    if start_a <= end_b and start_b <= end_a:
+        return 0
+    return min(abs(start_a - end_b), abs(start_b - end_a))
+
+
+def _paths_match(path_a: str, path_b: str) -> bool:
+    return bool(
+        path_a
+        and path_b
+        and (path_a == path_b or path_a.endswith("/" + path_b) or path_b.endswith("/" + path_a))
+    )
+
+
+def _min_label_distance(locs: list[tuple[str, int, int]], refs: list[dict]) -> int | None:
+    best: int | None = None
+    for loc in locs:
+        for ref in refs:
+            dist = _range_distance(loc, (ref["path"], ref["start"], ref["end"]))
+            if dist is not None and (best is None or dist < best):
+                best = dist
+    return best
+
+
+def _parse_refs(raw_refs: object, fallback_item: dict | None = None) -> list[dict]:
+    refs: list[dict] = []
+    if isinstance(raw_refs, list):
+        for r in raw_refs:
+            if not isinstance(r, dict) or not r.get("path"):
+                continue
+            start = int(r.get("start") or 0)
+            end = int(r.get("end") or start)
+            refs.append({
+                "path": normalize_rel_path(str(r["path"])),
+                "start": start,
+                "end": end,
+            })
+    if not refs and isinstance(fallback_item, dict) and fallback_item.get("path"):
+        start = int(fallback_item.get("start") or 0)
+        end = int(fallback_item.get("end") or start)
+        refs.append({
+            "path": normalize_rel_path(str(fallback_item["path"])),
+            "start": start,
+            "end": end,
+        })
+    return refs
+
+
+def load_labels(raw: dict | list) -> list[dict]:
+    items = raw.get("labels", []) if isinstance(raw, dict) else raw
+    out: list[dict] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            continue
+        references = _parse_refs(item.get("references"), item)
+        anchor_refs = _parse_refs(item.get("anchor_references")) or list(references)
+        first = anchor_refs[0] if anchor_refs else {"path": "", "start": 0, "end": 0}
+        out.append({
+            "id": str(item.get("id") or f"L{idx + 1}"),
+            "path": first["path"],
+            "start": first["start"],
+            "end": first["end"],
+            "references": references,
+            "anchor_references": anchor_refs,
+            "category": str(item.get("category") or "must_report"),
+            "cross_file": bool(item.get("cross_file")),
+            "title": str(item.get("title") or ""),
+        })
+    return out
+
+
+def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], str, bool]:
+    """统一解包 review show / report.json 导出或 Semgrep findings 结果。
+
+    末位返回运行是否得出完整结论（Agent 组 = model_concluded 或运行归档
+    completed；规则组 = status ok）。未完成的运行单独统计，不计漏报。
+    """
+    if "findings" in report_doc and "run" not in report_doc:
+        status = str(report_doc.get("status") or "ok")
+        cands = [
+            {
+                "title": f.get("rule_id") or "",
+                "location": {"path": f.get("path", ""), "start": f.get("start", 0), "end": f.get("end", 0)},
+            }
+            for f in (report_doc.get("findings") or [])
+            if isinstance(f, dict)
+        ]
+        return cands, [], [], [], status, status == "ok"
+
+    run_obj = report_doc.get("run") if isinstance(report_doc.get("run"), dict) else {}
+    report = run_obj.get("report") if isinstance(run_obj.get("report"), dict) else report_doc
+    calls = report_doc.get("model_calls") if isinstance(report_doc.get("model_calls"), list) else []
+    stop_reason = str(report.get("stop_reason") or "")
+    status = stop_reason or str(run_obj.get("status") or "unknown")
+    concluded = stop_reason == "model_concluded" or (stop_reason == "" and str(run_obj.get("status")) == "completed")
+    return (
+        list(report.get("candidates") or []),
+        list(report.get("excluded") or []),
+        list(report.get("open_items") or []),
+        list(calls),
+        status,
+        concluded,
+    )
+
+
+def _match_candidate_labels(
+    locs: list[tuple[str, int, int]],
+    labels: list[dict],
+    tolerance: int,
+) -> tuple[list[dict], bool]:
+    """先用主位置 loc0，若无命中再回退全部 locs 匹配标签主锚点；同时检测跨类重叠歧义。"""
+    if not locs:
+        return [], False
+
+    def probe(probe_locs: list[tuple[str, int, int]]) -> list[tuple[dict, int]]:
+        hits: list[tuple[dict, int]] = []
+        for lb in labels:
+            dist = _min_label_distance(probe_locs, lb["anchor_references"])
+            if dist is not None and dist <= tolerance:
+                hits.append((lb, dist))
+        return hits
+
+    hits = probe([locs[0]])
+    if not hits and len(locs) > 1:
+        hits = probe(locs)
+    if not hits:
+        return [], False
+
+    has_must = any(lb["category"] == "must_report" for lb, _ in hits)
+    has_other = any(lb["category"] in ("protected", "insufficient") for lb, _ in hits)
+    ambiguous = has_must and has_other
+
+    matched_must = [lb for lb, dist in hits if lb["category"] == "must_report" and dist == 0]
+    if matched_must:
+        return matched_must, ambiguous
+
+    nearest_dist = min(dist for _, dist in hits)
+    nearest_cats = {lb["category"] for lb, dist in hits if dist == nearest_dist}
+    if "must_report" in nearest_cats:
+        return [
+            lb for lb, dist in hits if lb["category"] == "must_report" and dist == nearest_dist
+        ], ambiguous
+    return [], ambiguous
+
+
+def _item_covers_cross_file(
+    item: dict,
+    locs: list[tuple[str, int, int]],
+    lb: dict,
+    *,
+    is_candidate: bool,
+) -> bool:
+    """核对跨文件条目的证据位置及链条描述是否覆盖标签中的多文件端点。"""
+    ref_paths = sorted({r["path"] for r in lb.get("references") or [] if r.get("path")})
+    if len(ref_paths) <= 1:
+        return True
+
+    text_fields = ("trace", "description") if is_candidate else ("reason",)
+    combined = "\n".join(str(item.get(k) or "") for k in text_fields).replace("\\", "/")
+    loc_paths = [p for p, _, _ in locs]
+
+    base_counts: dict[str, int] = {}
+    for rp in ref_paths:
+        base = Path(rp).name
+        base_counts[base] = base_counts.get(base, 0) + 1
+
+    covered = 0
+    for rp in ref_paths:
+        if any(_paths_match(lp, rp) for lp in loc_paths):
+            covered += 1
+            continue
+        if rp in combined:
+            covered += 1
+            continue
+        base = Path(rp).name
+        if base and base_counts.get(base) == 1 and re.search(rf"(?<![\w/.-]){re.escape(base)}(?![\w.-])", combined):
+            covered += 1
+    return covered >= 2
+
+
+def score_report(
+    report_doc: dict,
+    labels: list[dict],
+    *,
+    group: str = "multi_agent_verify",
+    case_id: str = "",
+    language: str = "",
+    human_seconds: float | None = None,
+    tolerance: int = DEFAULT_LINE_TOLERANCE,
+) -> dict:
+    """按外部人工标签对单个实验报告计分，保留完整分母与未知用量。
+
+    查准率按 PRD 9.3 口径以「不同问题」计数：分子是命中的不同必报标签数
+    （重复命中只计一次，另行记 duplicate_tp_hits），分母是已判定的不同
+    报告数（确认 + 误报）。人工判定优先：候选命中 `false_positive` 标签
+    即计误报，位置匹配只作待核对的关联记录。未完成的运行（失败、未支
+    持、中止）不计漏报，召回率标为不适用。
+    """
+    candidates, excluded, open_items, model_calls, stop_reason, run_concluded = _extract_report_sections(report_doc)
+    must_labels = [lb for lb in labels if lb["category"] == "must_report"]
+    protected_labels = [lb for lb in labels if lb["category"] == "protected"]
+    cross_labels = [lb for lb in labels if lb["category"] in ("must_report", "protected") and lb["cross_file"]]
+
+    hit_must_ids: set[str] = set()
+    hit_cross_ids: set[str] = set()
+    matched_candidates = 0
+    false_positives = 0
+    human_false_positives = 0
+    ambiguous_hits = 0
+    verifier_confirmed_tp = 0
+    verifier_corrected_fp = 0
+    verifier_introduced_fn = 0
+
+    fp_labels = [lb for lb in labels if lb["category"] == "false_positive"]
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            continue
+        locs = _extract_locations(cand)
+        # 人工判定为误报（false_positive）时不再按位置判 TP。
+        human_fp = any(
+            (dist := _min_label_distance(locs, lb["anchor_references"])) is not None and dist <= tolerance
+            for lb in fp_labels
+        )
+        matched_must: list[dict] = []
+        ambiguous = False
+        if human_fp:
+            human_false_positives += 1
+        else:
+            matched_must, ambiguous = _match_candidate_labels(locs, labels, tolerance)
+        if ambiguous:
+            ambiguous_hits += 1
+        is_tp = bool(matched_must)
+        for lb in matched_must:
+            hit_must_ids.add(lb["id"])
+            if lb["cross_file"] and _item_covers_cross_file(cand, locs, lb, is_candidate=True):
+                hit_cross_ids.add(lb["id"])
+        if is_tp:
+            matched_candidates += 1
+        else:
+            false_positives += 1
+
+        vr = cand.get("verification_review")
+        if isinstance(vr, dict):
+            vv = str(vr.get("verifier_verdict") or "")
+            vstatus = str(vr.get("status") or "")
+            if is_tp and vstatus == "confirmed_both":
+                verifier_confirmed_tp += 1
+            elif (not is_tp) and vv in ("exclude", "insufficient"):
+                verifier_corrected_fp += 1
+            elif is_tp and vv == "exclude":
+                verifier_introduced_fn += 1
+
+    hit_protected_ids: set[str] = set()
+    for ex in excluded:
+        if not isinstance(ex, dict):
+            continue
+        locs = _extract_locations(ex)
+        for lb in protected_labels:
+            dist = _min_label_distance(locs, lb["anchor_references"])
+            if dist is not None and dist <= tolerance:
+                hit_protected_ids.add(lb["id"])
+                if lb["cross_file"] and _item_covers_cross_file(ex, locs, lb, is_candidate=False):
+                    hit_cross_ids.add(lb["id"])
+
+    confirmed_tp = len(hit_must_ids)
+    duplicate_tp_hits = max(0, matched_candidates - confirmed_tp)
+    submitted_total = len(candidates)
+    judged_total = confirmed_tp + false_positives
+    must_total = len(must_labels)
+    cross_total = len(cross_labels)
+
+    prompt_tokens = 0
+    completion_tokens = 0
+    unknown_usage_calls = 0
+    effective_calls = 0
+    for call in model_calls:
+        if not isinstance(call, dict):
+            continue
+        if call.get("status") != "denied":
+            effective_calls += 1
+        pt = call.get("prompt_tokens")
+        ct = call.get("completion_tokens")
+        if isinstance(pt, int) and isinstance(ct, int):
+            prompt_tokens += pt
+            completion_tokens += ct
+        elif call.get("status") != "denied":
+            unknown_usage_calls += 1
+
+    if run_concluded:
+        false_negatives: int | None = must_total - confirmed_tp
+        recall = f"{confirmed_tp / must_total:.1%}" if must_total else "不适用"
+        recall_ratio = f"{confirmed_tp}/{must_total}" if must_total else "—"
+    else:
+        # 运行未完成（失败/未支持/中止）：单独统计，缺漏不代表漏报。
+        false_negatives = None
+        recall = "不适用（运行未完成）"
+        recall_ratio = "—"
+
+    return {
+        "group": group,
+        "case_id": case_id,
+        "language": language,
+        "stop_reason": stop_reason,
+        "run_concluded": run_concluded,
+        "submitted_total": submitted_total,
+        "confirmed_tp": confirmed_tp,
+        "matched_candidates": matched_candidates,
+        "duplicate_tp_hits": duplicate_tp_hits,
+        "false_positives": false_positives,
+        "human_false_positives": human_false_positives,
+        "false_negatives": false_negatives,
+        "must_report_total": must_total,
+        "correct_exclusions": len(hit_protected_ids),
+        "protected_total": len(protected_labels),
+        "open_items_count": len(open_items),
+        "ambiguous_hits": ambiguous_hits,
+        "cross_file_hit": len(hit_cross_ids),
+        "cross_file_total": cross_total,
+        "precision": f"{confirmed_tp / judged_total:.1%}" if judged_total else "不适用",
+        "precision_ratio": f"{confirmed_tp}/{judged_total}",
+        "confirmed_over_submitted": f"{matched_candidates / submitted_total:.1%}" if submitted_total else "不适用",
+        "recall": recall,
+        "recall_ratio": recall_ratio,
+        "verifier_confirmed_tp": verifier_confirmed_tp,
+        "verifier_corrected_fp": verifier_corrected_fp,
+        "verifier_introduced_fn": verifier_introduced_fn,
+        "effective_calls": effective_calls,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+        "unknown_usage_calls": unknown_usage_calls,
+        "human_seconds": human_seconds,
+    }
+
+
+def render_comparison_markdown(scores: list[dict]) -> str:
+    lines = [
+        "| 实验组 | 用例/语言 | 运行 | 提交候选 | 确认(TP) | 误报(FP) | 遗漏(FN) | 正确排除 | 查准率 | 召回率 | 复核纠正 | 复核新增错 | 调用数 | 总 Token | 未知调用 | 人工用时(s) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+    ]
+    for s in scores:
+        case_desc = "/".join(p for p in (s.get("case_id"), s.get("language")) if p) or "-"
+        human = f"{s['human_seconds']:.0f}" if isinstance(s.get("human_seconds"), (int, float)) else "待计"
+        run_state = "完成" if s.get("run_concluded") else "未完成"
+        fn = "—" if s["false_negatives"] is None else s["false_negatives"]
+        lines.append(
+            f"| {s['group']} | {case_desc} | {run_state} | {s['submitted_total']} | {s['confirmed_tp']} | "
+            f"{s['false_positives']} | {fn} | {s['correct_exclusions']}/{s['protected_total']} | "
+            f"{s['precision']} ({s['precision_ratio']}) | {s['recall']} ({s['recall_ratio']}) | "
+            f"{s['verifier_corrected_fp']} | {s['verifier_introduced_fn']} | "
+            f"{s['effective_calls']} | {s['total_tokens']} | {s['unknown_usage_calls']} | {human} |"
+        )
+    return "\n".join(lines) + "\n"

@@ -10,22 +10,47 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Run 是 review_runs 的查询视图：会话详情展示运行编号、状态、补充重点
-// 与起止时间。
+// Run 是 review_runs 的查询视图：会话详情展示运行编号、状态、补充重点、
+// 预算进度与起止时间；ComposedGoal/SnapshotDigest/Model/Report 供检查点恢复使用。
 type Run struct {
-	ID         string
-	Status     string
-	Focus      string
-	StartedAt  time.Time
-	FinishedAt *time.Time
+	ID             string
+	Status         string
+	Focus          string
+	MaxCalls       int
+	MaxTokens      int
+	UsedCalls      int
+	UsedTokens     int
+	PauseReason    string
+	ComposedGoal   string
+	SnapshotDigest string
+	Model          string
+	Report         []byte
+	StartedAt      time.Time
+	FinishedAt     *time.Time
 }
+
+const runUsedStatsLATERAL = `LEFT JOIN LATERAL (
+	SELECT
+		count(*) FILTER (WHERE status IN ('authorized','sent','completed','unknown'))::int AS used_calls,
+		COALESCE(SUM(CASE
+			WHEN status IN ('authorized','sent','unknown') THEN reserved_tokens::bigint
+			WHEN status = 'completed' AND (prompt_tokens IS NULL OR completion_tokens IS NULL)
+				THEN reserved_tokens::bigint
+			ELSE COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint
+		END), 0)::int AS used_tokens
+	FROM model_calls WHERE run_id = r.id
+) mc ON TRUE`
 
 // TaskRuns 按启动时间倒序返回任务的全部运行。
 func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, status, focus, started_at, finished_at
-		 FROM review_runs WHERE task_id=$1::uuid
-		 ORDER BY started_at DESC, id DESC`, task)
+		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
+			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
+			r.started_at, r.finished_at
+		 FROM review_runs r
+		 `+runUsedStatsLATERAL+`
+		 WHERE r.task_id=$1::uuid
+		 ORDER BY r.started_at DESC, r.id DESC`, task)
 	if err != nil {
 		return nil, fmt.Errorf("list runs of task %s: %w", task, err)
 	}
@@ -34,7 +59,8 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
-		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.StartedAt, &r.FinishedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
+			&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
 		runs = append(runs, r)
@@ -43,6 +69,30 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 		return nil, fmt.Errorf("list runs of task %s: %w", task, err)
 	}
 	return runs, nil
+}
+
+// GetRun 按会话与运行编号查询单条运行详情（含预算、已用量与执行目标）。
+func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
+	var r Run
+	err := s.pool.QueryRow(ctx,
+		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
+			r.composed_goal, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
+			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
+			r.started_at, r.finished_at
+		 FROM review_runs r
+		 `+runUsedStatsLATERAL+`
+		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`,
+		runID, scanID,
+	).Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
+		&r.ComposedGoal, &r.SnapshotDigest, &r.Model, &r.Report,
+		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
+	}
+	if err != nil {
+		return Run{}, fmt.Errorf("get run %s: %w", runID, err)
+	}
+	return r, nil
 }
 
 // ErrRunAlreadyRunning 表示任务已有进行中的运行（部分唯一索引冲突）。
@@ -61,17 +111,27 @@ type RunIdempotency struct {
 	ContentDigest string
 }
 
-// StartReview 创建一条 running 运行；任务已有进行中的运行时返回
-// ErrRunAlreadyRunning，幂等键已被占用时返回 ErrDuplicateRunKey。
+// StartReview 创建一条无固定预算上限的 running 运行；任务已有进行中运行时返回 ErrRunAlreadyRunning。
 func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string, idem RunIdempotency) (string, error) {
+	return s.StartReviewWithBudget(ctx, task, digest, model, focus, parentRunID, "", 0, 0, idem)
+}
+
+// StartReviewWithBudget 创建一条附带预算上限与完整执行目标的 running 运行。
+func (s *Store) StartReviewWithBudget(ctx context.Context, task, digest, model, focus, parentRunID, composedGoal string, maxCalls, maxTokens int, idem RunIdempotency) (string, error) {
+	if maxCalls < 0 {
+		maxCalls = 0
+	}
+	if maxTokens < 0 {
+		maxTokens = 0
+	}
 	var id string
 	err := s.pool.QueryRow(ctx, `WITH task AS (
 			UPDATE tasks SET start_pending=false
 			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
 		)
-		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,idempotency_key,content_digest)
-		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,NULLIF($6,''),NULLIF($7,'') FROM task RETURNING id`,
-		task, digest, model, focus, parentRunID, idem.Key, idem.ContentDigest).Scan(&id)
+		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,composed_goal,max_calls,max_tokens,idempotency_key,content_digest)
+		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,$6,$7,$8,NULLIF($9,''),NULLIF($10,'') FROM task RETURNING id`,
+		task, digest, model, focus, parentRunID, composedGoal, maxCalls, maxTokens, idem.Key, idem.ContentDigest).Scan(&id)
 	if err != nil {
 		// 两个唯一索引是并发提交的最终防线（23505）：任务已有 running
 		// 运行、或幂等键已被另一次提交占用。

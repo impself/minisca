@@ -124,7 +124,7 @@ export function RunComparePanel({ scanId, runId, runs }: {
         </Button>
       </div>
       {candidates.length === 0 && (
-        <p className="ms-chat-meta">本会话只有一次运行；先使用"补充重点"发起再次审查，即可对比两次报告。</p>
+        <p className="ms-chat-meta">本会话只有一次审查；使用“补充分析”发起再次审查后即可对比。</p>
       )}
       {error && <Alert type="error" showIcon message="对比失败" description={error} />}
       {loading && !loaded && <Skeleton active paragraph={{ rows: 6 }} />}

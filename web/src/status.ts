@@ -26,14 +26,23 @@ export const agentSessionView: StatusView = {
 };
 
 export const runStatusViewMap: Record<string, StatusView> = {
-  running: { label: '审查进行中', tone: 'warn', color: 'var(--ms-warning-text)' },
-  completed: { label: '审查完成', tone: 'ok', color: 'var(--ms-success-text)' },
-  failed: { label: '审查失败', tone: 'error', color: 'var(--ms-error-text)' },
+  running: { label: '审查中', tone: 'warn', color: 'var(--ms-warning-text)' },
+  paused: { label: '已暂停', tone: 'warn', color: 'var(--ms-warning-text)' },
+  completed: { label: '已完成', tone: 'ok', color: 'var(--ms-success-text)' },
+  failed: { label: '已中止', tone: 'error', color: 'var(--ms-error-text)' },
 };
 
 export function runStatusView(status: string): StatusView {
   return runStatusViewMap[status] ?? { label: status, tone: 'muted' };
 }
+
+export const modelCallPurposeLabels: Record<string, string> = {
+  plan: '规划',
+  investigate: '调查',
+  verify: '独立复核',
+  summarize: '摘要',
+  format: '整理',
+};
 
 export const modelCallStatusView: Record<string, StatusView> = {
   completed: { label: '已结算', tone: 'ok' },
@@ -62,6 +71,8 @@ export const eventTone: Record<string, ChipTone> = {
   'import.failed': 'error',
   'scan.failed': 'error',
   'run.round': 'info',
+  'run.paused': 'warn',
+  'run.resumed': 'info',
   'run.finished': 'ok',
   'run.failed': 'error',
 };

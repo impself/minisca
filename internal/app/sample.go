@@ -23,9 +23,10 @@ var ErrUnknownSample = errors.New("unknown sample")
 var sampleNames = map[string]bool{"dropnote": true, "logdigest": true, "tokenvault": true}
 
 // ImportSample 把 samples/<name> 打包为 ZIP 后走正常导入流程（含快照
-// 校验与自动执行）。同一演示样例使用固定幂等键：重复请求返回原任务，
-// 不重复执行模型调用。
-func (s *Service) ImportSample(ctx context.Context, name, goal string) (ImportResult, error) {
+// 校验与自动执行）。同一演示样例使用固定幂等键：同内容重复请求返回原
+// 任务；换重点或换预算属于不同提交内容，返回 ErrIdempotencyConflict 并
+// 带回已有任务，由调用方引导用户打开该会话后按新额度明确提交续审。
+func (s *Service) ImportSample(ctx context.Context, name, goal string, maxCalls, maxTokens int) (ImportResult, error) {
 	if !sampleNames[name] {
 		return ImportResult{}, fmt.Errorf("%w: %q", ErrUnknownSample, name)
 	}
@@ -37,7 +38,9 @@ func (s *Service) ImportSample(ctx context.Context, name, goal string) (ImportRe
 	if err := zipDir(filepath.Join("samples", name), path.Name()); err != nil {
 		return ImportResult{}, err
 	}
-	return s.ImportTask(ctx, path.Name(), ScanInput{Goal: goal, Key: "demo:" + name})
+	return s.ImportTask(ctx, path.Name(), ScanInput{
+		Goal: goal, Key: "demo:" + name, MaxCalls: maxCalls, MaxTokens: maxTokens,
+	})
 }
 
 // zipDir 把目录内容打包为 ZIP；条目名使用正斜杠相对路径，交给导入
@@ -88,9 +91,10 @@ func zipDir(dir, dstPath string) error {
 	return err
 }
 
-// ContentDigest 以压缩包字节与需求原文计算提交内容摘要（上传与样例
-// 导入共用同一口径）。goal 采用 8 字节大端长度前缀，保证不同组合不会
-// 拼出相同序列。
+// ContentDigest 以压缩包字节、需求原文、选用技能、读取范围与预算上限
+// 计算提交内容摘要（上传与样例导入共用同一口径）。goal 采用 8 字节
+// 大端长度前缀、预算采用 16 字节大端数值，保证不同组合不会拼出相同
+// 序列。
 func contentDigest(zipPath string, input ScanInput) (string, error) {
 	f, err := os.Open(zipPath)
 	if err != nil {
@@ -110,5 +114,9 @@ func contentDigest(zipPath string, input ScanInput) (string, error) {
 			return "", err
 		}
 	}
+	var budget [16]byte
+	binary.BigEndian.PutUint64(budget[:8], uint64(input.MaxCalls))
+	binary.BigEndian.PutUint64(budget[8:], uint64(input.MaxTokens))
+	h.Write(budget[:])
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

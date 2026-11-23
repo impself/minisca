@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,21 +21,30 @@ func TestImportSampleIntegration(t *testing.T) {
 	service := newTestService(t)
 	// ImportSample 的样例目录相对仓库根解析。
 	t.Chdir("../..")
-	result, err := service.ImportSample(t.Context(), "dropnote", "")
+	result, err := service.ImportSample(t.Context(), "dropnote", "", 3, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Task.ImportStatus != "ready" || result.FileCount == 0 {
 		t.Fatalf("样例导入不符：status=%q files=%d", result.Task.ImportStatus, result.FileCount)
 	}
-	again, err := service.ImportSample(t.Context(), "dropnote", "")
+	again, err := service.ImportSample(t.Context(), "dropnote", "", 3, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again.Task.ID != result.Task.ID {
 		t.Fatalf("重复样例导入应返回原任务：%s vs %s", again.Task.ID, result.Task.ID)
 	}
-	if _, err := service.ImportSample(t.Context(), "no-such-sample", ""); !errors.Is(err, ErrUnknownSample) {
+	// 同键换预算属于不同提交内容：返回冲突并带回已有会话编号，
+	// 不得静默复用原任务的额度。
+	conflicted, err := service.ImportSample(t.Context(), "dropnote", "", 1, 100)
+	if !errors.Is(err, ErrIdempotencyConflict) {
+		t.Fatalf("同键换预算应返回提交冲突：%v", err)
+	}
+	if conflicted.Task.ID != result.Task.ID {
+		t.Fatalf("冲突时应携带已有会话编号：%s vs %s", conflicted.Task.ID, result.Task.ID)
+	}
+	if _, err := service.ImportSample(t.Context(), "no-such-sample", "", 0, 0); !errors.Is(err, ErrUnknownSample) {
 		t.Fatalf("未知样例应报 ErrUnknownSample: %v", err)
 	}
 }
@@ -252,7 +262,7 @@ func TestReportSubmitVerifierAttributionIntegration(t *testing.T) {
 		}
 	}
 	submit := func(review map[string]any) map[string]any {
-		return service.handleRunFinish(ctx, imported.Task.ID, runID, tools.Scope{}, nil, false, buildMsg(review))
+		return service.handleRunFinish(ctx, imported.Task.ID, runID, tools.Scope{}, nil, false, &atomic.Bool{}, buildMsg(review))
 	}
 
 	refs := []any{map[string]any{"evidence_id": workerEv, "path": "main.go", "start": 5, "end": 8}}
@@ -311,7 +321,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	gate := modelgate.New(service.Store.Pool())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID, false, nil)
+	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID, false, nil, &atomic.Bool{})
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(workerhost.Config{
@@ -355,5 +365,99 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("request=%s", data)
+	}
+}
+
+// handshakeOnlyScript 只应答握手、不执行调查，标准输入关闭后退出。
+const handshakeOnlyScript = `
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    if m.get("type") == "hello":
+        t = "hello.ack"
+    elif m.get("type") == "start":
+        t = "start.accepted"
+    else:
+        continue
+    sys.stdout.write(json.dumps({"protocol_version": "1", "type": t, "request_id": m["request_id"]}) + chr(10))
+    sys.stdout.flush()
+`
+
+// exitedWorker 返回一个已握手的真实 Python 进程在关闭标准输入后退出的
+// Host，交给 waitWorker 走退出路径。
+func exitedWorker(t *testing.T, scanID, digest, runID string) *workerhost.Host {
+	t.Helper()
+	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := workerhost.Start(workerhost.Config{
+		PythonPath: python, WorkDir: t.TempDir(),
+		StartTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
+		Args: []string{"-c", handshakeOnlyScript},
+	}, newExecutorID(), scanID, digest, "run", "", runID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.Close()
+	select {
+	case <-host.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("握手进程未退出")
+	}
+	return host
+}
+
+// TestPausedWorkerExitAfterResumeIntegration 固定「暂停已提交 → 用户恢复 →
+// 旧 Worker 才退出」的顺序：旧 Worker 的退出补写不得把恢复中的运行改成
+// failed 或用空报告覆盖它；没有提交任何终态就退出的执行仍补写 failed。
+func TestPausedWorkerExitAfterResumeIntegration(t *testing.T) {
+	service := newTestService(t)
+	ctx := t.Context()
+	imported, err := service.ImportTask(ctx, writeSourceZip(t), ScanInput{Goal: "核对暂停后退出顺序"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := *imported.Task.SourceDigest
+	runID, err := service.Store.StartReviewWithBudget(ctx, imported.Task.ID, digest,
+		"pause-exit", "", "", "", 4, 1000, store.RunIdempotency{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := &atomic.Bool{}
+	handler := service.checkHandler(ctx, nil, digest, tools.Scope{},
+		modelgate.NewWithBudget(service.Store.Pool(), 4, 1000),
+		imported.Task.ID, runID, true, nil, settled)
+
+	res := handler(map[string]jsonv1.RawMessage{
+		"type": jsonv1.RawMessage(`"report.submit"`),
+		"report": jsonv1.RawMessage(`{"format_version":"2","stop_reason":"budget_exhausted","candidates":[],"excluded":[],` +
+			`"open_items":[{"kind":"open","detail":"调查进行到一半"}]}`),
+	})
+	if res["type"] != "report.accepted" || res["paused"] != true {
+		t.Fatalf("阶段报告应按暂停受理：%v", res)
+	}
+	if _, err := service.Store.ResumePausedRun(ctx, imported.Task.ID, runID, 6, 2000, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.waitWorker(ctx, exitedWorker(t, imported.Task.ID, digest, runID), "old-executor", runID, settled); err != nil {
+		t.Fatalf("已提交暂停的旧 Worker 退出不应报错：%v", err)
+	}
+	run, err := service.Store.GetRun(ctx, imported.Task.ID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "running" || !strings.Contains(string(run.Report), "调查进行到一半") {
+		t.Fatalf("恢复中的运行被旧 Worker 的退出补写改写：status=%q report=%s", run.Status, run.Report)
+	}
+
+	if _, err := service.waitWorker(ctx, exitedWorker(t, imported.Task.ID, digest, runID), "new-executor", runID, &atomic.Bool{}); err == nil {
+		t.Fatal("未提交终态的异常退出应如实返回错误")
+	}
+	if run, err = service.Store.GetRun(ctx, imported.Task.ID, runID); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "failed" {
+		t.Fatalf("未提交终态的退出应补写 failed：status=%q", run.Status)
 	}
 }

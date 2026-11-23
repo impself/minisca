@@ -121,14 +121,36 @@ def load_labels(raw: dict | list) -> list[dict]:
     return out
 
 
-def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], str, bool]:
+def _load_annotations(report_doc: dict) -> dict[int, str]:
+    """读取导出报告携带的人工判定：候选按 item_index 索引。
+
+    只认 kind == "candidate" 的行——导出同时携带 excluded 类别的标注，
+    两类 item_index 各自独立编号，混用会把排除项判定错安到候选上。
+    只有 confirmed / false_positive 是判定结果；pending 或字段无效的行
+    按未核对处理。
+    """
+    out: dict[int, str] = {}
+    for a in report_doc.get("annotations") or []:
+        if not isinstance(a, dict) or a.get("kind") != "candidate":
+            continue
+        idx = a.get("item_index")
+        verdict = a.get("verdict")
+        if isinstance(idx, int) and not isinstance(idx, bool) and verdict in ("confirmed", "false_positive"):
+            out[idx] = str(verdict)
+    return out
+
+
+def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], str, bool, dict[int, str]]:
     """统一解包 review show / report.json 导出或 Semgrep findings 结果。
 
     末位返回运行是否得出完整结论（Agent 组 = model_concluded 或运行归档
-    completed；规则组 = status ok）。未完成的运行单独统计，不计漏报。
+    completed；规则组 = status ok 且结果未截断——截断时保留已取得的
+    结果，但漏检不确定，召回率按不适用处理）。倒数第二位是候选的
+    人工判定（Semgrep 结果没有人工判定层，返回 None 以示区分）。
     """
     if "findings" in report_doc and "run" not in report_doc:
         status = str(report_doc.get("status") or "ok")
+        truncated = bool(report_doc.get("truncated"))
         cands = [
             {
                 "title": f.get("rule_id") or "",
@@ -137,7 +159,7 @@ def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], 
             for f in (report_doc.get("findings") or [])
             if isinstance(f, dict)
         ]
-        return cands, [], [], [], status, status == "ok"
+        return cands, [], [], [], status, status == "ok" and not truncated, None
 
     run_obj = report_doc.get("run") if isinstance(report_doc.get("run"), dict) else {}
     report = run_obj.get("report") if isinstance(run_obj.get("report"), dict) else report_doc
@@ -152,6 +174,7 @@ def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], 
         list(calls),
         status,
         concluded,
+        _load_annotations(report_doc),
     )
 
 
@@ -242,37 +265,51 @@ def score_report(
 ) -> dict:
     """按外部人工标签对单个实验报告计分，保留完整分母与未知用量。
 
-    查准率按 PRD 9.3 口径以「不同问题」计数：分子是命中的不同必报标签数
-    （重复命中只计一次，另行记 duplicate_tp_hits），分母是已判定的不同
-    报告数（确认 + 误报）。人工判定优先：候选命中 `false_positive` 标签
-    即计误报，位置匹配只作待核对的关联记录。未完成的运行（失败、未支
-    持、中止）不计漏报，召回率标为不适用。
+    人工判定优先：导出报告 annotations 中标为 false_positive 的候选计
+    误报，confirmed 计人工确认，未标注的候选一律按「未核对」单独统计，
+    不因位置不匹配自动判误报。源码位置匹配只用于把候选关联到预设
+    must_report 标签（召回率分子与重复命中统计）。查准率只看人工判定：
+    分子为去重后的确认问题数（命中同一预设标签合并，预设外确认各自
+    计数），分母为已判定的报告数（确认 + 误报），无判定时不适用。
+    复核纠正只统计已判定误报被排除/证据不足的情况。Semgrep 规则结果
+    没有人工判定层，查准率与误报维持位置口径。未完成的运行（失败、
+    未支持、中止、规则结果截断）不计漏报，召回率标为不适用。
     """
-    candidates, excluded, open_items, model_calls, stop_reason, run_concluded = _extract_report_sections(report_doc)
+    candidates, excluded, open_items, model_calls, stop_reason, run_concluded, annotations = _extract_report_sections(report_doc)
+    annotation_layer = annotations is not None
     must_labels = [lb for lb in labels if lb["category"] == "must_report"]
     protected_labels = [lb for lb in labels if lb["category"] == "protected"]
     cross_labels = [lb for lb in labels if lb["category"] in ("must_report", "protected") and lb["cross_file"]]
 
     hit_must_ids: set[str] = set()
     hit_cross_ids: set[str] = set()
+    confirmed_label_ids: set[str] = set()
     matched_candidates = 0
     false_positives = 0
     human_false_positives = 0
+    unlabelled_confirmed = 0
+    pending_unchecked = 0
     ambiguous_hits = 0
     verifier_confirmed_tp = 0
     verifier_corrected_fp = 0
     verifier_introduced_fn = 0
 
     fp_labels = [lb for lb in labels if lb["category"] == "false_positive"]
-    for cand in candidates:
+    for idx, cand in enumerate(candidates):
         if not isinstance(cand, dict):
             continue
         locs = _extract_locations(cand)
-        # 人工判定为误报（false_positive）时不再按位置判 TP。
-        human_fp = any(
-            (dist := _min_label_distance(locs, lb["anchor_references"])) is not None and dist <= tolerance
-            for lb in fp_labels
-        )
+        # 人工判定优先：候选本身已有导出标注（confirmed / false_positive）时
+        # 直接采用该判定，不再按行号容差查询预设 false_positive 标签，避免邻近
+        # 误报标签覆盖明确的人工确认；仅在无人工标注时回退查预设误报标签。
+        verdict = annotations.get(idx, "") if annotation_layer else ""
+        preset_fp = False
+        if not verdict:
+            preset_fp = any(
+                (dist := _min_label_distance(locs, lb["anchor_references"])) is not None and dist <= tolerance
+                for lb in fp_labels
+            )
+        human_fp = verdict == "false_positive" or preset_fp
         matched_must: list[dict] = []
         ambiguous = False
         if human_fp:
@@ -281,14 +318,25 @@ def score_report(
             matched_must, ambiguous = _match_candidate_labels(locs, labels, tolerance)
         if ambiguous:
             ambiguous_hits += 1
-        is_tp = bool(matched_must)
+        is_tp = bool(matched_must) or verdict == "confirmed"
         for lb in matched_must:
             hit_must_ids.add(lb["id"])
             if lb["cross_file"] and _item_covers_cross_file(cand, locs, lb, is_candidate=True):
                 hit_cross_ids.add(lb["id"])
-        if is_tp:
+        if matched_must:
             matched_candidates += 1
-        else:
+        if human_fp:
+            false_positives += 1
+        elif verdict == "confirmed":
+            # 去重口径：命中预设标签的确认按不同标签合并，预设外的
+            # 确认各自计一个不同问题。
+            if matched_must:
+                confirmed_label_ids.update(lb["id"] for lb in matched_must)
+            else:
+                unlabelled_confirmed += 1
+        elif annotation_layer:
+            pending_unchecked += 1
+        elif not matched_must:
             false_positives += 1
 
         vr = cand.get("verification_review")
@@ -297,7 +345,9 @@ def score_report(
             vstatus = str(vr.get("status") or "")
             if is_tp and vstatus == "confirmed_both":
                 verifier_confirmed_tp += 1
-            elif (not is_tp) and vv in ("exclude", "insufficient"):
+            elif human_fp and vv in ("exclude", "insufficient"):
+                # 复核纠正只统计已判定的误报：未核对候选被排除时真假
+                # 未定，不计为纠正功劳。
                 verifier_corrected_fp += 1
             elif is_tp and vv == "exclude":
                 verifier_introduced_fn += 1
@@ -317,9 +367,22 @@ def score_report(
     confirmed_tp = len(hit_must_ids)
     duplicate_tp_hits = max(0, matched_candidates - confirmed_tp)
     submitted_total = len(candidates)
-    judged_total = confirmed_tp + false_positives
+    judged_confirmed = len(confirmed_label_ids) + unlabelled_confirmed
     must_total = len(must_labels)
     cross_total = len(cross_labels)
+    if annotation_layer:
+        # 查准率与确认占比只看人工判定：分子为去重后的确认问题数；未核对
+        # 候选不计入人工确认，预设外的人工确认计入分子。
+        judged_total = judged_confirmed + false_positives
+        precision = f"{judged_confirmed / judged_total:.1%}" if judged_total else "不适用"
+        precision_ratio = f"{judged_confirmed}/{judged_total}" if judged_total else "—"
+        confirmed_over_submitted = f"{judged_confirmed / submitted_total:.1%}" if submitted_total else "不适用"
+    else:
+        # 规则组没有人工判定层：维持位置口径。
+        judged_total = confirmed_tp + false_positives
+        precision = f"{confirmed_tp / judged_total:.1%}" if judged_total else "不适用"
+        precision_ratio = f"{confirmed_tp}/{judged_total}"
+        confirmed_over_submitted = f"{matched_candidates / submitted_total:.1%}" if submitted_total else "不适用"
 
     prompt_tokens = 0
     completion_tokens = 0
@@ -360,6 +423,8 @@ def score_report(
         "duplicate_tp_hits": duplicate_tp_hits,
         "false_positives": false_positives,
         "human_false_positives": human_false_positives,
+        "judged_confirmed": judged_confirmed,
+        "pending_unchecked": pending_unchecked,
         "false_negatives": false_negatives,
         "must_report_total": must_total,
         "correct_exclusions": len(hit_protected_ids),
@@ -368,9 +433,9 @@ def score_report(
         "ambiguous_hits": ambiguous_hits,
         "cross_file_hit": len(hit_cross_ids),
         "cross_file_total": cross_total,
-        "precision": f"{confirmed_tp / judged_total:.1%}" if judged_total else "不适用",
-        "precision_ratio": f"{confirmed_tp}/{judged_total}",
-        "confirmed_over_submitted": f"{matched_candidates / submitted_total:.1%}" if submitted_total else "不适用",
+        "precision": precision,
+        "precision_ratio": precision_ratio,
+        "confirmed_over_submitted": confirmed_over_submitted,
         "recall": recall,
         "recall_ratio": recall_ratio,
         "verifier_confirmed_tp": verifier_confirmed_tp,
@@ -387,8 +452,8 @@ def score_report(
 
 def render_comparison_markdown(scores: list[dict]) -> str:
     lines = [
-        "| 实验组 | 用例/语言 | 运行 | 提交候选 | 确认(TP) | 误报(FP) | 遗漏(FN) | 正确排除 | 查准率 | 召回率 | 复核纠正 | 复核新增错 | 调用数 | 总 Token | 未知调用 | 人工用时(s) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| 实验组 | 用例/语言 | 运行 | 提交候选 | 预设位置命中 | 误报(FP) | 人工确认 | 未核对 | 遗漏(FN) | 正确排除 | 查准率 | 召回率 | 复核纠正 | 复核新增错 | 调用数 | 总 Token | 未知调用 | 人工用时(s) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for s in scores:
         case_desc = "/".join(p for p in (s.get("case_id"), s.get("language")) if p) or "-"
@@ -397,7 +462,7 @@ def render_comparison_markdown(scores: list[dict]) -> str:
         fn = "—" if s["false_negatives"] is None else s["false_negatives"]
         lines.append(
             f"| {s['group']} | {case_desc} | {run_state} | {s['submitted_total']} | {s['confirmed_tp']} | "
-            f"{s['false_positives']} | {fn} | {s['correct_exclusions']}/{s['protected_total']} | "
+            f"{s['false_positives']} | {s.get('judged_confirmed', 0)} | {s.get('pending_unchecked', 0)} | {fn} | {s['correct_exclusions']}/{s['protected_total']} | "
             f"{s['precision']} ({s['precision_ratio']}) | {s['recall']} ({s['recall_ratio']}) | "
             f"{s['verifier_corrected_fp']} | {s['verifier_introduced_fn']} | "
             f"{s['effective_calls']} | {s['total_tokens']} | {s['unknown_usage_calls']} | {human} |"

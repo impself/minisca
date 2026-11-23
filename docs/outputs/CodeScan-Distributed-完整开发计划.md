@@ -2,7 +2,7 @@
 
 个人简历项目 · Agent 开发与后端开发（双线准备） · 8 周求职冲刺与原理消化版（V1–V4 精简收口）＋ 扩展版（V5–V9）
 
-> **当前安排（2026-11-23）。** Go 使用 Gin 提供 Web 服务并管理任务，Python 运行自研 Agent 并提供独立评测，环境和依赖统一由 `uv` 管理。从 V1 起，Go 启动和管理 Python 进程，两者双向交换 JSONL 消息；Python 以 `BaseAgent`、`ScanPipeline`、`ToolDispatcher`、`LLMClient` 组织调查与角色协作。V1 与 V2（`Tree-sitter` 官方 Go 绑定、`Semgrep`、`Planner → Worker → Verifier` 盲复核及 `eval/` 三组同预算对照）已落地并完成端到端验收；V2.5 增强（漏洞台账 `/api/findings`、用量统计 `/api/usage`、超预算暂停与检查点恢复、`Semgrep` 规则目录实时探测）已提交实现，待本机 `db migrate` (`023`–`025`) 联调。未来 **8 周求职双线冲刺（Agent + Go 后端）** 采用收敛后的 5 周工程 + 3 周原理复盘节奏：W1–2 交付精简版 [V3 规格](../specs/V3-可靠执行与并行复核.md)（固定 3 级 DAG 并行复核、Outbox + Asynq + 双 Docker Worker 收口 `S16` 隔离、租约/`fencing_token`/`effect_id` 幂等）；W3 交付精简版 V4（Redis Lua 滑窗限流、发送前 token 校验、阶段/工具/模型耗时分解、Prometheus `/metrics` 与 5 类故障诊断，剥离缺乏认证前置的多租户公平调度至 V8）；W4 补齐中型真实开源仓 + 50–100 条社区 Semgrep 降误报对照、Git URL 浅克隆与可选轻量级业务规则补充；W5 封版压测；W6–8 停止新增代码，专注吃透底层原理与模拟面试。CodeQL（V6）、增量复审（V7）、跨机多租户（V8）与扩展压测（V9）留作求职后扩展阶段。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X；已有实现与真实验收状态见 README 与进度记录。
+> **当前安排（2026-11-23）。** Go 使用 Gin 提供 Web 服务并管理任务，Python 运行自研 Agent 并提供独立评测，环境和依赖统一由 `uv` 管理。从 V1 起，Go 启动和管理 Python 进程，两者双向交换 JSONL 消息；Python 以 `BaseAgent`、`ScanPipeline`、`ToolDispatcher`、`LLMClient` 组织调查与角色协作。V1 与 V2（`Tree-sitter` 官方 Go 绑定、`Semgrep`、`Planner → Worker → Verifier` 盲复核及 `eval/` 三组同预算对照）已落地并完成端到端验收；V2.5 增强（漏洞台账 `/api/findings`、用量统计 `/api/usage`、超预算暂停与检查点恢复、`Semgrep` 规则目录实时探测）已提交实现，待本机 `db migrate` (`023`–`025`) 联调。未来 **8 周求职双线冲刺（Agent + Go 后端）** 采用收敛后的 5 周工程 + 3 周原理复盘节奏：W1–2 交付精简版 [V3 规格](../specs/V3-可靠执行与并行复核.md)（固定 3 级 DAG 并行复核、Outbox + Asynq + 双 Docker Worker 收口 `S16` 隔离、租约/`fencing_token`/`effect_id` 幂等）；W3 交付精简版 V4（Redis Lua 滑窗限流、发送前 token 校验、阶段/工具/模型耗时分解、Prometheus `/metrics` 与 5 类故障诊断，剥离缺乏认证前置的多租户公平调度至 V8）；W4 补齐**确定性项目画像（含 $>200$ 行大文件 `symbols` 大纲）与不可信源码定界防 Prompt 注入**、中型真实开源仓 + 50–100 条社区 Semgrep 降误报对照、Git URL 浅克隆与可选轻量级业务规则补充；W5 封版压测；W6–8 停止新增代码，专注吃透底层原理与模拟面试。CodeQL（V6）、增量复审（V7）、跨机多租户（V8）与扩展压测（V9）留作求职后扩展阶段。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X；已有实现与真实验收状态见 README 与进度记录。
 
 产品需求与验收目标见 [prd.md](../../prd.md)，技术、目录和架构约束见 [arch.md](../../arch.md)。本文件维护版本排期、开发安排与交付要求。
 
@@ -383,7 +383,7 @@ Prometheus 指标使用阶段、工具、模型和结果类别等有限标签；
 | **V2.5 收口** | 第 1 周前 1–2 天 | 本机完成 `db migrate`（`023`–`025`）联调验证 `/api/findings`、`/api/usage`、超预算断点暂停恢复与 Semgrep 规则面板；补齐 V1 `S35` 与 V2 `S23` 人工签认 | 四模块代码（WorkerHost IPC、ModelGate/PG 事务、BaseAgent/盲复核、Semgrep/Tree-sitter）完成第一轮原理闭卷梳理 |
 | **V3 精简版（可靠执行）** | 第 1–2 周 | 按 [V3 开发规格](../specs/V3-可靠执行与并行复核.md) 交付固定 3 级 DAG（`plan → investigate → M×verify → finalize`）、Outbox + Asynq + Redis、2 个 Docker Worker 并行复核（只读挂载+限额+内网隔离收口 `S16`）、租约/`fencing_token`/`effect_id` 幂等、控制接口与基础 Prometheus 指标 | PG 锁/MVCC/唯一索引；Outbox 防双写不一致；`fencing_token` 防脑裂；At-least-once + 幂等实现业务 Exactly-once；3 类真实杀进程恢复试验重复有效结果 = 0 |
 | **V4 精简版（网关与诊断）** | 第 3 周 | Redis Lua 滑动窗口（RPM/TPM/在途并发）+ 发送前 `fencing_token` 强校验；运行详情补齐阶段/工具/模型耗时分解与 5 类故障诊断定位（剥离多租户公平队列至 V8） | Redis 单线程与 Lua 原子性；跨 PG+Redis 预留与 `unknown` 补偿机制；10 并发共享配额压测与 5 类故障定位耗时实测 |
-| **泛化补强与 Git 导入** | 第 4 周 | 往 `rules/semgrep/` 放入 50–100 条离线社区规则，在 1 个中型真实开源项目（50–200 文件）完成“高告警噪声下 Verifier 降误报”真实对照；补齐 Git URL 浅克隆导入；视余量复用 `paused` 检查点状态机做轻量级业务规则补充验证 | Context 窗口控制与 Lost-in-the-Middle；物理盲复核抗噪实测精度对比（记录纠正数/新增错与成本）；Git 浅克隆入口安全校验 |
+| **泛化补强与 Git 导入** | 第 4 周 | 新增确定性项目卡（`ProjectProfile`：按 `snapshot_digest` 复用＋分阶段最小投影＋$>200$ 行大文件 `symbols` 大纲）、候选 `precondition`/`counter_evidence` 与 Go 确定性推导的正交证据阶梯（`E1–E4`）、不可信源码 `<untrusted_code>` 定界防 Prompt 注入；往 `rules/semgrep/` 放入 50–100 条离线社区规则，在 1 个中型真实开源项目（50–200 文件）完成 `B0–B3` 高噪增量消融（区分 `semgrep_seeded` 与 `llm_semantic`）；补齐 Git URL 浅克隆导入；视余量做轻量级业务规则补充 | 大文件符号精读与 `ProjectProfile` 分阶段投影收益；恶意注释 Prompt 注入抗干扰回归；`B0–B3` 消融精度/误报抑制/成本实测；Git 浅克隆安全校验 |
 | **封版压测与固化** | 第 5 周 | 跑完并发配额压测、杀进程故障恢复与中型开源仓评测，固化全部简历 STAR 数据与 5 分钟 Demo 脚本；验证空库按 README 一键复现 | 所有实验数据附版本、机器、输入规模与分母；禁止新增结构性功能 |
 | **原理深挖与模拟面试** | 第 6–8 周 | **功能完全冻结**，整理 Go 后端版与 Agent 版两套简历话术、10 道核心架构取舍题与 40 分钟白板手绘时序图，完成多轮闭卷面试演练 | 能从源码行级别讲透任意追问（IPC、DB 锁、Outbox、Lua 限流、盲复核隔离、评测口径） |
 
@@ -396,7 +396,7 @@ Prometheus 指标使用阶段、工具、模型和结果类别等有限标签；
 | **V2.5 · 已实现待本地联调** | `/api/findings` 漏洞台账、`/api/usage` 用量总览、超预算安全暂停与检查点断点恢复（迁移 `025`）、Semgrep CLI 与规则目录实时清单 | Go/Python/前端单测与构建均通过；待本机执行 `db migrate` (`023`–`025`) 完成实库端到端复测 |
 | **V3 · W1–2（8 周版）** | 固定 3 级 DAG 并行复核、PostgreSQL Outbox、Redis + Asynq v0.26.0、2 个隔离 Docker Worker（关闭 `S16`）、租约/`fencing_token`/`effect_id`、控制面与基础 Prometheus | 3 类真实中断试验、4 候选双 Worker 并行复核、容器越界隔离验证与真实模型并联试跑 |
 | **V4 · W3（8 周版）** | Redis Lua 滑窗（RPM/TPM/在途）、发送前 `fencing_token` 门禁、运行详情耗时分解、完整可观测性与 5 类故障诊断 | 10 并发配额压测；预留与结算核账；5 类诊断场景故障定位耗时记录（多租户公平队列延后至 V8） |
-| **W4–5 补强与封版** | 50–100 条社区 Semgrep + 中型真实开源仓高噪降误报评测、Git URL 浅克隆导入、可选轻量级业务规则补充；W5 压测封版 | 高噪对照数据（精确度/成本/误报抑制）与空库一键复现验收 |
+| **W4–5 补强与封版** | 确定性项目卡（分阶段最小投影＋大文件 `symbols` 大纲）、`precondition`/`counter_evidence` 与 Go 确定性 `E1–E4` 证据阶梯、不可信代码定界防 Prompt 注入、50–100 条社区 Semgrep + 中型真实开源仓 `B0–B3` 增量消融、Git URL 浅克隆导入、可选轻量级业务规则补充；W5 压测封版 | `B0–B3` 高噪消融数据（精确度/误报抑制/LLM 语义增量/成本）、恶意注释注入测试与空库一键复现验收 |
 | **V5 · 完整版（后置/按需）** | 完整独立业务背景提取、规则版本管理、`waiting_for_user` 异步澄清问答、按规则变更触发业务复核与独立业务报告 | 非电商与 CloudBuy 业务规则配对验证（8 周冲刺版内仅视 W4 余量做最小轻量验证，完整形态列为求职后扩展） |
 | **V6–V9 · 求职后扩展** | V6 CodeQL 独立接入与 CloudBuy 配对评测；V7 规则/代码增量依赖失效复审；V8 跨机器多租户公平调度；V9 扩展盲评与备份恢复 | 对应能力随授权样本与多机环境单独验收，不在 8 周求职冲刺期内占用开发时间 |
 

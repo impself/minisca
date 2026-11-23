@@ -70,7 +70,9 @@ function buildFindingsMarkdown(resp: FindingsResponse): string {
       '',
       `**问题描述**：${item.description || '—'}`,
       '',
-      `**验证思路 / PoC**：${item.poc || item.verification || '—'}`,
+      `**验证思路 / PoC**：${item.poc || '—'}`,
+      '',
+      `**运行验证**：${item.verification || '未运行验证（仅源码推断）'}`,
       '',
       `**影响范围**：${item.impact || '—'}`,
       '',
@@ -423,7 +425,13 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
                       </div>
                       <div>
                         <span className="ms-findings-field-label">验证思路 / PoC</span>
-                        <p>{item.poc || item.verification || '—'}</p>
+                        <p>{item.poc || '—'}</p>
+                      </div>
+                      <div>
+                        <span className="ms-findings-field-label">运行验证</span>
+                        <p className={item.verification && !item.verification.includes('未运行') ? undefined : 'ms-evidence-meta-warn'}>
+                          {item.verification || '未运行验证（仅源码推断）'}
+                        </p>
                       </div>
                       <div>
                         <span className="ms-findings-field-label">影响范围</span>

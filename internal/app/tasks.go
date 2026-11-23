@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -206,7 +207,7 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	if details.Task.ImportStatus != "ready" || details.Task.SourceDigest == nil {
 		return "", false, ErrTaskNotReady
 	}
-	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest)
+	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest, maxCalls, maxTokens)
 	if idemKey != "" {
 		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
 		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
@@ -262,8 +263,8 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 }
 
 // followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
-// 组合目标）与快照摘要。同键不同摘要即不同的提交内容。
-func followUpDigest(focus string, skillIDs []string, snapshotDigest string) string {
+// 组合目标）、快照摘要与预算上限。同键不同摘要即不同的提交内容。
+func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxCalls, maxTokens int) string {
 	h := sha256.New()
 	h.Write([]byte(focus))
 	h.Write([]byte{0})
@@ -272,6 +273,10 @@ func followUpDigest(focus string, skillIDs []string, snapshotDigest string) stri
 		h.Write([]byte{0})
 	}
 	h.Write([]byte(snapshotDigest))
+	var budget [16]byte
+	binary.BigEndian.PutUint64(budget[:8], uint64(maxCalls))
+	binary.BigEndian.PutUint64(budget[8:], uint64(maxTokens))
+	h.Write(budget[:])
 	return hex.EncodeToString(h.Sum(nil))
 }
 

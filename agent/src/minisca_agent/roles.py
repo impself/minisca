@@ -171,7 +171,8 @@ def compare_verdicts(worker_kind: str, verifier_result: dict | None) -> dict:
 class VerifierAgent(BaseAgent):
     """在完全独立会话中按位置锚点取证并输出 support/exclude/insufficient。"""
 
-    def __init__(self, channel, tools, llm, blind_input: dict, *, max_rounds: int = 3) -> None:
+    def __init__(self, channel, tools, llm, blind_input: dict, *, max_rounds: int = 3,
+                 resume_state: dict | None = None) -> None:
         loc = blind_input.get("target_location") or {}
         target_goal = (
             f"{blind_input.get('goal', '')}\n"
@@ -188,6 +189,7 @@ class VerifierAgent(BaseAgent):
             handoff={"work_id": blind_input.get("work_id", ""), "open_question": blind_input.get("open_question", "")},
             max_rounds=max_rounds,
             instruction=VERIFIER_INSTRUCTION,
+            resume_state=resume_state,
         )
         self._blind_input = blind_input
 
@@ -380,6 +382,14 @@ def _packets_from_plan(raw_items: list, *, run_id: str, snapshot_id: str, goal: 
     return packets
 
 
+def _resume_state_for(prior_snapshots: list[dict], work_id: str) -> dict | None:
+    """取同一复核工作项最近一次保存的调查状态（快照按保存顺序追加）。"""
+    for snap in reversed(prior_snapshots):
+        if isinstance(snap, dict) and str(snap.get("work_id") or "") == work_id:
+            return snap
+    return None
+
+
 def run_verifier_for_report(
     channel,
     tools,
@@ -427,7 +437,12 @@ def run_verifier_for_report(
             work_id=work_id,
             scope=scope,
         )
-        verifier = VerifierAgent(channel, tools, llm, blind_input)
+        # 追加预算后续跑：按 work_id 恢复同一复核工作项最近的调查状态，
+        # 已读取的源码与轮次不重来，只补足未完成的取证与结论。
+        verifier = VerifierAgent(
+            channel, tools, llm, blind_input,
+            resume_state=_resume_state_for(verifier_snapshots, work_id),
+        )
         result, stop = verifier.verify()
         verifier_snapshots.append(verifier.snapshot())
         if result is None and stop in ("budget_exhausted", "model_unavailable"):

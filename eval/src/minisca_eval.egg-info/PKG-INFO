@@ -1,5 +1,0 @@
-Metadata-Version: 2.4
-Name: minisca-eval
-Version: 0.1.0
-Summary: MiniSCA 独立评测工具：通过公开 CLI/HTTP 提交并离线对比三组实验成绩
-Requires-Python: >=3.12

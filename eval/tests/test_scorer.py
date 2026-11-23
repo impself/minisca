@@ -38,6 +38,10 @@ class ScorerTest(unittest.TestCase):
                 "open_items": [],
             }},
             "model_calls": [{"status": "completed", "prompt_tokens": 500, "completion_tokens": 200}],
+            "annotations": [
+                {"kind": "candidate", "item_index": 0, "verdict": "confirmed", "note": ""},
+                {"kind": "candidate", "item_index": 1, "verdict": "false_positive", "note": ""},
+            ],
         }
         verify_doc = {
             "run": {"id": "r-verify", "status": "completed", "report": {
@@ -66,6 +70,11 @@ class ScorerTest(unittest.TestCase):
                 {"status": "completed", "prompt_tokens": 400, "completion_tokens": 150},
                 {"status": "unknown", "prompt_tokens": None, "completion_tokens": None},
             ],
+            "annotations": [
+                {"kind": "candidate", "item_index": 0, "verdict": "confirmed", "note": ""},
+                {"kind": "candidate", "item_index": 1, "verdict": "confirmed", "note": ""},
+                {"kind": "candidate", "item_index": 2, "verdict": "false_positive", "note": ""},
+            ],
         }
 
         s_rules = score_report(rules_doc, labels, group="rules", case_id="dropnote", language="go")
@@ -74,7 +83,11 @@ class ScorerTest(unittest.TestCase):
 
         self.assertEqual((s_rules["confirmed_tp"], s_rules["false_positives"], s_rules["effective_calls"]), (1, 1, 0))
         self.assertEqual((s_single["confirmed_tp"], s_single["false_positives"], s_single["total_tokens"]), (1, 1, 700))
+        self.assertEqual(s_single["human_false_positives"], 1)
+        self.assertEqual(s_single["precision_ratio"], "1/2")
         self.assertEqual(s_verify["confirmed_tp"], 2)
+        self.assertEqual(s_verify["judged_confirmed"], 2)
+        self.assertEqual(s_verify["precision_ratio"], "2/3")
         self.assertEqual(s_verify["verifier_confirmed_tp"], 1)
         self.assertEqual(s_verify["verifier_corrected_fp"], 1)
         self.assertEqual(s_verify["verifier_introduced_fn"], 1)
@@ -207,7 +220,8 @@ class ScorerTest(unittest.TestCase):
         self.assertIn("—", md)
 
     def test_duplicate_hits_do_not_inflate_precision(self):
-        # 同一问题提交两条候选：查准率按不同问题计 1/1，重复另行记录。
+        # 同一问题提交两条候选：召回按不同问题只计 1，重复另行记录；
+        # 未做人工判定时查准率不适用（不会因位置命中虚增为 100%）。
         labels = load_labels({"labels": [
             {"id": "D-1", "path": "cli.py", "start": 5, "end": 8, "category": "must_report"},
         ]})
@@ -218,9 +232,13 @@ class ScorerTest(unittest.TestCase):
                 {"title": "b", "location": {"path": "cli.py", "start": 6, "end": 7}},
             ],
             "excluded": [], "open_items": [],
-        }}, "model_calls": []}
+        }}, "model_calls": [], "annotations": [
+            {"kind": "candidate", "item_index": 0, "verdict": "confirmed", "note": ""},
+            {"kind": "candidate", "item_index": 1, "verdict": "confirmed", "note": ""},
+        ]}
         s = score_report(doc, labels, group="single_agent")
         self.assertEqual((s["confirmed_tp"], s["matched_candidates"], s["duplicate_tp_hits"], s["false_positives"]), (1, 2, 1, 0))
+        self.assertEqual((s["judged_confirmed"], s["pending_unchecked"]), (1, 0))
         self.assertEqual(s["precision"], "100.0%")
         self.assertEqual(s["precision_ratio"], "1/1")
 
@@ -240,3 +258,114 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual((s["confirmed_tp"], s["false_positives"], s["human_false_positives"]), (0, 1, 1))
         self.assertEqual(s["precision"], "0.0%")
         self.assertEqual(s["precision_ratio"], "0/1")
+
+    def test_export_annotations_drive_verdict_counts(self):
+        # 导出报告的人工判定是 TP/FP 的判定来源：false_positive 计误报、
+        # confirmed 计人工确认、未标注计未核对；位置匹配只关联预设标签，
+        # 未核对候选不参与查准率。预设外的确认各自计入分子：一个确认
+        # 加一个误报的查准率是 1/2，而不是按标签命中算 0/1。
+        labels = load_labels({"labels": [
+            {"id": "A-1", "path": "cli.py", "start": 5, "end": 8, "category": "must_report"},
+        ]})
+        doc = {"run": {"id": "r-ann", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [
+                {"title": "命中但人工否决", "location": {"path": "cli.py", "start": 5, "end": 8}},
+                {"title": "未核对候选", "location": {"path": "other.go", "start": 1, "end": 2}},
+                {"title": "预设外确认", "location": {"path": "extra.py", "start": 30, "end": 33}},
+            ],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [],
+            "annotations": [
+                {"kind": "candidate", "item_index": 0, "verdict": "false_positive", "note": ""},
+                {"kind": "candidate", "item_index": 2, "verdict": "confirmed", "note": ""},
+                # excluded 类别的 item_index 独立编号：不得影响候选 2 的判定。
+                {"kind": "excluded", "item_index": 2, "verdict": "false_positive", "note": ""},
+            ]}
+        s = score_report(doc, labels, group="multi_agent_verify")
+        self.assertEqual((s["confirmed_tp"], s["false_positives"], s["human_false_positives"]), (0, 1, 1))
+        self.assertEqual((s["judged_confirmed"], s["pending_unchecked"]), (1, 1))
+        self.assertEqual(s["precision"], "50.0%")
+        self.assertEqual(s["precision_ratio"], "1/2")
+        self.assertEqual(s["recall_ratio"], "0/1")
+
+    def test_unreviewed_position_hit_not_in_precision(self):
+        # 未核对候选即使位置命中必报标签，也只计入召回率；没有任何人工
+        # 判定时查准率不适用，不得因位置匹配得出 100%。
+        labels = load_labels({"labels": [
+            {"id": "U-1", "path": "cli.py", "start": 5, "end": 8, "category": "must_report"},
+        ]})
+        doc = {"run": {"id": "r-un", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [{"title": "未核对命中", "location": {"path": "cli.py", "start": 5, "end": 8}}],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [], "annotations": []}
+        s = score_report(doc, labels, group="single_agent")
+        self.assertEqual((s["confirmed_tp"], s["pending_unchecked"]), (1, 1))
+        self.assertEqual(s["recall"], "100.0%")
+        self.assertEqual(s["precision"], "不适用")
+        self.assertEqual(s["precision_ratio"], "—")
+
+    def test_truncated_rules_result_keeps_hits_but_recall_na(self):
+        # Semgrep 结果截断：已取得的命中保留，漏检不确定，召回率不适用。
+        labels = load_labels({"labels": [
+            {"id": "T-1", "path": "cli.py", "start": 5, "end": 8, "category": "must_report"},
+        ]})
+        doc = {"status": "ok", "truncated": True, "findings": [
+            {"rule_id": "r1", "path": "cli.py", "start": 6, "end": 7},
+        ]}
+        s = score_report(doc, labels, group="rules")
+        self.assertEqual(s["confirmed_tp"], 1)
+        self.assertFalse(s["run_concluded"])
+        self.assertIsNone(s["false_negatives"])
+        self.assertEqual(s["recall"], "不适用（运行未完成）")
+
+    def test_confirmed_over_submitted_uses_human_verdicts_for_agent_group(self):
+        labels = load_labels({"labels": [
+            {"id": "M-1", "path": "cli.py", "start": 10, "end": 10, "category": "must_report"},
+        ]})
+        # 1. 仅有一条未核对候选：虽命中预设位置，但人工确认占比必须是 0.0%。
+        unreviewed = {"run": {"id": "r1", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [{"title": "未核对命中", "location": {"path": "cli.py", "start": 10, "end": 10}}],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [], "annotations": []}
+        s1 = score_report(unreviewed, labels, group="single_agent")
+        self.assertEqual((s1["confirmed_tp"], s1["judged_confirmed"], s1["pending_unchecked"]), (1, 0, 1))
+        self.assertEqual(s1["confirmed_over_submitted"], "0.0%")
+
+        # 2. 仅有一条预设清单外的人工确认：人工确认占比必须是 100.0%。
+        out_of_preset = {"run": {"id": "r2", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [{"title": "清单外确认", "location": {"path": "extra.py", "start": 40, "end": 42}}],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [], "annotations": [
+            {"kind": "candidate", "item_index": 0, "verdict": "confirmed", "note": ""},
+        ]}
+        s2 = score_report(out_of_preset, labels, group="multi_agent_verify")
+        self.assertEqual((s2["confirmed_tp"], s2["judged_confirmed"]), (0, 1))
+        self.assertEqual(s2["confirmed_over_submitted"], "100.0%")
+        md = render_comparison_markdown([s1, s2])
+        self.assertIn("| 预设位置命中 |", md)
+        self.assertIn("| 人工确认 |", md)
+
+    def test_explicit_human_confirmed_not_overridden_by_nearby_fp_label(self):
+        # 第 10 行候选已被人工明确标为 confirmed，即使第 13 行存在另一条
+        # false_positive 预设标签（距离 3 <= 默认容差 4），也不能覆盖人工确认。
+        labels = load_labels({"labels": [
+            {"id": "M-10", "path": "cli.py", "start": 10, "end": 10, "category": "must_report"},
+            {"id": "FP-13", "path": "cli.py", "start": 13, "end": 13, "category": "false_positive"},
+        ]})
+        doc = {"run": {"id": "r-near", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [{"title": "第 10 行已确认", "location": {"path": "cli.py", "start": 10, "end": 10}}],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [], "annotations": [
+            {"kind": "candidate", "item_index": 0, "verdict": "confirmed", "note": ""},
+        ]}
+        s = score_report(doc, labels, group="multi_agent_verify")
+        self.assertEqual((s["judged_confirmed"], s["false_positives"], s["human_false_positives"]), (1, 0, 0))
+        self.assertEqual(s["confirmed_tp"], 1)
+        self.assertEqual(s["precision_ratio"], "1/1")
+        self.assertEqual(s["recall_ratio"], "1/1")
+        self.assertEqual(s["confirmed_over_submitted"], "100.0%")

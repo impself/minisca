@@ -262,7 +262,8 @@ class ResumeCheckpointTests(unittest.TestCase):
             # Verifier 1 confirms C1
             {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 1}]})},
             {"ok": True, "content": json.dumps({"verdict": {"decision": "support", "path": "a.py", "start": 1, "end": 1, "reason": "ok"}})},
-            # Verifier 2 hits budget exhaustion before verdict
+            # Verifier 2 已取证 b.py，下一次模型请求因预算被拒
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "b.py", "start": 1, "end": 1}]})},
             {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"},
         ]
         ch1 = _FakeChannel(phase1_script, files)
@@ -276,10 +277,11 @@ class ResumeCheckpointTests(unittest.TestCase):
         self.assertEqual(cp1["stop_reason"], "budget_exhausted")
         self.assertEqual(cp1["report_draft"]["candidates"][0]["verification_review"]["status"], "confirmed_both")
         self.assertEqual(cp1["report_draft"]["candidates"][1]["verification_review"]["status"], "unverified")
+        vc2_state = next(v for v in cp1["verifier_snapshots"] if v.get("work_id") == "V-C2")
+        self.assertTrue(vc2_state["read_spans"])
 
         phase2_script = [
-            # Resumed: only V-C2 runs!
-            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "b.py", "start": 1, "end": 1}]})},
+            # 恢复后 V-C2 凭已恢复的取证直接出结论，不再重新读取。
             {"ok": True, "content": json.dumps({"verdict": {"decision": "support", "path": "b.py", "start": 1, "end": 1, "reason": "ok"}})},
         ]
         ch2 = _FakeChannel(phase2_script, files)
@@ -295,14 +297,17 @@ class ResumeCheckpointTests(unittest.TestCase):
         ).run()
 
         purposes = [c["purpose"] for c in ch2.calls if c["type"] == "model.request"]
-        self.assertEqual(purposes, ["verify", "verify"])
+        self.assertEqual(purposes, ["verify"])
         reads = [(c["role"], c["work_id"]) for c in ch2.calls if c.get("tool") == "read"]
-        self.assertEqual(reads, [("verifier", "V-C2")])
+        self.assertEqual(reads, [])
+        verify_req = next(c for c in ch2.calls if c["type"] == "model.request")
+        self.assertIn("eval(y)", verify_req["materials"])
         submit = next(c for c in ch2.calls if c["type"] == "report.submit")["report"]
         self.assertEqual(submit["stop_reason"], "model_concluded")
         self.assertEqual(submit["candidates"][0]["verification_review"]["work_id"], "V-C1")
         self.assertEqual(submit["candidates"][1]["verification_review"]["status"], "confirmed_both")
         self.assertEqual(submit["candidates"][1]["verification_review"]["work_id"], "V-C2")
+        self.assertTrue(submit["candidates"][1]["verification_review"]["verifier_refs"])
         self.assertEqual(
             [item for item in submit.get("open_items") or [] if item.get("kind") == "verification_stopped"],
             [],

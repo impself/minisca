@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/impself/minisca/internal/modelgate"
@@ -52,10 +53,14 @@ func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDi
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
 	}
+	// settled 在本次执行亲自提交暂停或终态后置位。暂停提交后用户可恢复同一
+	// run_id 使其重新变为 running，之后的失败补写会被 status='running' 守卫
+	// 放行并覆盖恢复中的运行，所以补写只作用于尚未结束的本次执行。
+	settled := &atomic.Bool{}
 	// 准备与执行任一阶段失败：独立超时上下文补写 failed 终态。终态
 	// 事务的 status='running' 守卫保证正常完成不被改写。
 	defer func() {
-		if runErr == nil {
+		if runErr == nil || settled.Load() {
 			return
 		}
 		reason := runErr.Error()
@@ -68,7 +73,7 @@ func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDi
 	}()
 	gate := modelgate.NewWithBudget(s.Store.Pool(), opts.MaxCalls, opts.MaxTokens)
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, runID, gate, opts)
+		startTimeout, requestTimeout, runID, gate, opts, settled)
 }
 
 // RunAgentCheck 诊断入口：握手 + 可选工具探针。
@@ -84,10 +89,10 @@ func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string,
 		goal = details.Task.Goal
 	}
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, "", gate, RunOptions{})
+		startTimeout, requestTimeout, "", gate, RunOptions{}, nil)
 }
 
-func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service, opts RunOptions) (result *AgentCheckResult, runErr error) {
+func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service, opts RunOptions, settled *atomic.Bool) (result *AgentCheckResult, runErr error) {
 	absPython, err := filepath.Abs(pythonPath)
 	if err != nil {
 		return nil, err
@@ -142,7 +147,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		mode = "run"
 	}
 	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, opts.PauseOnBudget, opts.ResumeReport))
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, opts.PauseOnBudget, opts.ResumeReport, settled))
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +160,11 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 	}
 
 	// 等待阶段的失败经命名返回值交 RunAgentRun 的 defer 统一补写终态。
-	return s.waitWorker(ctx, host, executorID, runID)
+	return s.waitWorker(ctx, host, executorID, runID, settled)
 }
 
 // waitWorker 等待 Python 退出（run 模式）或探针结果（check 模式）。
-func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executorID, runID string) (*AgentCheckResult, error) {
+func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executorID, runID string, settled *atomic.Bool) (*AgentCheckResult, error) {
 	if runID != "" {
 		// run 模式：Python 在终态事务后自然退出。异常退出（协议/崩溃）
 		// 在此补写 failed 终态；补写与提示由数据库提交结果决定——守卫
@@ -169,6 +174,9 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 		// LLM 上限而不是这里。
 		select {
 		case exitErr := <-host.Done():
+			if settled.Load() {
+				return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
+			}
 			failure := "python exited"
 			if exitErr != nil {
 				failure = "python exited: " + exitErr.Error()
@@ -213,7 +221,7 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 // 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
 // 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
 // 运行的覆盖依据。effScope 是报告保存入口核对候选位置的生效范围。
-func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string, pauseOnBudget bool, resumeReport []byte) func(map[string]json.RawMessage) map[string]any {
+func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string, pauseOnBudget bool, resumeReport []byte, settled *atomic.Bool) func(map[string]json.RawMessage) map[string]any {
 	var runCov *tools.Coverage
 	if svc != nil {
 		runCov = svc.FreshCoverage()
@@ -228,7 +236,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, pauseOnBudget, msg)
+			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, pauseOnBudget, settled, msg)
 		default:
 			return s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
 		}
@@ -347,7 +355,7 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 // confirmed_both 的复核引用还须由该复核工作项（role=verifier）亲自读取
 // 并覆盖候选位置。open_items 只要求是对象列表，条目字段由 Python 侧入
 // 口校验。
-func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, pauseOnBudget bool, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, pauseOnBudget bool, settled *atomic.Bool, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -479,6 +487,7 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		if err != nil {
 			return failResult(err.Error())
 		}
+		settled.Store(!result.Previous)
 		return map[string]any{"type": "report.accepted", "paused": true, "previous": result.Previous}
 	}
 	status := "completed"
@@ -492,6 +501,7 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 	if err != nil {
 		return failResult(err.Error())
 	}
+	settled.Store(!result.Previous)
 	return map[string]any{"type": "report.accepted", "previous": result.Previous}
 }
 

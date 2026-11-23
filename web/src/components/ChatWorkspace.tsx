@@ -347,6 +347,8 @@ export function ChatWorkspace({
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [hasAttachment, setHasAttachment] = useState(false);
   const [hasScopeDraft, setHasScopeDraft] = useState(false);
+  // 样例快捷入口与 ZIP 提交共用输入区的预算设置；用 ref 跟踪最新值。
+  const sampleBudget = useRef<RunBudgetOption>({ maxCalls: 0, maxTokens: 0 });
 
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
@@ -355,23 +357,16 @@ export function ChatWorkspace({
     const draftPrompt = prompt.trim();
     const draftSkills = [...selectedSkillIds];
     try {
-      const result = await createSampleScan(name, draftPrompt);
+      const result = await createSampleScan(name, draftPrompt, sampleBudget.current);
       setPrompt('');
+      if (result.conflict) {
+        // 固定提交键已绑定不同内容（换重点或换额度）：直接打开已有会话，
+        // 重点与技能保留在输入框，用户按当前预算明确提交续审时新额度生效。
+        onSubmitted(result.scanId, { prompt: draftPrompt, skillIds: draftSkills });
+        return;
+      }
       onSubmitted(result.scanId);
     } catch (err) {
-      // 同一演示样例在后端使用固定幂等键 demo:<name>，若此前已以空需求导入，带新重点请求会返回 409。
-      // 此时自动回退为打开已有样例快照，并将用户刚填写的重点保留在会话内输入框中。
-      if (err instanceof ApiError && err.status === 409 && draftPrompt) {
-        try {
-          const existing = await createSampleScan(name, '');
-          setPrompt('');
-          onSubmitted(existing.scanId, { prompt: draftPrompt, skillIds: draftSkills });
-          return;
-        } catch (fallbackErr) {
-          setSampleError(fallbackErr instanceof ApiError ? fallbackErr.message : '样例导入失败，请重试');
-          return;
-        }
-      }
       setSampleError(err instanceof ApiError ? err.message : '样例导入失败，请重试');
     } finally {
       setSampleLoading(null);
@@ -595,6 +590,9 @@ export function ChatWorkspace({
               onSubmitted={onSubmitted}
               onAttachmentChange={setHasAttachment}
               onScopeDraftChange={setHasScopeDraft}
+              onBudgetChange={(budget) => {
+                sampleBudget.current = budget;
+              }}
               allowAttachment
               locked={sampleLoading !== null}
               sendKey={sendKey}

@@ -152,6 +152,8 @@ function parseScopePaths(value: unknown): string[] {
 export interface CreateScanResult {
   scanId: string;
   importStatus: string;
+  /** true 表示固定提交键已绑定不同内容（换重点或换额度），scanId 指向已有会话。 */
+  conflict?: boolean;
 }
 
 // createScan 提交一个 ZIP 与可选需求。同一次明确提交复用同一 idempotencyKey，
@@ -374,14 +376,22 @@ export async function getEvidence(scanId: string, runId: string, evidenceId: str
 }
 
 // createSampleScan 从服务端公开样例一键导入（重复请求返回原任务）。
-export async function createSampleScan(sample: string, goal = ''): Promise<CreateScanResult> {
+// 预算与 ZIP 提交同口径：同键换额度会被服务端按不同提交内容拒绝。
+export async function createSampleScan(sample: string, goal = '', budget?: RunBudgetOption): Promise<CreateScanResult> {
+  const payload: Record<string, unknown> = { sample, goal };
+  if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
+  if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
   const resp = await fetch('/api/scans/sample', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sample, goal }),
+    body: JSON.stringify(payload),
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
+    // 固定提交键冲突：服务端带回已有会话编号，调用方直接打开会话。
+    if (resp.status === 409 && isObject(body) && typeof body.scan_id === 'string') {
+      return { scanId: body.scan_id, importStatus: '', conflict: true };
+    }
     const err = body as { error?: { code?: string; message?: string } } | null;
     throw new ApiError(
       err?.error?.code ?? 'unknown_error',

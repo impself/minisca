@@ -38,10 +38,7 @@ func TestBackfillRunEvidenceUpgrade(t *testing.T) {
 	if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/h/source", "digest-hist", 1); err != nil {
 		t.Fatalf("MarkTaskReady: %v", err)
 	}
-	runID, err := st.StartReview(ctx, task.ID, "digest-hist", "m", "", "", RunIdempotency{})
-	if err != nil {
-		t.Fatalf("StartReview: %v", err)
-	}
+	runID := insertLegacyRun(t, pool, task.ID, "digest-hist")
 	// 升级前的读取登记：不带运行编号，不写 run_evidence（旧口径）。
 	// 直接写 evidence_reads——当前 RecordEvidence 的 SQL 引用了 024 的
 	// 归属列，不能跑在冻结的升级前 schema 上。
@@ -80,6 +77,21 @@ func TestBackfillRunEvidenceUpgrade(t *testing.T) {
 	if _, err := st.GetEvidence(ctx, task.ID, runID, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, ErrEvidenceNotFound) {
 		t.Fatalf("不存在的编号应保持缺失: %v", err)
 	}
+}
+
+// insertLegacyRun 按迁移 021 时代的列写入历史运行：升级测试不能调用
+// StartReview——它会写 025 才添加的 composed_goal，在冻结的旧 schema 上
+// 直接因缺列失败。
+func insertLegacyRun(t *testing.T, pool *pgxpool.Pool, taskID, digest string) string {
+	t.Helper()
+	var id string
+	if err := pool.QueryRow(context.Background(),
+		`INSERT INTO review_runs (task_id, snapshot_digest, model, status, focus)
+		 VALUES ($1::uuid, $2, 'legacy', 'running', '')
+		 RETURNING id::text`, taskID, digest).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // insertLegacyEvidence 按升级前的旧口径登记读取：只写 evidence_reads，

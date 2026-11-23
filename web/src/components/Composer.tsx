@@ -58,6 +58,8 @@ interface ComposerProps {
   onAttachmentChange?: (hasFile: boolean) => void;
   /** 范围草稿（分析对象/禁止读取）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
   onScopeDraftChange?: (hasScope: boolean) => void;
+  /** 预算额度变化时通知上层：样例快捷入口与 ZIP 提交使用同一预算。 */
+  onBudgetChange?: (budget: RunBudgetOption) => void;
   allowAttachment?: boolean;
   /** 非空时禁用发送并展示原因（如审查进行中）。 */
   blockedReason?: string;
@@ -81,6 +83,7 @@ export function Composer({
   onFollowUp,
   onAttachmentChange,
   onScopeDraftChange,
+  onBudgetChange,
   allowAttachment = true,
   blockedReason,
   locked = false,
@@ -132,6 +135,13 @@ export function Composer({
   useEffect(() => {
     onScopeDraftChange?.(hasSourceScope);
   }, [hasSourceScope, onScopeDraftChange]);
+
+  const budgetCalls = budgetOption.maxCalls ?? 0;
+  const budgetTokens = budgetOption.maxTokens ?? 0;
+  useEffect(() => {
+    onBudgetChange?.(budgetOption);
+    // 仅在额度数值变化时通知，避免对象每次渲染都触发上层保存。
+  }, [budgetCalls, budgetTokens, onBudgetChange]);
 
   const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = file !== null && file.size > maxZipBytes;
@@ -194,7 +204,7 @@ export function Composer({
     }
     setSubmitting(true);
     setError(null);
-    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths]);
+    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths, budgetCalls, budgetTokens]);
     if (lastSignature.current !== signature) {
       idemKey.current = crypto.randomUUID();
       lastSignature.current = signature;

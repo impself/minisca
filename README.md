@@ -32,6 +32,7 @@ Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通�
 | [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) | 固定 3 级 DAG 并行复核、Outbox + Asynq、双 Docker Worker（关闭 `S16`）、租约/`fencing_token`/`effect_id`、控制面与 3 类故障压测（`V3-S01`–`V3-S14`） |
 | [DESIGN.md](DESIGN.md)、[开发约定](AGENTS.md) | 桌面界面规范与编码、修改、测试要求 |
 | [进度记录](docs/PROGRESS.md) | 当前进展、问题、实际检查与结果 |
+| [学习笔记库](docs/learning/README.md) | 各阶段技术背景、源码拆解与面试问答笔记（含交互源码导览 `docs/learning/index.html`） |
 
 ## 一次审查怎样执行
 

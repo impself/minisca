@@ -16,6 +16,7 @@ import {
   type AgentMessage,
 } from '../agentApi';
 import { subscribeAgentEvents, type AgentConnStatus } from '../agentEvents';
+import { AgentMarkdown } from './AgentMarkdown';
 import { ReasoningBlock } from './ReasoningBlock';
 import { MsLoader } from './MsLoader';
 import type { SendKey } from './SettingsPanel';
@@ -269,7 +270,11 @@ export function AgentWorkspace({
                     {message.role === 'assistant' && message.reasoning && (
                       <ReasoningBlock reasoning={message.reasoning} />
                     )}
-                    <div className="ms-message-text">{message.content}</div>
+                    {message.role === 'assistant' ? (
+                      <AgentMarkdown content={message.content} />
+                    ) : (
+                      <div className="ms-message-text">{message.content}</div>
+                    )}
                   </div>
                 )}
                 classNames={{ content: message.role === 'user' ? 'ms-user-bubble' : 'ms-agent-bubble' }}
@@ -302,10 +307,7 @@ export function AgentWorkspace({
                         />
                       )}
                       {streamingReply.content ? (
-                        <div className="ms-message-text">
-                          {streamingReply.content}
-                          <span className="ms-stream-cursor" aria-hidden="true" />
-                        </div>
+                        <AgentMarkdown content={streamingReply.content} streaming />
                       ) : (
                         !streamingReply.reasoning && (
                           <div className="ms-stream-live-row">

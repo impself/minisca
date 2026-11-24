@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/modelgate"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
@@ -268,14 +269,22 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
 	}
-	if runID == "" || s.LLM == nil {
+	client, _ := s.resolveScanLLM(ctx)
+	if runID == "" || client == nil {
 		if err := gate.MarkDenied(ctx, decision.CallID); err != nil {
 			return failResult(err.Error())
 		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
 			"error": "no send grant for this request", "call_id": decision.CallID}
 	}
-	reply, err := s.LLM.Review(ctx, instruction, materials, decision.AllowedOutputTokens)
+	purpose := rawString(msg, "purpose")
+	s.startLiveThinking(scanID, runID, purpose)
+	defer s.finishLiveThinking(scanID, runID)
+	reply, err := client.ReviewStream(ctx, instruction, materials, decision.AllowedOutputTokens, func(d llm.StreamDelta) {
+		if d.Reasoning != "" {
+			s.appendLiveThinking(scanID, runID, purpose, d.Reasoning)
+		}
+	})
 	if err != nil {
 		// 发送失败/结果未知：V1 不自动重发，原编号保留。
 		if uerr := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); uerr != nil {

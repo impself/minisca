@@ -1,17 +1,22 @@
 import { useEffect, useState } from 'react';
 import {
-  Alert, App as AntApp, Button, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tabs,
+  Alert, App as AntApp, Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Tooltip,
 } from 'antd';
 import type { TableProps } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  ApiOutlined, CheckCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined,
+} from '@ant-design/icons';
 import {
   ApiError,
+  activateModelProfile,
   createModelProfile,
   deleteModelProfile,
   listModelProfiles,
+  testModelConnection,
   updateModelProfile,
   type ModelProfile,
   type ModelProfileInput,
+  type TestModelConnectionResult,
 } from '../api';
 import { formatTime } from '../format';
 import type { StatusView } from '../status';
@@ -23,14 +28,18 @@ interface FormValues {
   provider: string;
   base_url?: string;
   model: string;
+  api_key?: string;
+  clear_api_key?: boolean;
   timeout_seconds: number;
   enabled: boolean;
+  is_active: boolean;
 }
 
-const enabledView: StatusView = { label: '已启用', tone: 'ok' };
+const activeView: StatusView = { label: '当前生效', tone: 'ok' };
+const enabledView: StatusView = { label: '已启用', tone: 'info' };
 const disabledView: StatusView = { label: '已停用', tone: 'muted' };
 
-// 模型与用量管理：只维护公开接入参数，页面不展示也不接收 API 密钥；同时集中展示账本用量。
+// 模型与用量管理：支持维护多套模型 API 配置、切换生效配置与连通性测试；密钥仅服务端保存并脱敏展示。
 export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, runId?: string) => void } = {}) {
   const { message } = AntApp.useApp();
   const [profiles, setProfiles] = useState<ModelProfile[] | null>(null);
@@ -38,6 +47,10 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ModelProfile | null>(null);
   const [saving, setSaving] = useState(false);
+  const [testingModal, setTestingModal] = useState(false);
+  const [modalTestResult, setModalTestResult] = useState<TestModelConnectionResult | null>(null);
+  const [testingRowId, setTestingRowId] = useState<string | null>(null);
+  const [activatingId, setActivatingId] = useState<string | null>(null);
   const [form] = Form.useForm<FormValues>();
 
   const reload = () => {
@@ -51,28 +64,47 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
 
   useEffect(reload, []);
 
+  const activeProfile = profiles?.find((p) => p.is_active) ?? null;
+
   const openCreate = () => {
     setEditing(null);
+    setModalTestResult(null);
     form.resetFields();
-    form.setFieldsValue({ name: '', provider: '', base_url: '', model: '', timeout_seconds: 60, enabled: true });
+    form.setFieldsValue({
+      name: '',
+      provider: 'openai',
+      base_url: '',
+      model: '',
+      api_key: '',
+      clear_api_key: false,
+      timeout_seconds: 60,
+      enabled: true,
+      is_active: (profiles?.length ?? 0) === 0,
+    });
     setModalOpen(true);
   };
 
   const openEdit = (profile: ModelProfile) => {
     setEditing(profile);
+    setModalTestResult(null);
+    form.resetFields();
     form.setFieldsValue({
       name: profile.name,
       provider: profile.provider,
       base_url: profile.base_url,
       model: profile.model,
+      api_key: '',
+      clear_api_key: false,
       timeout_seconds: profile.timeout_seconds,
       enabled: profile.enabled,
+      is_active: profile.is_active,
     });
     setModalOpen(true);
   };
 
   const save = async () => {
     const values = await form.validateFields();
+    const apiKey = values.api_key?.trim() ?? '';
     const body: ModelProfileInput = {
       name: values.name.trim(),
       provider: values.provider.trim(),
@@ -80,7 +112,13 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
       model: values.model.trim(),
       timeout_seconds: values.timeout_seconds,
       enabled: values.enabled,
+      is_active: values.enabled && values.is_active,
     };
+    if (values.clear_api_key) {
+      body.clear_api_key = true;
+    } else if (apiKey) {
+      body.api_key = apiKey;
+    }
     setSaving(true);
     try {
       if (editing) {
@@ -99,6 +137,60 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
     }
   };
 
+  const testInModal = async () => {
+    const values = form.getFieldsValue();
+    setTestingModal(true);
+    setModalTestResult(null);
+    try {
+      const res = await testModelConnection({
+        profile_id: editing?.id,
+        provider: values.provider?.trim(),
+        base_url: values.base_url?.trim(),
+        model: values.model?.trim(),
+        api_key: values.clear_api_key ? undefined : values.api_key?.trim(),
+        timeout_seconds: values.timeout_seconds,
+      });
+      setModalTestResult(res);
+    } catch (err) {
+      setModalTestResult({
+        ok: false,
+        latency_ms: 0,
+        error: err instanceof ApiError ? err.message : '测试请求失败',
+      });
+    } finally {
+      setTestingModal(false);
+    }
+  };
+
+  const testRow = async (profile: ModelProfile) => {
+    setTestingRowId(profile.id);
+    try {
+      const res = await testModelConnection({ profile_id: profile.id });
+      if (res.ok) {
+        message.success(`连接成功：${res.model || profile.model}（${res.latency_ms} ms）`);
+      } else {
+        message.error(`连接失败：${res.error || '未知错误'}`);
+      }
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '测试连接失败');
+    } finally {
+      setTestingRowId(null);
+    }
+  };
+
+  const activate = async (profile: ModelProfile) => {
+    setActivatingId(profile.id);
+    try {
+      await activateModelProfile(profile.id);
+      message.success(`已切换生效模型配置：${profile.name}`);
+      reload();
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '切换生效失败');
+    } finally {
+      setActivatingId(null);
+    }
+  };
+
   const remove = async (profile: ModelProfile) => {
     try {
       await deleteModelProfile(profile.id);
@@ -110,36 +202,95 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
   };
 
   const columns: TableProps<ModelProfile>['columns'] = [
-    { title: '名称', dataIndex: 'name', key: 'name', width: 160 },
-    { title: '供应商', dataIndex: 'provider', key: 'provider', width: 120 },
+    {
+      title: '名称',
+      dataIndex: 'name',
+      key: 'name',
+      width: 180,
+      render: (value: string, record) => (
+        <Space size={6}>
+          <span>{value}</span>
+          {record.is_active && <Tag color="green">生效中</Tag>}
+        </Space>
+      ),
+    },
+    { title: '供应商', dataIndex: 'provider', key: 'provider', width: 110 },
     { title: '模型', dataIndex: 'model', key: 'model', ellipsis: true },
     {
-      title: 'Base URL', dataIndex: 'base_url', key: 'base_url', ellipsis: true,
+      title: 'Base URL',
+      dataIndex: 'base_url',
+      key: 'base_url',
+      ellipsis: true,
       render: (value: string) => value || '服务端默认',
     },
     {
-      title: '超时', dataIndex: 'timeout_seconds', key: 'timeout_seconds', width: 90,
-      render: (value: number) => `${value} 秒`,
+      title: 'API Key',
+      key: 'api_key',
+      width: 150,
+      render: (_, record) => (
+        <span className="ms-mono">
+          {record.has_api_key ? (record.api_key_masked || '已配置') : '服务端环境'}
+        </span>
+      ),
     },
     {
-      title: '状态', dataIndex: 'enabled', key: 'enabled', width: 100,
-      render: (value: boolean) => <StatusChip view={value ? enabledView : disabledView} />,
+      title: '状态',
+      key: 'status',
+      width: 100,
+      render: (_, record) => (
+        <StatusChip view={record.is_active ? activeView : (record.enabled ? enabledView : disabledView)} />
+      ),
     },
     {
-      title: '创建时间', dataIndex: 'created_at', key: 'created_at', width: 190,
+      title: '创建时间',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 165,
       render: (value: string) => formatTime(value),
     },
     {
-      title: '操作', key: 'actions', width: 110,
+      title: '操作',
+      key: 'actions',
+      width: 230,
       render: (_, record) => (
-        <Space size={0}>
+        <Space size={4}>
+          {record.is_active ? (
+            <Button type="link" size="small" disabled icon={<CheckCircleOutlined />}>
+              已生效
+            </Button>
+          ) : (
+            <Button
+              type="link"
+              size="small"
+              loading={activatingId === record.id}
+              onClick={() => void activate(record)}
+            >
+              设为生效
+            </Button>
+          )}
+          <Tooltip title="测试模型连接">
+            <Button
+              type="text"
+              size="small"
+              icon={<ApiOutlined />}
+              loading={testingRowId === record.id}
+              aria-label={`测试连接 ${record.name}`}
+              onClick={() => void testRow(record)}
+            >
+              测试
+            </Button>
+          </Tooltip>
           <Button
-            type="text" size="small" icon={<EditOutlined />}
-            aria-label={`编辑 ${record.name}`} onClick={() => openEdit(record)}
+            type="text"
+            size="small"
+            icon={<EditOutlined />}
+            aria-label={`编辑 ${record.name}`}
+            onClick={() => openEdit(record)}
           />
           <Popconfirm
             title={`删除模型配置「${record.name}」？`}
-            okText="删除" cancelText="取消"
+            okText="删除"
+            cancelText="取消"
             onConfirm={() => void remove(record)}
           >
             <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`删除 ${record.name}`} />
@@ -154,7 +305,7 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
       <header className="ms-workpage-head">
         <div>
           <h2>模型与用量</h2>
-          <p>管理模型接入配置，集中查看调用次数、Token 消耗与异常记录。</p>
+          <p>管理多套模型 API 配置并切换生效项，集中查看调用次数、Token 消耗与异常记录。</p>
         </div>
       </header>
       <Tabs
@@ -166,10 +317,14 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
             children: (
               <div className="ms-usage-panel">
                 <Alert
-                  type="info"
+                  type={activeProfile ? 'success' : 'info'}
                   showIcon
-                  message="密钥来自服务端环境"
-                  description="供应商 API 密钥由服务端环境变量提供，页面不展示、不填写，也不回传密钥。"
+                  message={activeProfile
+                    ? `当前生效配置：${activeProfile.name}（${activeProfile.provider} / ${activeProfile.model}）`
+                    : '当前使用服务端默认环境配置'}
+                  description={activeProfile
+                    ? '新建审查任务与续审将优先使用该配置；API Key 仅保存在服务端并脱敏展示，不会明文回传。'
+                    : '可新建多套 API 配置并点击「设为生效」随时切换；若某配置未填写 API Key，将沿用服务端环境变量。'}
                 />
                 <div className="ms-tasks-toolbar">
                   <Button icon={<ReloadOutlined />} onClick={reload} aria-label="刷新模型配置列表">
@@ -201,38 +356,73 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
       <Modal
         open={modalOpen}
         title={editing ? `编辑模型配置：${editing.name}` : '新建模型配置'}
-        okText={editing ? '保存修改' : '创建'}
-        cancelText="取消"
-        confirmLoading={saving}
-        onOk={() => form.submit()}
         onCancel={() => setModalOpen(false)}
         destroyOnHidden
+        footer={[
+          <Button
+            key="test"
+            icon={<ApiOutlined />}
+            loading={testingModal}
+            onClick={() => void testInModal()}
+            style={{ float: 'left' }}
+          >
+            测试模型连接
+          </Button>,
+          <Button key="cancel" onClick={() => setModalOpen(false)}>
+            取消
+          </Button>,
+          <Button key="submit" type="primary" loading={saving} onClick={() => form.submit()}>
+            {editing ? '保存修改' : '创建'}
+          </Button>,
+        ]}
       >
         <Form form={form} layout="vertical" onFinish={() => void save()}>
           <Form.Item
-            name="name" label="名称"
+            name="name"
+            label="名称"
             rules={[{ required: true, message: '请输入配置名称' }, { max: 60, message: '名称不超过 60 字' }]}
           >
-            <Input placeholder="如：默认审查模型" maxLength={60} />
+            <Input placeholder="如：DeepSeek 审查主力" maxLength={60} />
           </Form.Item>
           <Form.Item
-            name="provider" label="供应商"
+            name="provider"
+            label="供应商"
             rules={[{ required: true, message: '请输入供应商标识' }, { max: 40, message: '不超过 40 字' }]}
           >
-            <Input placeholder="如：openai" maxLength={40} />
+            <Input placeholder="如：openai / deepseek / qwen" maxLength={40} />
           </Form.Item>
-          <Form.Item name="base_url" label="Base URL（可选）">
-            <Input placeholder="留空表示使用服务端默认值" maxLength={500} />
+          <Form.Item name="base_url" label="API Base URL（可选）">
+            <Input placeholder="如：https://api.openai.com/v1（留空使用服务端默认值）" maxLength={500} />
           </Form.Item>
           <Form.Item
-            name="model" label="模型标识"
+            name="model"
+            label="模型标识"
             rules={[{ required: true, message: '请输入模型标识' }, { max: 100, message: '不超过 100 字' }]}
           >
-            <Input placeholder="如：gpt-4o-mini" maxLength={100} />
+            <Input placeholder="如：deepseek-reasoner / gpt-4o-mini" maxLength={100} />
           </Form.Item>
+          <Form.Item
+            name="api_key"
+            label="API Key（可选）"
+            extra={editing?.has_api_key
+              ? `当前已保存密钥（${editing.api_key_masked || '已配置'}），留空则保持不变。`
+              : '仅保存在服务端数据库且不回传明文；留空则沿用服务端环境变量。'}
+          >
+            <Input.Password
+              placeholder={editing?.has_api_key ? '留空保持已保存的 API Key 不变' : 'sk-...（留空沿用服务端环境变量）'}
+              maxLength={512}
+              autoComplete="new-password"
+            />
+          </Form.Item>
+          {editing?.has_api_key && (
+            <Form.Item name="clear_api_key" valuePropName="checked" style={{ marginTop: -8 }}>
+              <Checkbox>清除已保存的 API Key（改用服务端环境变量）</Checkbox>
+            </Form.Item>
+          )}
           <div className="ms-skill-form-row">
             <Form.Item
-              name="timeout_seconds" label="超时（秒）"
+              name="timeout_seconds"
+              label="超时（秒）"
               rules={[{ required: true, message: '请输入超时时间' }]}
               className="ms-skill-form-icon"
             >
@@ -241,7 +431,22 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
             <Form.Item name="enabled" label="启用" valuePropName="checked">
               <Switch checkedChildren="启用" unCheckedChildren="停用" />
             </Form.Item>
+            <Form.Item name="is_active" label="立即生效" valuePropName="checked">
+              <Switch checkedChildren="生效" unCheckedChildren="备用" />
+            </Form.Item>
           </div>
+          {modalTestResult && (
+            <Alert
+              type={modalTestResult.ok ? 'success' : 'error'}
+              showIcon
+              message={modalTestResult.ok
+                ? `连接成功（${modalTestResult.latency_ms} ms · ${modalTestResult.model || '模型已响应'}）`
+                : `连接失败${modalTestResult.latency_ms > 0 ? `（${modalTestResult.latency_ms} ms）` : ''}`}
+              description={modalTestResult.ok
+                ? (modalTestResult.reply_preview ? `模型回复：${modalTestResult.reply_preview}` : '接口鉴权与对话响应均正常。')
+                : modalTestResult.error}
+            />
+          )}
         </Form>
       </Modal>
     </div>

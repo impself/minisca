@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/store"
 )
 
@@ -131,20 +132,31 @@ func (a api) deleteProject(c *gin.Context) {
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
 
+const maxAPIKeyRunes = 512
+
 type modelProfileBody struct {
-	Name           string `json:"name"`
-	Provider       string `json:"provider"`
-	BaseURL        string `json:"base_url"`
-	Model          string `json:"model"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	Enabled        *bool  `json:"enabled"`
+	Name           string  `json:"name"`
+	Provider       string  `json:"provider"`
+	BaseURL        string  `json:"base_url"`
+	Model          string  `json:"model"`
+	APIKey         *string `json:"api_key"`
+	ClearAPIKey    bool    `json:"clear_api_key"`
+	TimeoutSeconds int     `json:"timeout_seconds"`
+	Enabled        *bool   `json:"enabled"`
+	IsActive       *bool   `json:"is_active"`
 }
 
-func parseModelProfileBody(c *gin.Context) (store.ModelProfileInput, bool, bool) {
+type parsedModelProfile struct {
+	input       store.ModelProfileInput
+	enabledSet  bool
+	isActiveSet bool
+}
+
+func parseModelProfileBody(c *gin.Context, isUpdate bool) (parsedModelProfile, bool) {
 	var body modelProfileBody
 	if err := c.ShouldBindJSON(&body); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
-		return store.ModelProfileInput{}, false, false
+		return parsedModelProfile{}, false
 	}
 	in := store.ModelProfileInput{
 		Name:           strings.TrimSpace(body.Name),
@@ -157,23 +169,40 @@ func parseModelProfileBody(c *gin.Context) (store.ModelProfileInput, bool, bool)
 	if body.Enabled != nil {
 		in.Enabled = *body.Enabled
 	}
+	if body.IsActive != nil {
+		in.IsActive = *body.IsActive
+	}
+	if body.ClearAPIKey {
+		in.APIKey = ""
+		in.KeepAPIKey = false
+	} else if body.APIKey != nil && strings.TrimSpace(*body.APIKey) != "" {
+		in.APIKey = strings.TrimSpace(*body.APIKey)
+		in.KeepAPIKey = false
+	} else if isUpdate {
+		in.KeepAPIKey = true
+	}
 	if in.Name == "" || !validField(in.Name, maxProjectNameRunes) ||
 		!validField(in.Provider, maxProviderRunes) ||
 		!validField(in.BaseURL, maxBaseURLRunes) ||
 		!validField(in.Model, maxModelFieldRunes) ||
+		!validField(in.APIKey, maxAPIKeyRunes) ||
 		in.TimeoutSeconds < 0 || in.TimeoutSeconds > maxTimeoutSeconds {
 		respondError(c, http.StatusBadRequest, "invalid_profile", "模型配置字段非法或超过长度限制")
-		return store.ModelProfileInput{}, false, false
+		return parsedModelProfile{}, false
 	}
-	return in, true, body.Enabled != nil
+	return parsedModelProfile{
+		input:       in,
+		enabledSet:  body.Enabled != nil,
+		isActiveSet: body.IsActive != nil,
+	}, true
 }
 
 func (a api) createModelProfile(c *gin.Context) {
-	in, ok, _ := parseModelProfileBody(c)
+	parsed, ok := parseModelProfileBody(c, false)
 	if !ok {
 		return
 	}
-	p, err := a.svc.Store.CreateModelProfile(c.Request.Context(), in)
+	p, err := a.svc.Store.CreateModelProfile(c.Request.Context(), parsed.input)
 	if err != nil {
 		respondInternal(c, err)
 		return
@@ -210,15 +239,20 @@ func (a api) updateModelProfile(c *gin.Context) {
 		respondInternal(c, err)
 		return
 	}
-	in, ok, enabledSet := parseModelProfileBody(c)
+	parsed, ok := parseModelProfileBody(c, true)
 	if !ok {
 		return
 	}
-	// enabled 省略时保留原值，避免只改名称就把已停用配置重新启用。
-	if !enabledSet {
+	in := parsed.input
+	// enabled / is_active 省略时保留原值，避免只改名称就把已停用或已生效状态冲掉。
+	if !parsed.enabledSet {
 		in.Enabled = current.Enabled
 	}
-	if _, err := a.svc.Store.UpdateModelProfile(ctx, id, in); err != nil {
+	if !parsed.isActiveSet {
+		in.IsActive = current.IsActive
+	}
+	updated, err := a.svc.Store.UpdateModelProfile(ctx, id, in)
+	if err != nil {
 		if errors.Is(err, store.ErrModelProfileNotFound) {
 			respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
 			return
@@ -226,7 +260,62 @@ func (a api) updateModelProfile(c *gin.Context) {
 		respondInternal(c, err)
 		return
 	}
-	respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	respondJSON(c, http.StatusOK, gin.H{"ok": true, "profile": updated})
+}
+
+func (a api) activateModelProfile(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+		return
+	}
+	p, err := a.svc.Store.ActivateModelProfile(c.Request.Context(), id)
+	if err != nil {
+		if errors.Is(err, store.ErrModelProfileNotFound) {
+			respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
+			return
+		}
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, p)
+}
+
+func (a api) testModelConnection(c *gin.Context) {
+	var body struct {
+		ProfileID      string `json:"profile_id"`
+		Provider       string `json:"provider"`
+		BaseURL        string `json:"base_url"`
+		Model          string `json:"model"`
+		APIKey         string `json:"api_key"`
+		TimeoutSeconds int    `json:"timeout_seconds"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	profileID := strings.TrimSpace(body.ProfileID)
+	if profileID != "" && !validUUID(profileID) {
+		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+		return
+	}
+	if !validField(strings.TrimSpace(body.Provider), maxProviderRunes) ||
+		!validField(strings.TrimSpace(body.BaseURL), maxBaseURLRunes) ||
+		!validField(strings.TrimSpace(body.Model), maxModelFieldRunes) ||
+		!validField(strings.TrimSpace(body.APIKey), maxAPIKeyRunes) ||
+		body.TimeoutSeconds < 0 || body.TimeoutSeconds > maxTimeoutSeconds {
+		respondError(c, http.StatusBadRequest, "invalid_profile", "测试参数非法或超过长度限制")
+		return
+	}
+	res := a.svc.TestModelConnection(c.Request.Context(), app.TestModelConnectionInput{
+		ProfileID:      profileID,
+		Provider:       strings.TrimSpace(body.Provider),
+		BaseURL:        strings.TrimSpace(body.BaseURL),
+		Model:          strings.TrimSpace(body.Model),
+		APIKey:         strings.TrimSpace(body.APIKey),
+		TimeoutSeconds: body.TimeoutSeconds,
+	})
+	respondJSON(c, http.StatusOK, res)
 }
 
 func (a api) deleteModelProfile(c *gin.Context) {

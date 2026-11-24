@@ -25,10 +25,20 @@ export interface ScanEventMsg {
 
 export type EventConnStatus = 'connected' | 'disconnected';
 
+export interface LiveThinkingMsg {
+  scanId: string;
+  runId: string;
+  purpose?: string;
+  reset?: boolean;
+  done?: boolean;
+  delta?: string;
+}
+
 export function subscribeScanEvents(
   scanId: string,
   onEvent: (event: ScanEventMsg) => void,
   onStatus: (status: EventConnStatus) => void,
+  onThinking?: (msg: LiveThinkingMsg) => void,
 ): () => void {
   const source = new EventSource(
     `/api/scans/${encodeURIComponent(scanId)}/events?cursor=0`,
@@ -64,6 +74,27 @@ export function subscribeScanEvents(
         type: type as ScanEventType,
         payload,
         createdAt: data.created_at,
+      });
+    });
+  }
+  if (onThinking) {
+    source.addEventListener('run.thinking', (ev: MessageEvent<string>) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
+      if (typeof parsed !== 'object' || parsed === null) return;
+      const data = parsed as Record<string, unknown>;
+      if (typeof data.scan_id !== 'string' || typeof data.run_id !== 'string') return;
+      onThinking({
+        scanId: data.scan_id,
+        runId: data.run_id,
+        purpose: typeof data.purpose === 'string' ? data.purpose : undefined,
+        reset: data.reset === true,
+        done: data.done === true,
+        delta: typeof data.delta === 'string' ? data.delta : undefined,
       });
     });
   }

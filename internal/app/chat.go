@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/impself/minisca/internal/llm"
@@ -97,8 +96,9 @@ func (s *Service) runAgentCall(ctx context.Context, sessionID string, client *ll
 }
 
 func (s *Service) agentLLM(ctx context.Context, session store.AgentSession) (*llm.Client, error) {
-	if s.LLM == nil || session.ModelProfileID == nil {
-		return s.LLM, nil
+	if session.ModelProfileID == nil {
+		client, _ := s.resolveScanLLM(ctx)
+		return client, nil
 	}
 	profile, err := s.Store.GetModelProfile(ctx, *session.ModelProfileID)
 	if errors.Is(err, store.ErrModelProfileNotFound) {
@@ -107,18 +107,14 @@ func (s *Service) agentLLM(ctx context.Context, session store.AgentSession) (*ll
 	if err != nil {
 		return nil, err
 	}
-	if !profile.Enabled || (profile.BaseURL != "" &&
-		strings.TrimRight(profile.BaseURL, "/") != strings.TrimRight(s.LLMConfig.BaseURL, "/")) {
+	if !profile.Enabled {
 		return nil, nil
 	}
-	cfg := s.LLMConfig
-	if profile.Model != "" {
-		cfg.Model = profile.Model
+	client, _, err := s.buildClientFromProfile(profile)
+	if err != nil {
+		return nil, nil
 	}
-	if profile.TimeoutSeconds > 0 {
-		cfg.Timeout = profile.TimeoutSeconds
-	}
-	return llm.New(cfg), nil
+	return client, nil
 }
 
 // agentTurns 把已保存的会话整理为模型输入；失败的助手消息不进入上下文。

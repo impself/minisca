@@ -70,6 +70,19 @@ textarea,
   background: var(--ms-selection-bg);
 }
 
+/* 深色代码块在浅/深主题下均保持深底浅字，需独立高对比度选区色，避免浅色全局选区吞没代码文字。 */
+.ms-evidence-code::selection,
+.ms-evidence-code ::selection,
+.ms-code-block::selection,
+.ms-code-block ::selection,
+.ms-code-body::selection,
+.ms-code-body ::selection,
+.ms-stream-preview::selection,
+.ms-stream-preview ::selection {
+  background: var(--ms-code-selection-bg);
+  color: #FFFFFF;
+}
+
 /* ── 整体骨架 ─────────────────────────────────── */
 
 .ms-shell {
@@ -4322,10 +4335,50 @@ button.ms-ft-row--dir {
   gap: 8px;
 }
 
+/* 覆盖侧边历史列表的 20px 序号宽度，避免“第 N 次审查”折行成竖排。 */
+.ms-run-artifact-head .ms-run-index {
+  width: auto;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
 .ms-run-artifact-head time {
   margin-left: auto;
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
+}
+
+.ms-stream-import-events {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-run-events-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--ms-border);
+}
+
+.ms-run-events-toggle {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.ms-run-events-toggle:hover {
+  border-color: var(--ms-accent);
+  color: var(--ant-color-text);
 }
 
 .ms-run-artifact-sub {
@@ -5083,6 +5136,78 @@ button.ms-ft-row--dir {
   gap: 8px;
 }
 
+.ms-agent-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-agent-markdown > :where(p, ul, ol, pre, blockquote, .ms-agent-markdown-table) {
+  margin: 0 0 12px;
+}
+
+.ms-agent-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.ms-agent-markdown :where(h1, h2, h3, h4, h5, h6) {
+  margin: 0 0 8px;
+  font-size: 1.15em;
+  line-height: 1.45;
+}
+
+.ms-agent-markdown :where(ol, ul) {
+  padding-inline-start: 1.5em;
+}
+
+.ms-agent-markdown a {
+  color: var(--ms-accent);
+  text-decoration: underline;
+}
+
+.ms-agent-markdown code {
+  font-family: var(--ms-code-font);
+  font-size: 0.9em;
+}
+
+.ms-agent-markdown :not(pre) > code {
+  padding: 2px 4px;
+  border-radius: 4px;
+  background: var(--ms-surface-muted);
+}
+
+.ms-agent-markdown pre {
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  color: var(--ms-code-text);
+  background: var(--ms-code-body-bg);
+  overflow-wrap: normal;
+}
+
+.ms-agent-markdown blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--ms-border-strong);
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-agent-markdown-table {
+  overflow-x: auto;
+}
+
+.ms-agent-markdown-table table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.ms-agent-markdown-table :where(th, td) {
+  padding: 6px 10px;
+  border: 1px solid var(--ms-border);
+}
+
+.ms-agent-markdown-table th {
+  background: var(--ms-surface-muted);
+}
+
 .ms-reasoning {
   border: 1px solid var(--ms-border);
   border-radius: 10px;
@@ -5094,6 +5219,125 @@ button.ms-ft-row--dir {
 .ms-reasoning--live {
   border-color: color-mix(in srgb, var(--ms-accent) 45%, var(--ms-border));
   background: color-mix(in srgb, var(--ms-accent) 4%, var(--ms-surface));
+}
+
+.ms-stream-live-thinking {
+  margin-top: 8px;
+}
+
+/* 运行中停止按钮与待发送消息队列 */
+.ms-composer-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--ms-error-text) 40%, var(--ms-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ms-error-text) 8%, var(--ms-surface));
+  color: var(--ms-error-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.ms-composer-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ms-error-text) 16%, var(--ms-surface));
+  border-color: var(--ms-error-text);
+}
+
+.ms-composer-stop:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ms-composer-stop-sq {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.ms-queue-bar {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--ms-accent) 35%, var(--ms-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ms-accent) 4%, var(--ms-surface));
+}
+
+.ms-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  color: var(--ant-color-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.ms-queue-clear {
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ms-queue-clear:hover {
+  color: var(--ms-error-text);
+}
+
+.ms-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--ms-surface);
+  border: 1px solid var(--ms-border);
+  font-size: 12px;
+}
+
+.ms-queue-idx {
+  flex: none;
+  color: var(--ms-accent);
+  font-size: 11px;
+}
+
+.ms-queue-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+}
+
+.ms-queue-remove {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  cursor: pointer;
+}
+
+.ms-queue-remove:hover {
+  color: var(--ms-error-text);
 }
 
 .ms-reasoning-head {

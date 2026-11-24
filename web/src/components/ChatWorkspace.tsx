@@ -24,6 +24,7 @@ import { formatTime, runStatusView, shortTime } from '../format';
 import { presetIcon } from '../presets';
 import {
   ApiError,
+  cancelRun,
   createSampleScan,
   listSkills,
   listTools,
@@ -43,8 +44,9 @@ import type { CodeInspectionTarget } from './ReportView';
 import { ReportSwitcher, SnapshotBrowserPane, type ReportTab } from './ReportSwitcher';
 import { ExecutionTimeline } from './ExecutionTimeline';
 import { MsLoader } from './MsLoader';
+import { ReasoningBlock } from './ReasoningBlock';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
-import { subscribeScanEvents, type EventConnStatus, type ScanEventMsg } from '../events';
+import { subscribeScanEvents, type EventConnStatus, type LiveThinkingMsg, type ScanEventMsg } from '../events';
 import { eventTone } from '../status';
 import type { SendKey } from './SettingsPanel';
 
@@ -197,6 +199,16 @@ export function ChatWorkspace({
   const [prompt, setPrompt] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
+  const [liveThinking, setLiveThinking] = useState<{ runId: string; text: string; purpose?: string } | null>(null);
+  const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
+  const [queuedFollowUps, setQueuedFollowUps] = useState<Array<{
+    id: string;
+    focus: string;
+    skillIds: string[];
+    budget?: RunBudgetOption;
+  }>>([]);
+  const drainingQueueRef = useRef(false);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
   const [hasNewProgress, setHasNewProgress] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
@@ -282,7 +294,7 @@ export function ChatWorkspace({
     } else if (importEvents.length > 0) {
       setHasNewProgress(true);
     }
-  }, [detail, importEvents.length]);
+  }, [detail, importEvents.length, liveThinking?.text]);
 
   const scanId = detail?.id;
   const terminalSeen = useRef(new Set<number>());
@@ -290,7 +302,29 @@ export function ChatWorkspace({
     if (!scanId) return;
     terminalSeen.current.clear();
     setImportEvents([]);
+    setLiveThinking(null);
+    setExpandedRuns({});
+    setQueuedFollowUps([]);
+    setStoppingRunId(null);
+    drainingQueueRef.current = false;
     setConn(null);
+    const handleThinking = (msg: LiveThinkingMsg) => {
+      if (msg.done) {
+        setLiveThinking(null);
+        return;
+      }
+      if (msg.reset) {
+        setLiveThinking({ runId: msg.runId, text: msg.delta ?? '', purpose: msg.purpose });
+        return;
+      }
+      if (msg.delta) {
+        setLiveThinking((current) => ({
+          runId: msg.runId,
+          text: (current && current.runId === msg.runId ? current.text : '') + msg.delta,
+          purpose: msg.purpose ?? current?.purpose,
+        }));
+      }
+    };
     const close = subscribeScanEvents(
       scanId,
       (event) => {
@@ -299,6 +333,9 @@ export function ChatWorkspace({
             ? current
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
+        if (['run.paused', 'run.finished', 'run.failed'].includes(event.type)) {
+          setLiveThinking(null);
+        }
         if (
           ['import.completed', 'import.failed', 'scan.failed', 'run.paused', 'run.resumed', 'run.finished', 'run.failed'].includes(event.type) &&
           !terminalSeen.current.has(event.seq)
@@ -308,6 +345,7 @@ export function ChatWorkspace({
         }
       },
       setConn,
+      handleThinking,
     );
     return close;
   }, [scanId]);
@@ -409,17 +447,58 @@ export function ChatWorkspace({
   // 公开样例按默认范围执行：已附加本地 ZIP、正在导入或填写了范围草稿时禁用。
   // 范围草稿（分析对象/禁止读取）只随 ZIP 提交生效，样例入口会静默忽略它。
   const sampleDisabled = hasAttachment || sampleLoading !== null || hasScopeDraft;
-  const runInProgress = Boolean(detail?.runs.some((run) => run.status === 'running'));
+  const runningRun = detail?.runs.find((run) => run.status === 'running') ?? null;
+  const runInProgress = Boolean(runningRun);
   const runPaused = Boolean(detail?.runs.some((run) => run.status === 'paused'));
   const composerBlocked = !detail
     ? undefined
     : detail.import_status !== 'ready'
       ? '源码尚未就绪，暂不能补充重点'
-      : runInProgress
-        ? '审查进行中，完成后再补充新的重点'
-        : runPaused
-          ? '当前审查因预算上限暂停，请先在右侧选择继续或结束'
-          : undefined;
+      : runPaused
+        ? '当前审查因预算上限暂停，请先在右侧选择继续或结束'
+        : undefined;
+
+  const handleCancelRunning = async (runId: string) => {
+    if (!detail || stoppingRunId) return;
+    setStoppingRunId(runId);
+    try {
+      await cancelRun(detail.id, runId);
+      setLiveThinking(null);
+      await onRefreshDetail();
+    } catch {
+      // 忽略已结束等竞态错误，刷新以同步最新状态。
+      await onRefreshDetail();
+    } finally {
+      setStoppingRunId(null);
+    }
+  };
+
+  const handleComposerFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption) => {
+    if (runInProgress) {
+      setQueuedFollowUps((prev) => [
+        ...prev,
+        { id: crypto.randomUUID(), focus, skillIds: [...skillIds], budget },
+      ]);
+      return;
+    }
+    await submitFollowUp(focus, skillIds, budget);
+  };
+
+  useEffect(() => {
+    if (!detail || detail.import_status !== 'ready' || runInProgress || runPaused) return;
+    if (queuedFollowUps.length === 0 || drainingQueueRef.current) return;
+    const next = queuedFollowUps[0];
+    drainingQueueRef.current = true;
+    setQueuedFollowUps((prev) => prev.slice(1));
+    void submitFollowUp(next.focus, next.skillIds, next.budget)
+      .catch(() => {
+        // 提交失败时恢复到队首，避免用户消息丢失。
+        setQueuedFollowUps((prev) => [next, ...prev]);
+      })
+      .finally(() => {
+        drainingQueueRef.current = false;
+      });
+  }, [detail, runInProgress, runPaused, queuedFollowUps]);
 
   const handleInspectFileFromStream = (path: string, start?: number, end?: number) => {
     setInspectTarget({ path, start, end });
@@ -618,6 +697,93 @@ export function ChatWorkspace({
     ? detail.runs.length - detail.runs.findIndex((r) => r.id === selectedRun.id)
     : 0;
 
+  const runIdSet = new Set(chronologicalRuns.map((r) => r.id));
+  const scanLevelEvents: ScanEventMsg[] = [];
+  const eventsByRunId = new Map<string, ScanEventMsg[]>();
+  for (const ev of importEvents) {
+    const rid = typeof ev.payload.run_id === 'string' ? ev.payload.run_id : '';
+    if (rid && runIdSet.has(rid)) {
+      const list = eventsByRunId.get(rid);
+      if (list) list.push(ev);
+      else eventsByRunId.set(rid, [ev]);
+    } else {
+      scanLevelEvents.push(ev);
+    }
+  }
+
+  const renderStreamEvent = (event: ScanEventMsg) => {
+    if (event.type !== 'run.round') {
+      return (
+        <li key={event.seq} className="ms-milestone-event">
+          <span className="ms-mono ms-event-seq">#{event.seq}</span>
+          <span className={`ms-event-chip${eventTone[event.type] ? ` ms-event-chip--${eventTone[event.type]}` : ''}`}>
+            {eventLabels[event.type] ?? event.type}
+          </span>
+          <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
+        </li>
+      );
+    }
+    const payload = event.payload;
+    const round = typeof payload.round === 'number' ? payload.round : '?';
+    const roleKey = typeof payload.role === 'string' ? payload.role : '';
+    const statusKey = typeof payload.status === 'string' ? payload.status : '';
+    const note = typeof payload.note === 'string' ? payload.note : '';
+    const rawErrText = typeof payload.error === 'string' ? payload.error : '';
+    const errText = roundErrorLabels[rawErrText] ?? rawErrText;
+    const actions = parseRoundActions(payload);
+    const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
+    const tokStr = usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number'
+      ? `${usage.prompt_tokens + usage.completion_tokens} tok`
+      : null;
+
+    return (
+      <li key={event.seq} className={`ms-round-card${statusKey === 'denied' || statusKey === 'format_error' ? ' ms-round-card--warn' : ''}`}>
+        <div className="ms-round-card-head">
+          <span className="ms-round-badge ms-mono">第 {round} 轮</span>
+          {roleKey && (
+            <span className="ms-chip ms-chip--info">
+              {roundRoleLabels[roleKey] ?? roleKey}
+            </span>
+          )}
+          <span className="ms-round-status">{roundStatusLabels[statusKey] ?? statusKey}</span>
+          {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
+          <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
+        </div>
+        {note && <p className="ms-round-note">{note}</p>}
+        {errText && <p className="ms-round-err">{errText}</p>}
+        {actions.length > 0 && (
+          <div className="ms-round-actions">
+            {actions.map((act, idx) => {
+              if (act.tool === 'read' && act.path) {
+                const rangeText = act.start !== undefined && act.end !== undefined
+                  ? `:${act.start}-${act.end}`
+                  : '';
+                return (
+                  <Tooltip key={idx} title="点击查看源码">
+                    <button
+                      type="button"
+                      className="ms-action-chip ms-action-chip--clickable ms-mono"
+                      onClick={() => handleInspectFileFromStream(act.path!, act.start, act.end)}
+                    >
+                      <FileTextOutlined />
+                      <span>阅读 {act.path}{rangeText}</span>
+                    </button>
+                  </Tooltip>
+                );
+              }
+              return (
+                <span key={idx} className="ms-action-chip ms-mono">
+                  {act.tool === 'search' ? <SearchOutlined /> : <FileSearchOutlined />}
+                  <span>{formatRoundAction(act)}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div className="ms-workbench">
       {compactMode && canShowCanvas && (
@@ -712,7 +878,33 @@ export function ChatWorkspace({
                   />
                 </div>
 
-                {/* 2. 后续补充重点与运行卡片 */}
+                {/* 2. 代码导入里程碑（紧跟初始提交） */}
+                {(scanLevelEvents.length > 0 || conn) && (
+                  <section className="ms-stream-import-events" aria-label="代码导入记录">
+                    <div className="ms-events-head">
+                      <span>代码导入</span>
+                      {conn && (
+                        <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
+                          <i />{conn === 'connected' ? '实时同步' : '连接已断开'}
+                        </span>
+                      )}
+                    </div>
+                    {scanLevelEvents.length > 0 ? (
+                      <ol className="ms-round-stream">
+                        {scanLevelEvents.map(renderStreamEvent)}
+                      </ol>
+                    ) : (
+                      detail.import_status === 'importing' && (
+                        <p className="ms-events-empty">
+                          <MsLoader kind="sweep" label="导入中" />
+                          正在等待代码导入…
+                        </p>
+                      )
+                    )}
+                  </section>
+                )}
+
+                {/* 3. 按时间顺序逐次展示每次审查与各自的分析过程 */}
                 {chronologicalRuns.length === 0 ? (
                   <div className="ms-stream-notice">
                     {detail.import_status === 'importing'
@@ -724,6 +916,11 @@ export function ChatWorkspace({
                     const runNumber = idx + 1;
                     const status = runStatusView(run.status);
                     const isSelected = selectedRun?.id === run.id;
+                    const isRunning = run.status === 'running';
+                    const runEvents = eventsByRunId.get(run.id) ?? [];
+                    const defaultOpen = isRunning || isSelected;
+                    const isExpanded = expandedRuns[run.id] ?? defaultOpen;
+                    const runThinkingText = liveThinking?.runId === run.id ? liveThinking.text : '';
                     return (
                       <div key={run.id} className="ms-run-turn">
                         {run.focus?.trim() && (
@@ -754,7 +951,7 @@ export function ChatWorkspace({
                           <div className="ms-run-artifact-head">
                             <span className="ms-run-index">第 {runNumber} 次审查</span>
                             <span className={`ms-run-status ms-run-status--${run.status}`}>
-                              {run.status === 'running' && <MsLoader kind="dots" label={status.label} />}
+                              {isRunning && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
                             </span>
                             <time className="ms-mono">{clock(run.started_at)}</time>
@@ -762,114 +959,48 @@ export function ChatWorkspace({
                           <div className="ms-run-artifact-sub">
                             <span>{run.focus?.trim() ? `重点：${run.focus.trim()}` : '全量默认审查'}</span>
                             <span className="ms-run-artifact-cta">
-                              {run.status === 'running' ? '查看进度' : '查看报告'}
+                              {isRunning ? '查看进度' : '查看报告'}
                             </span>
                           </div>
                         </button>
+
+                        {(runEvents.length > 0 || isRunning) && (
+                          <div className="ms-run-events-block">
+                            {runEvents.length > 0 && (
+                              <button
+                                type="button"
+                                className="ms-run-events-toggle"
+                                aria-expanded={isExpanded}
+                                onClick={() => setExpandedRuns((prev) => ({ ...prev, [run.id]: !isExpanded }))}
+                              >
+                                <span>{isExpanded ? '收起' : '展开'}分析过程（{runEvents.length} 条记录）</span>
+                              </button>
+                            )}
+                            {isExpanded && runEvents.length > 0 && (
+                              <ol className="ms-round-stream">
+                                {runEvents.map(renderStreamEvent)}
+                              </ol>
+                            )}
+                            {isRunning && (
+                              <div className="ms-stream-live-thinking">
+                                <ReasoningBlock
+                                  reasoning={runThinkingText}
+                                  streaming
+                                  defaultExpanded
+                                  label={
+                                    runThinkingText.trim()
+                                      ? `模型思考中… · ${runThinkingText.trim().length} 字`
+                                      : '正在等待模型思考…'
+                                  }
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })
                 )}
-
-                <section className="ms-stream-events" aria-label="分析过程">
-                  <div className="ms-events-head">
-                    <span>分析过程</span>
-                    {conn && (
-                      <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
-                        <i />{conn === 'connected' ? '实时同步' : '连接已断开'}
-                      </span>
-                    )}
-                  </div>
-
-                  {importEvents.length === 0 ? (
-                    <p className="ms-events-empty">
-                      {detail.import_status === 'importing' && <MsLoader kind="sweep" label="导入中" />}
-                      {detail.import_status === 'importing' ? '正在等待代码导入…' : '暂无分析记录'}
-                    </p>
-                  ) : (
-                    <ol className="ms-round-stream">
-                      {importEvents.map((event) => {
-                        if (event.type !== 'run.round') {
-                          return (
-                            <li key={event.seq} className="ms-milestone-event">
-                              <span className="ms-mono ms-event-seq">#{event.seq}</span>
-                              <span className={`ms-event-chip${eventTone[event.type] ? ` ms-event-chip--${eventTone[event.type]}` : ''}`}>
-                                {eventLabels[event.type] ?? event.type}
-                              </span>
-                              <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
-                            </li>
-                          );
-                        }
-                        const payload = event.payload;
-                        const round = typeof payload.round === 'number' ? payload.round : '?';
-                        const roleKey = typeof payload.role === 'string' ? payload.role : '';
-                        const statusKey = typeof payload.status === 'string' ? payload.status : '';
-                        const note = typeof payload.note === 'string' ? payload.note : '';
-                        const rawErrText = typeof payload.error === 'string' ? payload.error : '';
-                        const errText = roundErrorLabels[rawErrText] ?? rawErrText;
-                        const actions = parseRoundActions(payload);
-                        const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
-                        const tokStr = usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number'
-                          ? `${usage.prompt_tokens + usage.completion_tokens} tok`
-                          : null;
-
-                        return (
-                          <li key={event.seq} className={`ms-round-card${statusKey === 'denied' || statusKey === 'format_error' ? ' ms-round-card--warn' : ''}`}>
-                            <div className="ms-round-card-head">
-                              <span className="ms-round-badge ms-mono">第 {round} 轮</span>
-                              {roleKey && (
-                                <span className="ms-chip ms-chip--info">
-                                  {roundRoleLabels[roleKey] ?? roleKey}
-                                </span>
-                              )}
-                              <span className="ms-round-status">{roundStatusLabels[statusKey] ?? statusKey}</span>
-                              {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
-                              <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
-                            </div>
-                            {note && <p className="ms-round-note">{note}</p>}
-                            {errText && <p className="ms-round-err">{errText}</p>}
-                            {actions.length > 0 && (
-                              <div className="ms-round-actions">
-                                {actions.map((act, idx) => {
-                                  if (act.tool === 'read' && act.path) {
-                                    const rangeText = act.start !== undefined && act.end !== undefined
-                                      ? `:${act.start}-${act.end}`
-                                      : '';
-                                    return (
-                                      <Tooltip key={idx} title="点击查看源码">
-                                        <button
-                                          type="button"
-                                          className="ms-action-chip ms-action-chip--clickable ms-mono"
-                                          onClick={() => handleInspectFileFromStream(act.path!, act.start, act.end)}
-                                        >
-                                          <FileTextOutlined />
-                                          <span>阅读 {act.path}{rangeText}</span>
-                                        </button>
-                                      </Tooltip>
-                                    );
-                                  }
-                                  return (
-                                    <span key={idx} className="ms-action-chip ms-mono">
-                                      {act.tool === 'search' ? <SearchOutlined /> : <FileSearchOutlined />}
-                                      <span>{formatRoundAction(act)}</span>
-                                    </span>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </li>
-                        );
-                      })}
-                    </ol>
-                  )}
-
-                  {runInProgress && (
-                    <div className="ms-stream-live-row">
-                      <MsLoader kind="dots" label="分析中" />
-                      <span>正在分析代码…</span>
-                    </div>
-                  )}
-                </section>
               </div>
 
               {hasNewProgress && (
@@ -880,6 +1011,39 @@ export function ChatWorkspace({
             </div>
 
             <div className="ms-workbench-composer">
+              {queuedFollowUps.length > 0 && (
+                <div className="ms-queue-bar" aria-label="待发送队列">
+                  <div className="ms-queue-head">
+                    <span>待发送队列（{queuedFollowUps.length}）· 当前轮次结束后自动发送</span>
+                    <button
+                      type="button"
+                      className="ms-queue-clear"
+                      onClick={() => setQueuedFollowUps([])}
+                    >
+                      清空
+                    </button>
+                  </div>
+                  <ol className="ms-queue-list">
+                    {queuedFollowUps.map((item, idx) => (
+                      <li key={item.id} className="ms-queue-item">
+                        <span className="ms-queue-idx ms-mono">#{idx + 1}</span>
+                        <span className="ms-queue-text">{item.focus}</span>
+                        {item.skillIds.length > 0 && (
+                          <span className="ms-chip ms-chip--info">{item.skillIds.length} 技能</span>
+                        )}
+                        <button
+                          type="button"
+                          className="ms-queue-remove"
+                          aria-label={`移出队列第 ${idx + 1} 条`}
+                          onClick={() => setQueuedFollowUps((prev) => prev.filter((q) => q.id !== item.id))}
+                        >
+                          <CloseCircleOutlined />
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              )}
               <Composer
                 skills={skills}
                 selectedSkillIds={selectedSkillIds}
@@ -887,11 +1051,14 @@ export function ChatWorkspace({
                 prompt={prompt}
                 onPromptChange={setPrompt}
                 onSubmitted={onSubmitted}
-                onFollowUp={detail.import_status === 'ready' ? submitFollowUp : undefined}
+                onFollowUp={detail.import_status === 'ready' ? handleComposerFollowUp : undefined}
                 allowAttachment={false}
                 blockedReason={composerBlocked}
                 sendKey={sendKey}
                 focusSignal={focusSignal}
+                queueMode={runInProgress}
+                onStopRunning={runningRun ? () => void handleCancelRunning(runningRun.id) : undefined}
+                stoppingRunning={Boolean(runningRun && stoppingRunId === runningRun.id)}
               />
             </div>
           </section>

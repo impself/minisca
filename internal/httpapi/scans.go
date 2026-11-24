@@ -50,6 +50,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/scans/:id/runs", limitBody(), a.startScanRun)
 	r.POST("/api/scans/:id/runs/:run_id/resume", limitBody(), a.resumeScanRun)
 	r.POST("/api/scans/:id/runs/:run_id/stop", limitBody(), a.stopPausedRun)
+	r.POST("/api/scans/:id/runs/:run_id/cancel", limitBody(), a.cancelRunningRun)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id/files", a.listSnapshotFiles)
 	r.GET("/api/scans/:id/file", a.browseSnapshotFile)
@@ -78,7 +79,9 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.DELETE("/api/projects/:id", a.deleteProject)
 	r.GET("/api/model-profiles", a.listModelProfiles)
 	r.POST("/api/model-profiles", limitSmallBody(), a.createModelProfile)
+	r.POST("/api/model-profiles/test", limitSmallBody(), a.testModelConnection)
 	r.PUT("/api/model-profiles/:id", limitSmallBody(), a.updateModelProfile)
+	r.POST("/api/model-profiles/:id/activate", a.activateModelProfile)
 	r.DELETE("/api/model-profiles/:id", a.deleteModelProfile)
 	r.POST("/api/agent/sessions/:id/project", limitSmallBody(), a.setAgentSessionProject)
 	r.POST("/api/agent/sessions/:id/model", limitSmallBody(), a.setAgentSessionModel)
@@ -412,6 +415,33 @@ func (a api) stopPausedRun(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
 	case errors.Is(err, app.ErrRunNotPaused):
 		respondError(c, http.StatusConflict, "run_not_paused", "当前运行未处于暂停状态")
+	default:
+		respondInternal(c, err)
+	}
+}
+
+// cancelRunningRun 处理 POST /api/scans/:id/runs/:run_id/cancel：手动中止正在运行的审查。
+func (a api) cancelRunningRun(c *gin.Context) {
+	scanID := c.Param("id")
+	runID := c.Param("run_id")
+	if !validUUID(scanID) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	if !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+		return
+	}
+	_, err := a.svc.CancelRun(c.Request.Context(), scanID, runID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"run_id": runID, "status": "failed"})
+	case errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
+	case errors.Is(err, store.ErrRunNotFound):
+		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
+	case errors.Is(err, app.ErrRunNotRunning):
+		respondError(c, http.StatusConflict, "run_not_running", "当前运行已结束或未在运行中")
 	default:
 		respondInternal(c, err)
 	}

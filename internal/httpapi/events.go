@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/store"
 )
 
@@ -59,6 +60,15 @@ func (a api) scanEvents(c *gin.Context) {
 	c.Writer.Flush()
 
 	ctx := c.Request.Context()
+	initialThinking, thinkingCh, unsubThinking := a.svc.SubscribeLiveThinking(id)
+	defer unsubThinking()
+	if initialThinking != nil {
+		if err := writeLiveThinkingSSE(c, *initialThinking); err != nil {
+			return
+		}
+		c.Writer.Flush()
+	}
+
 	poll := time.NewTicker(a.ssePoll)
 	defer poll.Stop()
 	heartbeat := time.NewTicker(a.sseHeartbeat)
@@ -68,6 +78,11 @@ func (a api) scanEvents(c *gin.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case live := <-thinkingCh:
+			if err := writeLiveThinkingSSE(c, live); err != nil {
+				return
+			}
+			c.Writer.Flush()
 		case <-heartbeat.C:
 			if _, err := c.Writer.WriteString(": ping\n\n"); err != nil {
 				return
@@ -118,6 +133,21 @@ func writeSSE(c *gin.Context, e store.Event) error {
 		return err
 	}
 	if _, err := c.Writer.WriteString("event: " + e.Type + "\n"); err != nil {
+		return err
+	}
+	if _, err := c.Writer.WriteString("data: " + string(data) + "\n\n"); err != nil {
+		return err
+	}
+	return nil
+}
+
+// writeLiveThinkingSSE 推送瞬时模型思考增量：不写 id 行，不影响已提交事件的 Last-Event-ID 游标。
+func writeLiveThinkingSSE(c *gin.Context, ev app.LiveThinkingEvent) error {
+	data, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	if _, err := c.Writer.WriteString("event: run.thinking\n"); err != nil {
 		return err
 	}
 	if _, err := c.Writer.WriteString("data: " + string(data) + "\n\n"); err != nil {

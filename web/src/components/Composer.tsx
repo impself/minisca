@@ -71,6 +71,11 @@ interface ComposerProps {
   onTextSubmit?: (text: string) => Promise<void>;
   /** 外部递增此计数时自动聚焦输入框（如点击未决项「补充审查」）。 */
   focusSignal?: number;
+  /** 当前审查运行中时进入排队模式：发送改为加入待发送队列。 */
+  queueMode?: boolean;
+  /** 停止当前正在运行的审查。 */
+  onStopRunning?: () => void;
+  stoppingRunning?: boolean;
 }
 
 export function Composer({
@@ -91,6 +96,9 @@ export function Composer({
   scopeProjectId,
   onTextSubmit,
   focusSignal = 0,
+  queueMode = false,
+  onStopRunning,
+  stoppingRunning = false,
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [file, setFile] = useState<File | null>(null);
@@ -323,7 +331,9 @@ export function Composer({
         variant="borderless"
         placeholder={allowAttachment
           ? '输入审查重点，或拖入 ZIP 代码包开始分析…'
-          : '输入补充审查重点（例如：重点查某个接口或确认已有防护）…'}
+          : queueMode
+            ? '当前正在审查，输入内容将加入待发送队列（本轮结束后自动执行）…'
+            : '输入补充审查重点（例如：重点查某个接口或确认已有防护）…'}
         aria-label="审查需求输入框"
         className="ms-composer-area"
       />
@@ -470,11 +480,25 @@ export function Composer({
         {prompt.length > 0 && (
           <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
         )}
-        <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : '发送'} placement="top">
+        {onStopRunning && (
+          <Tooltip title="立即停止当前审查" placement="top">
+            <button
+              type="button"
+              className="ms-composer-stop"
+              aria-label="停止当前审查"
+              disabled={stoppingRunning}
+              onClick={onStopRunning}
+            >
+              <span className="ms-composer-stop-sq" aria-hidden="true" />
+              <span>{stoppingRunning ? '停止中…' : '停止'}</span>
+            </button>
+          </Tooltip>
+        )}
+        <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : (queueMode ? '加入待发送队列' : '发送')} placement="top">
           <button
             type="button"
             className="ms-composer-send"
-            aria-label="发送"
+            aria-label={queueMode ? '加入待发送队列' : '发送'}
             disabled={sendDisabled}
             onClick={() => void submit()}
           >

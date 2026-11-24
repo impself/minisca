@@ -130,6 +130,11 @@ func (c *Client) Review(ctx context.Context, instruction, materials string, maxO
 	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, maxOutputTokens)
 }
 
+// ReviewStream 以流式发送源码审查请求，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
+func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
+	return c.completeStream(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, maxOutputTokens, onDelta)
+}
+
 // Turn 是通用会话发给模型的一轮文本，role 只取 system/user/assistant。
 type Turn struct {
 	Role    string
@@ -151,7 +156,7 @@ func (c *Client) ChatTurnsStream(ctx context.Context, turns []Turn, onDelta func
 	for _, turn := range turns {
 		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
 	}
-	return c.completeStream(ctx, messages, onDelta)
+	return c.completeStream(ctx, messages, 0, onDelta)
 }
 
 func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutputTokens int) (Reply, error) {
@@ -188,10 +193,11 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutput
 	return parseJSONReply(body)
 }
 
-func (c *Client) completeStream(ctx context.Context, messages []chatMessage, onDelta func(StreamDelta)) (Reply, error) {
+func (c *Client) completeStream(ctx context.Context, messages []chatMessage, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
 	payload, err := json.Marshal(chatRequest{
 		Model:         c.llmConfig.Model,
 		Messages:      messages,
+		MaxTokens:     maxOutputTokens,
 		Stream:        true,
 		StreamOptions: &streamOptions{IncludeUsage: true},
 	})

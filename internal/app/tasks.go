@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/impself/minisca/internal/config"
@@ -33,6 +34,41 @@ type Service struct {
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
 	// Python Agent。
 	autoRun bool
+	// thinking 缓存各会话当前在途模型调用的思考文本，供 SSE 实时推送。
+	thinking liveThinkingHub
+	// runCancels 记录本进程内在途运行的取消函数，供手动中止审查立即停止在途请求与子进程。
+	runCancels struct {
+		mu sync.Mutex
+		m  map[string]context.CancelFunc
+	}
+}
+
+// ErrRunNotRunning 表示目标运行未处于 running 状态，不能执行手动中止。
+var ErrRunNotRunning = errors.New("run is not running")
+
+func (s *Service) registerRunCancel(runID string, cancel context.CancelFunc) {
+	s.runCancels.mu.Lock()
+	if s.runCancels.m == nil {
+		s.runCancels.m = make(map[string]context.CancelFunc)
+	}
+	s.runCancels.m[runID] = cancel
+	s.runCancels.mu.Unlock()
+}
+
+func (s *Service) unregisterRunCancel(runID string) {
+	s.runCancels.mu.Lock()
+	delete(s.runCancels.m, runID)
+	s.runCancels.mu.Unlock()
+}
+
+func (s *Service) triggerRunCancel(runID string) {
+	s.runCancels.mu.Lock()
+	cancel := s.runCancels.m[runID]
+	delete(s.runCancels.m, runID)
+	s.runCancels.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // SetAutoRun 开启导入后自动执行。
@@ -169,8 +205,9 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 // 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
 // 记录为 failed。
 func (s *Service) autoExecute(taskID, digest, composedGoal string, maxCalls, maxTokens int) {
+	_, modelName := s.resolveScanLLM(context.Background())
 	runID, err := s.Store.StartReviewWithBudget(context.Background(), taskID, digest,
-		coalesceStr(s.ModelName, "auto-run"), "", "", composedGoal, maxCalls, maxTokens, store.RunIdempotency{})
+		coalesceStr(modelName, "auto-run"), "", "", composedGoal, maxCalls, maxTokens, store.RunIdempotency{})
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
 		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
@@ -234,8 +271,9 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	if len(runs) > 0 {
 		parent = runs[0].ID
 	}
+	_, modelName := s.resolveScanLLM(ctx)
 	runID, err := s.Store.StartReviewWithBudget(ctx, taskID, *details.Task.SourceDigest,
-		coalesceStr(s.ModelName, "follow-up"), focus, parent, composed, maxCalls, maxTokens,
+		coalesceStr(modelName, "follow-up"), focus, parent, composed, maxCalls, maxTokens,
 		store.RunIdempotency{Key: idemKey, ContentDigest: digest})
 	if errors.Is(err, store.ErrDuplicateRunKey) {
 		// 并发窗口：同键插入已由另一请求完成，重查取回。
@@ -287,15 +325,42 @@ func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
 	// 配置了模型时回复可能较慢，等待期限随之放宽。
 	sessionTimeout := 15 * time.Minute
 	requestTimeout := 60 * time.Second
-	if s.LLM != nil {
+	if client, _ := s.resolveScanLLM(context.Background()); client != nil {
 		sessionTimeout = 20 * time.Minute
 		requestTimeout = 300 * time.Second
 	}
 	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
-	defer cancel()
+	s.registerRunCancel(runID, cancel)
+	defer func() {
+		s.unregisterRunCancel(runID)
+		cancel()
+	}()
 	_, _ = s.RunAgentRunWithOptions(execCtx, "agent/.venv/Scripts/python.exe",
 		filepath.Join(s.DataDir, "agent-work"), taskID, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID, opts)
+}
+
+// CancelRun 手动中止正在运行的审查：先在数据库落为 failed 终态并写入 run.failed 事件，
+// 再清除实时思考状态并取消本进程在途的模型请求与 Python 子进程。
+func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.RunReportResult, error) {
+	if _, err := s.TaskDetails(ctx, taskID); err != nil {
+		return store.RunReportResult{}, err
+	}
+	run, err := s.Store.GetRun(ctx, taskID, runID)
+	if err != nil {
+		return store.RunReportResult{}, err
+	}
+	if run.Status != "running" {
+		return store.RunReportResult{}, ErrRunNotRunning
+	}
+	reason := "用户手动中止审查"
+	res, err := s.Store.FinishRunReport(ctx, runID, "failed", []byte("{}"), &reason)
+	if err != nil {
+		return store.RunReportResult{}, err
+	}
+	s.finishLiveThinking(taskID, runID)
+	s.triggerRunCancel(runID)
+	return res, nil
 }
 
 // ResumeRun 为因预算耗尽而暂停的运行追加预算（或解除上限），并从最新检查点恢复后台执行。

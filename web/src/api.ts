@@ -493,6 +493,22 @@ export async function stopPausedRun(scanId: string, runId: string): Promise<void
   }
 }
 
+export async function cancelRun(scanId: string, runId: string): Promise<void> {
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  if (!resp.ok) {
+    const body = await resp.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
+    throw new ApiError(
+      body?.error?.code ?? 'unknown_error',
+      body?.error?.message ?? `中止审查失败（HTTP ${resp.status}）`,
+      resp.status,
+    );
+  }
+}
+
 // ── 平台工作台：技能库、快照浏览、工具注册表 ──
 
 export interface Skill {
@@ -650,15 +666,43 @@ export interface ModelProfile {
   provider: string;
   base_url: string;
   model: string;
+  has_api_key: boolean;
+  api_key_masked?: string;
   timeout_seconds: number;
   enabled: boolean;
+  is_active: boolean;
   created_at: string;
   updated_at: string;
 }
 
-export type ModelProfileInput = Pick<
-  ModelProfile, 'name' | 'provider' | 'base_url' | 'model' | 'timeout_seconds' | 'enabled'
->;
+export interface ModelProfileInput {
+  name: string;
+  provider: string;
+  base_url: string;
+  model: string;
+  api_key?: string;
+  clear_api_key?: boolean;
+  timeout_seconds: number;
+  enabled: boolean;
+  is_active?: boolean;
+}
+
+export interface TestModelConnectionInput {
+  profile_id?: string;
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  timeout_seconds?: number;
+}
+
+export interface TestModelConnectionResult {
+  ok: boolean;
+  latency_ms: number;
+  model?: string;
+  reply_preview?: string;
+  error?: string;
+}
 
 function parseProject(data: unknown): Project {
   if (!isObject(data)) throw new ApiError('invalid_response', '项目字段无效', 0);
@@ -679,10 +723,24 @@ function parseModelProfile(data: unknown): ModelProfile {
     provider: requireString(data, 'provider'),
     base_url: optionalString(data, 'base_url') ?? '',
     model: requireString(data, 'model'),
+    has_api_key: data.has_api_key === true,
+    api_key_masked: optionalString(data, 'api_key_masked'),
     timeout_seconds: typeof data.timeout_seconds === 'number' ? data.timeout_seconds : 0,
     enabled: data.enabled === true,
+    is_active: data.is_active === true,
     created_at: requireString(data, 'created_at'),
     updated_at: requireString(data, 'updated_at'),
+  };
+}
+
+function parseTestModelConnectionResult(data: unknown): TestModelConnectionResult {
+  if (!isObject(data)) throw new ApiError('invalid_response', '测试连接响应无效', 0);
+  return {
+    ok: data.ok === true,
+    latency_ms: typeof data.latency_ms === 'number' ? data.latency_ms : 0,
+    model: optionalString(data, 'model'),
+    reply_preview: optionalString(data, 'reply_preview'),
+    error: optionalString(data, 'error'),
   };
 }
 
@@ -758,6 +816,26 @@ export function updateModelProfile(id: string, input: ModelProfileInput): Promis
 
 export function deleteModelProfile(id: string): Promise<void> {
   return sendJSON(`/api/model-profiles/${encodeURIComponent(id)}`, 'DELETE', undefined, requireOk, '删除模型配置失败');
+}
+
+export function activateModelProfile(id: string): Promise<ModelProfile> {
+  return sendJSON(
+    `/api/model-profiles/${encodeURIComponent(id)}/activate`,
+    'POST',
+    undefined,
+    parseModelProfile,
+    '切换生效模型配置失败',
+  );
+}
+
+export function testModelConnection(input: TestModelConnectionInput): Promise<TestModelConnectionResult> {
+  return sendJSON(
+    '/api/model-profiles/test',
+    'POST',
+    input,
+    parseTestModelConnectionResult,
+    '测试模型连接失败',
+  );
 }
 
 export function setScanProject(scanId: string, projectId: string): Promise<void> {

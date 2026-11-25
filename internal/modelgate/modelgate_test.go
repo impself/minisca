@@ -72,7 +72,7 @@ func TestAuthorizeRegistersAndSettles(t *testing.T) {
 		scanID).Scan(&runID); err != nil {
 		t.Fatal(err)
 	}
-	d1, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate", 0)
+	d1, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate", 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,11 +85,11 @@ func TestAuthorizeRegistersAndSettles(t *testing.T) {
 	if attributed == nil || *attributed != runID {
 		t.Fatalf("call 应归属运行 %s: %v", runID, attributed)
 	}
-	d2, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate", 0)
+	d2, err := gate.Authorize(ctx, scanID, runID, "same-req", "investigate", 0, "", "")
 	if !errors.Is(err, ErrDuplicateRequest) || d2.CallID != d1.CallID {
 		t.Fatalf("重复 request_id 应返回原 call_id: %+v err=%v", d2, err)
 	}
-	if _, err := gate.Authorize(ctx, scanID, "", "bad-purpose", "unknown", 0); err == nil {
+	if _, err := gate.Authorize(ctx, scanID, "", "bad-purpose", "unknown", 0, "", ""); err == nil {
 		t.Fatal("未知 purpose 应报错")
 	}
 	// completed 结算与重复结算拒绝。
@@ -101,14 +101,14 @@ func TestAuthorizeRegistersAndSettles(t *testing.T) {
 		t.Fatal("重复结算应失败")
 	}
 	// 无发送资格登记 denied；发送失败（结果未知）保留 unknown。
-	d3, err := gate.Authorize(ctx, scanID, runID, "no-grant", "investigate", 0)
+	d3, err := gate.Authorize(ctx, scanID, runID, "no-grant", "investigate", 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.MarkDenied(ctx, d3.CallID); err != nil {
 		t.Fatal(err)
 	}
-	d4, err := gate.Authorize(ctx, scanID, runID, "send-failed", "investigate", 0)
+	d4, err := gate.Authorize(ctx, scanID, runID, "send-failed", "investigate", 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestConcurrentSameRequestIDRegistersOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			d, err := gate.Authorize(ctx, scanID, "", "race-same", "investigate", 0)
+			d, err := gate.Authorize(ctx, scanID, "", "race-same", "investigate", 0, "", "")
 			if err != nil && !errors.Is(err, ErrDuplicateRequest) {
 				t.Errorf("意外错误: %v", err)
 				return
@@ -191,13 +191,13 @@ func TestRunBudgetExhaustedIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	budgetGate := NewWithBudget(baseGate.pool, 2, 0)
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-1", "plan", 0); err != nil {
+	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-1", "plan", 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-2", "investigate", 0); err != nil {
+	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-2", "investigate", 0, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-3", "verify", 0); !errors.Is(err, ErrBudgetExhausted) {
+	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-3", "verify", 0, "", ""); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatalf("第 3 次请求应触发 ErrBudgetExhausted，实际 %v", err)
 	}
 }
@@ -214,7 +214,7 @@ func TestRunBudgetReservesInputAndCapsOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := NewWithBudget(baseGate.pool, 0, 1000)
-	d1, err := gate.Authorize(ctx, scanID, runID, "in-1", "investigate", 300)
+	d1, err := gate.Authorize(ctx, scanID, runID, "in-1", "investigate", 300, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestRunBudgetReservesInputAndCapsOutput(t *testing.T) {
 		t.Fatalf("在途预留应登记 1000，实际 %d", reserved)
 	}
 	// 预留在途占满预算：结算前不得再发新请求。
-	if _, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100); !errors.Is(err, ErrBudgetExhausted) {
+	if _, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatalf("预留 1000 后应无剩余预算，实际 %v", err)
 	}
 	// 完成结算后由真实用量（150）取代预留。
@@ -238,7 +238,7 @@ func TestRunBudgetReservesInputAndCapsOutput(t *testing.T) {
 	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err != nil {
 		t.Fatal(err)
 	}
-	d2, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100)
+	d2, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestRunBudgetReservesInputAndCapsOutput(t *testing.T) {
 	if err := gate.MarkUnknownAfterAuthorize(ctx, d2.CallID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gate.Authorize(ctx, scanID, runID, "in-3", "investigate", 100); !errors.Is(err, ErrBudgetExhausted) {
+	if _, err := gate.Authorize(ctx, scanID, runID, "in-3", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatalf("未知调用保留预留后应拒绝第三次请求，实际 %v", err)
 	}
 }
@@ -266,14 +266,57 @@ func TestCompleteWithoutUsageKeepsReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := NewWithBudget(baseGate.pool, 0, 1000)
-	d1, err := gate.Authorize(ctx, scanID, runID, "no-usage", "investigate", 300)
+	d1, err := gate.Authorize(ctx, scanID, runID, "no-usage", "investigate", 300, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := gate.Complete(ctx, d1.CallID, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gate.Authorize(ctx, scanID, runID, "next", "investigate", 100); !errors.Is(err, ErrBudgetExhausted) {
+	if _, err := gate.Authorize(ctx, scanID, runID, "next", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatalf("用量未确认应保留预留并拒绝后续请求，实际 %v", err)
+	}
+}
+
+// TestAuthorizeRecordsModelAttribution 每次调用登记实际使用的模型与配置
+// 编号：运行中途切换模型后，用量按调用记录归属汇总。
+func TestAuthorizeRecordsModelAttribution(t *testing.T) {
+	gate, scanID := newGate(t)
+	ctx := t.Context()
+	var runID string
+	if err := gate.pool.QueryRow(ctx,
+		`INSERT INTO review_runs (task_id, snapshot_digest, model, status) VALUES ($1::uuid, 'd', 'model-a', 'running') RETURNING id::text`,
+		scanID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	var profileID string
+	if err := gate.pool.QueryRow(ctx,
+		`INSERT INTO model_profiles (name, model) VALUES ('归属测试', 'model-b') RETURNING id::text`).Scan(&profileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.Authorize(ctx, scanID, runID, "attr-1", "investigate", 0, "model-a", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gate.Authorize(ctx, scanID, runID, "attr-2", "investigate", 0, "model-b", profileID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := gate.pool.Query(ctx,
+		`SELECT model_name, COALESCE(model_profile_id::text, '') FROM model_calls
+		 WHERE run_id=$1::uuid ORDER BY request_id`, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got [][2]string
+	for rows.Next() {
+		var name, profile string
+		if err := rows.Scan(&name, &profile); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, [2]string{name, profile})
+	}
+	if len(got) != 2 || got[0] != [2]string{"model-a", ""} ||
+		got[1] != [2]string{"model-b", profileID} {
+		t.Fatalf("调用登记应记录实际使用的模型与配置编号: %+v", got)
 	}
 }

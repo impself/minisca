@@ -19,12 +19,12 @@ export interface AgentMessage {
   created_at: string;
 }
 
-export interface AgentStreamDelta {
+interface AgentStreamDelta {
   reasoning?: string;
   content?: string;
 }
 
-export interface AgentModelCall {
+interface AgentModelCall {
   call_id: string;
   status: string;
   purpose: string;
@@ -37,9 +37,10 @@ export interface AgentDetail {
   session: AgentSession;
   messages: AgentMessage[];
   model_calls: AgentModelCall[];
+  generating?: boolean;
 }
 
-export interface AgentChatResult {
+interface AgentChatResult {
   message: AgentMessage;
   replayed: boolean;
 }
@@ -119,7 +120,7 @@ export async function listAgentSessions(offset = 0, query = ''): Promise<{ sessi
 }
 
 export async function getAgentSession(id: string): Promise<AgentDetail> {
-  const body = await requestJSON<{ session?: unknown; messages?: unknown; model_calls?: unknown }>(
+  const body = await requestJSON<{ session?: unknown; messages?: unknown; model_calls?: unknown; generating?: unknown }>(
     `/api/agent/sessions/${encodeURIComponent(id)}`,
   );
   const session = body.session;
@@ -128,6 +129,8 @@ export async function getAgentSession(id: string): Promise<AgentDetail> {
     || !Array.isArray(body.messages) || !Array.isArray(body.model_calls)) {
     throw new AgentApiError('invalid_response', '会话详情响应无效', 0);
   }
+  const calls = body.model_calls as AgentModelCall[];
+  const generating = body.generating === true || calls.some((call) => call.status === 'authorized');
   return {
     session: {
       id: session.id,
@@ -138,7 +141,8 @@ export async function getAgentSession(id: string): Promise<AgentDetail> {
       model_profile_id: typeof session.model_profile_id === 'string' ? session.model_profile_id : null,
     },
     messages: body.messages.map(parseMessage),
-    model_calls: body.model_calls as AgentModelCall[],
+    model_calls: calls,
+    generating,
   };
 }
 
@@ -266,6 +270,18 @@ function requireOk(body: unknown): void {
   if (!isObject(body) || body.ok !== true) {
     throw new AgentApiError('invalid_response', '响应缺少 ok=true', 0);
   }
+}
+
+// stopAgentCall 停止会话在途的模型调用；已接收的部分回复照常保存。
+export function stopAgentCall(id: string): Promise<void> {
+  return requestJSON(
+    `/api/agent/sessions/${encodeURIComponent(id)}/cancel`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    },
+  ).then(requireOk);
 }
 
 // 会话归属写入后由调用方刷新详情，界面不提前假设写入已生效。

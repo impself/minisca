@@ -1,6 +1,6 @@
 // 活动指示器统一入口：样式与动效在 styles.css 的 ms-ld-*（改自 uiverse.io，MIT）。
 // label 经 role="img" 提供给读屏；reduced-motion 时由 CSS 呈现静态形态。
-export type MsLoaderKind = 'ring' | 'dots' | 'sweep' | 'wave';
+type MsLoaderKind = 'ring' | 'dots' | 'sweep' | 'wave';
 
 export function MsLoader({ kind, small = false, label }: { kind: MsLoaderKind; small?: boolean; label: string }) {
   if (kind === 'ring') {

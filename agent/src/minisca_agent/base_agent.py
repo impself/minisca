@@ -4,6 +4,9 @@ from . import context_selector, protocol
 
 REPORT_FORMAT_VERSION = "2"
 MAX_MODEL_ROUNDS = 4  # 单会话调查轮次上限；调用登记与预算控制由 Go modelgate 管理
+# 两种暂停原因走同一条检查点续跑路径：预算耗尽由 Go 准入拒绝，用户暂停由 Go
+# 在登记暂停后拒绝下一次模型请求。
+PAUSE_REASONS = ("budget_exhausted", "user_paused")
 MATERIALS_BYTE_LIMIT = 150_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
@@ -323,16 +326,12 @@ class BaseAgent:
             byte_limit=MATERIALS_BYTE_LIMIT,
         )
 
-    def _materials(self) -> str:
-        return self._select_materials()["materials"]
-
     # -- 报告组织 --
 
     @staticmethod
     def _stop_reason_for_denial(response: dict) -> str:
-        if str(response.get("reason") or "") == "budget_exhausted":
-            return "budget_exhausted"
-        return "model_unavailable"
+        reason = str(response.get("reason") or "")
+        return reason if reason in PAUSE_REASONS else "model_unavailable"
 
     def _denied_report(self, response: dict, stop_reason: str = "model_unavailable") -> dict:
         reason = str(response.get("reason") or "unknown")

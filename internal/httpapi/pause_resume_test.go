@@ -69,7 +69,7 @@ func TestPauseStopHTTPIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := svc.Store.StartReviewWithBudget(ctx, imported.Task.ID, *imported.Task.SourceDigest, "glm-test", "", "", "goal", 2, 1000, store.RunIdempotency{})
+	runID, err := svc.Store.StartReviewWithBudget(ctx, imported.Task.ID, *imported.Task.SourceDigest, "glm-test", "", "", "goal", "", 2, 1000, store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
 	}

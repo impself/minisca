@@ -109,7 +109,16 @@ func (a api) agentSessionDetail(c *gin.Context) {
 		respondInternal(c, err)
 		return
 	}
-	respondJSON(c, http.StatusOK, gin.H{"session": session, "messages": messages, "model_calls": calls})
+	generating := a.svc.IsAgentCallRunning(id)
+	if !generating {
+		for _, call := range calls {
+			if call.Status == "authorized" {
+				generating = true
+				break
+			}
+		}
+	}
+	respondJSON(c, http.StatusOK, gin.H{"session": session, "messages": messages, "model_calls": calls, "generating": generating})
 }
 
 func (a api) deleteAgentSession(c *gin.Context) {
@@ -176,6 +185,9 @@ func (a api) sendAgentMessage(c *gin.Context) {
 	case errors.Is(err, app.ErrAgentRequestPending):
 		respondError(c, http.StatusConflict, "request_pending", "同一请求仍在处理，稍后重试")
 		return
+	case errors.Is(err, store.ErrAgentSessionGenerating):
+		respondError(c, http.StatusConflict, "session_generating", "该会话正在生成回复，请等待完成后再发送")
+		return
 	default:
 		respondInternal(c, err)
 		return
@@ -183,12 +195,29 @@ func (a api) sendAgentMessage(c *gin.Context) {
 	respondJSON(c, http.StatusOK, result)
 }
 
+// cancelAgentCall 处理 POST /api/agent/sessions/:id/cancel：手动停止在途的模型调用。
+// 已接收的部分回复照常保存，并经原来的流式响应返回给页面。
+func (a api) cancelAgentCall(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	err := a.svc.CancelAgentCall(c.Request.Context(), id)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+	case errors.Is(err, app.ErrAgentCallNotRunning):
+		respondError(c, http.StatusConflict, "call_not_running", "当前没有正在生成的回复")
+	default:
+		respondInternal(c, err)
+	}
+}
+
 func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestID string) {
-	c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.Flush()
+	startSSE(c)
 
 	writeEvent := func(event string, payload any) {
 		if c.Request.Context().Err() != nil {
@@ -214,6 +243,8 @@ func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestI
 			code, msg = "duplicate_request", "提交键已关联其他请求"
 		case errors.Is(err, app.ErrAgentRequestPending):
 			code, msg = "request_pending", "同一请求仍在处理，稍后重试"
+		case errors.Is(err, store.ErrAgentSessionGenerating):
+			code, msg = "session_generating", "该会话正在生成回复，请等待完成后再发送"
 		}
 		writeEvent("error", map[string]string{"code": code, "message": msg})
 		return
@@ -229,33 +260,11 @@ func (a api) agentSessionEvents(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
 		return
 	}
-	after := int64(0)
-	if s := c.Query("cursor"); s != "" {
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 {
-			respondError(c, http.StatusBadRequest, "invalid_cursor", "cursor 须为非负整数")
-			return
-		}
-		after = n
+	after, ok := sseCursor(c)
+	if !ok {
+		return
 	}
-	if s := c.GetHeader("Last-Event-ID"); s != "" {
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 {
-			respondError(c, http.StatusBadRequest, "invalid_cursor", "Last-Event-ID 须为非负整数")
-			return
-		}
-		if n > after {
-			after = n
-		}
-	}
-
-	c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.Flush()
-	_, _ = c.Writer.WriteString(": stream open\n\n")
-	c.Writer.Flush()
+	openSSEFeed(c)
 
 	ctx := c.Request.Context()
 	poll := time.NewTicker(a.ssePoll)

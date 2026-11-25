@@ -8,14 +8,8 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import type { ScanDetail } from '../api';
-import { runStatusView } from '../format';
+import { importStatusView, runStatusView } from '../status';
 import { MsLoader } from './MsLoader';
-
-const importStatus = {
-  importing: { text: '导入中', color: 'var(--ms-warning-text)' },
-  ready: { text: '源码已导入', color: 'var(--ms-success-text)' },
-  failed: { text: '导入失败', color: 'var(--ms-error-text)' },
-} as const;
 
 interface ScanHeaderProps {
   scan: ScanDetail | null;
@@ -45,7 +39,7 @@ export function ScanHeader({
   onToggleCanvas,
   onOpenSnapshotFiles,
 }: ScanHeaderProps) {
-  const status = scan ? importStatus[scan.import_status] : null;
+  const status = scan ? importStatusView[scan.import_status] : null;
   const title = loading
     ? '正在加载…'
     : agentSession
@@ -101,7 +95,7 @@ export function ScanHeader({
         {status && scan?.import_status !== 'ready' && (
           <span className="ms-header-status" style={{ color: status.color }}>
             <i className="ms-status-dot" style={{ background: status.color }} />
-            {status.text}
+            {status.label}
           </span>
         )}
         {scan && scan.runs.length > 1 && onSelectRun ? (

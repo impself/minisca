@@ -202,6 +202,20 @@ func (a api) createModelProfile(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if parsed.input.IsActive && parsed.input.Enabled {
+		candidate := store.ModelProfile{
+			Provider:       parsed.input.Provider,
+			BaseURL:        parsed.input.BaseURL,
+			Model:          parsed.input.Model,
+			APIKey:         parsed.input.APIKey,
+			TimeoutSeconds: parsed.input.TimeoutSeconds,
+			Enabled:        true,
+		}
+		if err := a.svc.ValidateActiveProfile(candidate); err != nil {
+			respondError(c, http.StatusConflict, "invalid_active_profile", err.Error())
+			return
+		}
+	}
 	p, err := a.svc.Store.CreateModelProfile(c.Request.Context(), parsed.input)
 	if err != nil {
 		respondInternal(c, err)
@@ -251,6 +265,30 @@ func (a api) updateModelProfile(c *gin.Context) {
 	if !parsed.isActiveSet {
 		in.IsActive = current.IsActive
 	}
+	// 保留密钥时地址不得变化：专属密钥只对保存它的服务地址有效，
+	// 与连接测试共用同一条规则。
+	if err := a.svc.ValidateProfileKeyBinding(current, in.BaseURL, in.KeepAPIKey); err != nil {
+		respondError(c, http.StatusConflict, "api_key_address_changed", err.Error())
+		return
+	}
+	if in.IsActive && in.Enabled {
+		effectiveKey := in.APIKey
+		if in.KeepAPIKey {
+			effectiveKey = current.APIKey
+		}
+		candidate := store.ModelProfile{
+			Provider:       in.Provider,
+			BaseURL:        in.BaseURL,
+			Model:          in.Model,
+			APIKey:         effectiveKey,
+			TimeoutSeconds: in.TimeoutSeconds,
+			Enabled:        true,
+		}
+		if err := a.svc.ValidateActiveProfile(candidate); err != nil {
+			respondError(c, http.StatusConflict, "invalid_active_profile", err.Error())
+			return
+		}
+	}
 	updated, err := a.svc.Store.UpdateModelProfile(ctx, id, in)
 	if err != nil {
 		if errors.Is(err, store.ErrModelProfileNotFound) {
@@ -269,7 +307,22 @@ func (a api) activateModelProfile(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
 		return
 	}
-	p, err := a.svc.Store.ActivateModelProfile(c.Request.Context(), id)
+	ctx := c.Request.Context()
+	current, err := a.svc.Store.GetModelProfile(ctx, id)
+	if errors.Is(err, store.ErrModelProfileNotFound) {
+		respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
+		return
+	}
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	current.Enabled = true
+	if err := a.svc.ValidateActiveProfile(current); err != nil {
+		respondError(c, http.StatusConflict, "invalid_active_profile", err.Error())
+		return
+	}
+	p, err := a.svc.Store.ActivateModelProfile(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrModelProfileNotFound) {
 			respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")

@@ -13,7 +13,6 @@ from .pipeline import ScanPipeline
 def main() -> int:
     protocol.log(f"minisca-agent {AGENT_VERSION} protocol {PROTOCOL_VERSION}")
     pipeline_holder = []
-    start_seen = threading.Event()
 
     def on_start(message):
         for key in ("executor_id", "scan_id", "snapshot_id"):
@@ -25,7 +24,6 @@ def main() -> int:
         channel.reply(message, "start.accepted", agent_version=AGENT_VERSION)
         pipeline = ScanPipeline(channel, message)
         pipeline_holder.append(pipeline)
-        start_seen.set()
         # 探针与调查循环都会阻塞等待应答；必须在 serve 线程之外执行，
         # 否则应答分派与执行体互相等待（死锁）。
         if message.get("mode") in ("check", "run"):
@@ -42,7 +40,7 @@ def main() -> int:
             on_start(message)
             return
         pipeline = pipeline_holder[0] if pipeline_holder else None
-        if pipeline is None or not start_seen.is_set():
+        if pipeline is None:
             channel.reply(message, "error", code="not_authorized",
                           message="start 授权前不接受执行消息")
             return

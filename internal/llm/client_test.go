@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +44,66 @@ func TestAPIErrorMessage(t *testing.T) {
 	err := &llm.APIError{StatusCode: 401, Message: "unauthorized"}
 	if got := err.Error(); got != "LLM 请求失败 (HTTP 401): unauthorized" {
 		t.Fatalf("错误信息不符：%s", got)
+	}
+}
+
+// 连接探测依赖输出上限缩短等待：正数必须随请求发出，0 不得出现在请求体里。
+func TestChatTurnsMaxOutputTokens(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("Content-Type", "application/json")
+		// 推理模型把额度耗在思考上时正文为空，仍是合法的成功响应。
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":""},"finish_reason":"length"}]}`))
+	}))
+	defer srv.Close()
+
+	client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 5})
+	turns := []llm.Turn{{Role: "user", Content: "Reply with OK."}}
+	if _, err := client.ChatTurns(t.Context(), turns, 16); err != nil {
+		t.Fatalf("受限输出请求应成功: %v", err)
+	}
+	if _, err := client.ChatTurns(t.Context(), turns, 0); err != nil {
+		t.Fatalf("不限输出请求应成功: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("期望发出 2 次请求，实际 %d", len(bodies))
+	}
+	if !strings.Contains(bodies[0], `"max_tokens":16`) {
+		t.Fatalf("探测请求应携带输出上限: %s", bodies[0])
+	}
+	if strings.Contains(bodies[1], "max_tokens") {
+		t.Fatalf("输出上限为 0 时不应发送该字段: %s", bodies[1])
+	}
+}
+
+// 手动停止生成依赖：流被取消时，错误里仍要带回已接收的部分文本。
+func TestChatTurnsStreamCanceledKeepsPartial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		flusher, _ := w.(http.Flusher)
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先看鉴权\"}}]}\n\n")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"第一段回复\"}}]}\n\n")
+		flusher.Flush()
+		// 不发结束标记：保持连接直到客户端取消。
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 10})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	reply, err := client.ChatTurnsStream(ctx, []llm.Turn{{Role: "user", Content: "hi"}}, func(d llm.StreamDelta) {
+		if d.Content != "" {
+			cancel()
+		}
+	})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("应返回取消原因: %v", err)
+	}
+	if reply.Content != "第一段回复" || reply.Reasoning != "先看鉴权" {
+		t.Fatalf("被取消的流应带回已接收文本: %+v", reply)
 	}
 }
 

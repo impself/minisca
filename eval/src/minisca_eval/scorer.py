@@ -39,17 +39,10 @@ def _extract_locations(item: dict) -> list[tuple[str, int, int]]:
     return out
 
 
-def _extract_location(item: dict) -> tuple[str, int, int]:
-    locs = _extract_locations(item)
-    return locs[0] if locs else ("", 0, 0)
-
-
 def _range_distance(loc_a: tuple[str, int, int], loc_b: tuple[str, int, int]) -> int | None:
     path_a, start_a, end_a = loc_a
     path_b, start_b, end_b = loc_b
-    if not path_a or not path_b:
-        return None
-    if path_a != path_b and not path_a.endswith("/" + path_b) and not path_b.endswith("/" + path_a):
+    if not _paths_match(path_a, path_b):
         return None
     if start_a <= end_b and start_b <= end_a:
         return 0
@@ -140,14 +133,10 @@ def _load_annotations(report_doc: dict) -> dict[int, str]:
     return out
 
 
-def _extract_report_sections(report_doc: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], str, bool, dict[int, str]]:
-    """统一解包 review show / report.json 导出或 Semgrep findings 结果。
-
-    末位返回运行是否得出完整结论（Agent 组 = model_concluded 或运行归档
-    completed；规则组 = status ok 且结果未截断——截断时保留已取得的
-    结果，但漏检不确定，召回率按不适用处理）。倒数第二位是候选的
-    人工判定（Semgrep 结果没有人工判定层，返回 None 以示区分）。
-    """
+def _extract_report_sections(report_doc: dict) -> tuple[
+    list[dict], list[dict], list[dict], list[dict], str, bool, dict[int, str] | None,
+]:
+    """解包审查报告或 Semgrep 结果；末位为人工判定，Semgrep 使用 None。"""
     if "findings" in report_doc and "run" not in report_doc:
         status = str(report_doc.get("status") or "ok")
         truncated = bool(report_doc.get("truncated"))

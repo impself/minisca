@@ -118,6 +118,35 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         reads = [c for c in ch.calls if c["type"] == "tool.request" and c.get("tool") == "read"]
         self.assertEqual({(c["role"], c["work_id"]) for c in reads}, {("worker", "W1"), ("verifier", "V-C1")})
 
+    def test_prior_findings_reach_planner_and_worker_only(self):
+        file_lines = {"cli.py": ["import subprocess", "subprocess.call(cmd, shell=True)"]}
+        llm_script = [
+            {"ok": True, "content": json.dumps({"plan": {"work_items": [{"work_id": "W1", "open_question": "查命令注入", "target_paths": ["cli.py"]}]}})},
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "cli.py", "start": 1, "end": 2}], "note": "读取 cli.py"})},
+            {"ok": True, "content": json.dumps({"report": {"candidates": [{"title": "命令注入", "path": "cli.py", "start": 1, "end": 2, "description": "shell=True", "impact": "rce"}], "excluded": [], "open_items": [], "coverage_note": "done"}})},
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "cli.py", "start": 1, "end": 2}], "note": "独立复核 cli.py"})},
+            {"ok": True, "content": json.dumps({"verdict": {"decision": "support", "path": "cli.py", "start": 1, "end": 2, "reason": "confirmed"}})},
+        ]
+        ch = FakeChannel(llm_script, file_lines)
+        pipe = ScanPipeline(ch, {
+            "goal": "审查 cli.py",
+            "run_id": "run-1",
+            "snapshot_id": "snap-1",
+            "pipeline_mode": "verify",
+            "prior_findings": "[上一轮审查线索]\n已发现候选（共 1 项）：\n1. 「PRIOR_TITLE_命令注入」 cli.py:1-2 ｜ 未完成独立复核\n",
+        })
+        pipe.run()
+
+        # 上一轮结论只引导规划与调查；独立复核仍只拿到原始目标。
+        model_reqs = [c for c in ch.calls if c["type"] == "model.request"]
+        self.assertEqual([m["purpose"] for m in model_reqs], ["plan", "investigate", "investigate", "verify", "verify"])
+        for req in model_reqs[:3]:
+            self.assertIn("PRIOR_TITLE_命令注入", req["materials"])
+        for req in model_reqs[3:]:
+            self.assertNotIn("PRIOR_TITLE", req["materials"])
+            self.assertNotIn("上一轮审查线索", req["materials"])
+            self.assertIn("审查目标：审查 cli.py", req["materials"])
+
     def test_no_grant_stops_after_single_model_request(self):
         ch = FakeChannel([{"ok": False, "reason": "no_grant", "error": "no key"}], {"a.go": ["package a"]})
         pipe = ScanPipeline(ch, {"goal": "check", "run_id": "r1", "snapshot_id": "s1"})

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 from . import protocol
-from .base_agent import BaseAgent, parse_decision
+from .base_agent import PAUSE_REASONS, BaseAgent, parse_decision
 
 PLANNER_INSTRUCTION = """你是源码审查架构规划师（Planner）。
 你的职责是在真正深入审查前，根据仓库布局与可选工具线索拆分重点工作项，并把工作交接给调查员（Worker）。
@@ -288,12 +288,16 @@ def run_planner(
     goal: str,
     scope: dict,
     max_rounds: int = 2,
+    resume_state: dict | None = None,
 ) -> tuple[list[HandoffPacket], dict | None, dict]:
     """执行 Planner 阶段，返回 (handoff_packets, early_stop_report, planner_snapshot)。
 
     当第 1 次模型请求即被拒绝（无模型/预算耗尽）时立即返回 early_stop_report，
-    不继续发起 Worker 调用，确保无模型路径与预算边界幂等精准。
+    不继续发起 Worker 调用，确保无模型路径与预算边界幂等精准。resume_state
+    是暂停前保存的规划快照：恢复后沿用其中的快照布局与已到达轮次，只跑
+    剩余规划轮次，不重跑。
     """
+    resumed = isinstance(resume_state, dict)
     planner = BaseAgent(
         channel,
         tools,
@@ -304,8 +308,10 @@ def run_planner(
         work_id="P1",
         max_rounds=max_rounds,
         instruction=PLANNER_INSTRUCTION,
+        resume_state=resume_state,
     )
-    if tools is not None:
+    # 恢复时快照布局已在保存的调查记录里：重读会让材料出现两份文件清单。
+    if tools is not None and not resumed:
         try:
             tree = tools.tree(limit=30)
             if tools.ok(tree):
@@ -314,7 +320,13 @@ def run_planner(
         except protocol.ProtocolError:
             pass
 
-    for _ in range(max_rounds):
+    # 规划轮次是整个阶段的硬上限（不是恢复后的新额度）：BaseAgent 恢复
+    # 会回退被拒的那一轮并放宽 _max_rounds，这里按已完成的轮次扣减，
+    # 让材料里的「剩余轮次」提示与真实剩余一致。被拒的那一轮没有模型
+    # 回复，不计入已用。
+    done_rounds = max(0, planner._round) if resumed else 0
+    planner._max_rounds = max_rounds
+    for _ in range(max(0, max_rounds - done_rounds)):
         planner._round += 1
         selection = planner._select_materials()
         response = llm.call("plan", instruction=PLANNER_INSTRUCTION, materials=selection["materials"])
@@ -445,7 +457,7 @@ def run_verifier_for_report(
         )
         result, stop = verifier.verify()
         verifier_snapshots.append(verifier.snapshot())
-        if result is None and stop in ("budget_exhausted", "model_unavailable"):
+        if result is None and stop in (*PAUSE_REASONS, "model_unavailable"):
             denial_stop = stop
             review = compare_verdicts("candidate", None)
             review["reason"] = f"独立复核中止（{stop}）"

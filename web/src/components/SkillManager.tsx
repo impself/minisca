@@ -19,8 +19,6 @@ interface FormValues {
   instructions: string;
 }
 
-// SkillManager 技能管理视图：服务端技能库的增删改（新审查可套用的需求
-// 模板）。浏览器本地旧预设不自动迁移；默认四项随数据库初始化。
 export function SkillManager() {
   const { message } = AntApp.useApp();
   const [skills, setSkills] = useState<Skill[] | null>(null);

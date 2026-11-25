@@ -6,9 +6,9 @@ export function formatTime(value: string | number): string {
   });
 }
 
-// 运行状态统一在 status.ts 定义；此处保留既有导入路径。
-export { runStatusView } from './status';
-export type { StatusView as RunStatusView } from './status';
+export function formatClock(date: Date): string {
+  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
 
 // relativeTime 生成侧栏条目使用的短时间：1 小时内“N 分钟前”，
 // 今天显示时刻，更早显示“月/日 时刻”。
@@ -17,9 +17,7 @@ export function relativeTime(value: string | number): string {
   const diffMs = Date.now() - date.getTime();
   if (diffMs < 60_000) return '刚刚';
   if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
-  const time = date.toLocaleTimeString('zh-CN', {
-    hour: '2-digit', minute: '2-digit', hour12: false,
-  });
+  const time = formatClock(date);
   const now = new Date();
   const sameYear = date.getFullYear() === now.getFullYear();
   const md = `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
@@ -66,6 +64,7 @@ export function shortTime(value: string | number): string {
 export const stopReasonLabels: Record<string, string> = {
   model_concluded: '已完成',
   budget_exhausted: '已达预算上限',
+  user_paused: '用户暂停',
   rounds_exhausted: '已达轮次上限',
   model_unavailable: '模型暂不可用',
   format_error: '输出异常',

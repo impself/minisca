@@ -47,7 +47,7 @@ func TestFindingsUsageAndScansSummaryHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := modelgate.New(svc.Store.Pool())
-	dec, err := gate.Authorize(ctx, imported.Task.ID, runID, "http-findings-1", "investigate", 0)
+	dec, err := gate.Authorize(ctx, imported.Task.ID, runID, "http-findings-1", "investigate", 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

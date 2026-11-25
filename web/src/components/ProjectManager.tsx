@@ -33,7 +33,6 @@ export function ProjectManager() {
     listProjects(search)
       .then((result) => {
         const q = search.trim().toLowerCase();
-        // 兼容服务端忽略 q 的情况：本地再过滤一次，搜索框始终可用。
         const visible = q
           ? result.projects.filter((project) => project.name.toLowerCase().includes(q)
             || project.description.toLowerCase().includes(q))

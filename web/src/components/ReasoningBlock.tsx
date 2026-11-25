@@ -7,6 +7,10 @@ interface ReasoningBlockProps {
   streaming?: boolean;
   defaultExpanded?: boolean;
   label?: string;
+  /** 非空表示模型流已结束但后续工作仍在进行（如执行工具）：标题栏保持加载动画并显示该字样。 */
+  busyLabel?: string;
+  /** 没有思考文本时正文区显示的说明。 */
+  emptyText?: string;
 }
 
 // ReasoningBlock 展示模型思考过程（LoopForge 风格可折叠 Thinking Accordion）：
@@ -16,6 +20,8 @@ export function ReasoningBlock({
   streaming = false,
   defaultExpanded = false,
   label,
+  busyLabel,
+  emptyText,
 }: ReasoningBlockProps) {
   const [expanded, setExpanded] = useState(streaming || defaultExpanded);
   const [userToggled, setUserToggled] = useState(false);
@@ -27,7 +33,8 @@ export function ReasoningBlock({
   }, [streaming, defaultExpanded, userToggled]);
 
   const text = reasoning.trim();
-  if (!text && !streaming) return null;
+  const busy = Boolean(busyLabel);
+  if (!text && !streaming && !busy) return null;
 
   const charCount = text.length;
   const title = label
@@ -36,7 +43,7 @@ export function ReasoningBlock({
       : `已深度思考 · ${charCount} 字`);
 
   return (
-    <div className={`ms-reasoning${expanded ? ' ms-reasoning--open' : ''}${streaming ? ' ms-reasoning--live' : ''}`}>
+    <div className={`ms-reasoning${expanded ? ' ms-reasoning--open' : ''}${streaming || busy ? ' ms-reasoning--live' : ''}`}>
       <button
         type="button"
         className="ms-reasoning-head"
@@ -47,15 +54,15 @@ export function ReasoningBlock({
         }}
       >
         <CaretRightOutlined className={`ms-reasoning-caret${expanded ? ' ms-reasoning-caret--open' : ''}`} />
-        {streaming
-          ? <MsLoader kind="ring" small label="正在思考" />
+        {streaming || busy
+          ? <MsLoader kind="ring" small label={busyLabel ?? '正在思考'} />
           : <BulbOutlined className="ms-reasoning-icon" />}
         <span className="ms-reasoning-title">{title}</span>
       </button>
       {expanded && (
         <div className="ms-reasoning-body">
           <div className="ms-reasoning-text">
-            {text || '等待模型输出思考过程…'}
+            {text || emptyText || '等待模型输出思考过程…'}
             {streaming && <span className="ms-stream-cursor" aria-hidden="true" />}
           </div>
         </div>

@@ -1,9 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Collapse, Drawer, Empty, Input, Popover, Segmented, Select, Skeleton, Tooltip } from 'antd';
+import { Alert, App as AntApp, Button, Collapse, Dropdown, Empty, Input, Popover, Segmented, Select, Skeleton, Tooltip } from 'antd';
+import type { MenuProps } from 'antd';
 import {
   CheckCircleOutlined,
+  CheckOutlined,
   CloseOutlined,
   CodeOutlined,
+  CopyOutlined,
+  DownloadOutlined,
+  DownOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
   FileSearchOutlined,
@@ -15,7 +20,10 @@ import {
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
 import { EvidenceCode, SnapshotCodeViewer } from './EvidenceCode';
+import { triggerDownload } from '../download';
 import { traceNodes } from '../format';
+import { buildConfirmedJson, buildConfirmedMarkdown, buildFixPrompt, isConfirmed } from '../reportExport';
+import { coverageRoleLabel } from '../status';
 import {
   ApiError,
   annotateRunItem,
@@ -29,11 +37,6 @@ import {
   type RunReport,
 } from '../api';
 
-export interface EvidenceSelection {
-  detail: EvidenceDetail;
-  reference: ReportRef;
-}
-
 export interface CodeInspectionTarget {
   path: string;
   start?: number;
@@ -43,15 +46,8 @@ export interface CodeInspectionTarget {
   reference?: ReportRef;
 }
 
-const roleLabels: Record<string, string> = {
-  primary: '分析对象',
-  auxiliary: '辅助取证',
-  denied: '禁止读取',
-};
-
-// coverageLine 渲染单文件覆盖：未读给原因，已读给区间与行数。
 function coverageLine(file: CoverageFile): string {
-  const role = roleLabels[file.role] ?? file.role;
+  const role = coverageRoleLabel[file.role] ?? file.role;
   if (file.unread_reason) return `${file.path}（${role}）：${file.unread_reason}`;
   const ranges = file.ranges.map(([start, end]) => `${start}-${end}`).join('、');
   const total = file.total_lines > 0
@@ -59,8 +55,6 @@ function coverageLine(file: CoverageFile): string {
     : '';
   return `${file.path}（${role}）：已读 ${ranges}${total}`;
 }
-
-// -- 覆盖分布迷你图（的图形概览）--
 
 interface CoverageTile {
   file: CoverageFile;
@@ -115,7 +109,7 @@ function tileClass(file: CoverageFile): string {
   return file.partial ? 'ms-cov-partial' : 'ms-cov-full';
 }
 
-export function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candidatePaths: Set<string> }) {
+function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; candidatePaths: Set<string> }) {
   const tiles = coverageTiles(files);
   const readCount = files.filter((f) => !f.unread_reason).length;
   return (
@@ -156,37 +150,28 @@ function RefLink({
   runId,
   ref: item,
   active = false,
-  onOpen,
   onInspectTarget,
 }: {
   scanId: string;
   runId: string;
   ref: ReportRef;
   active?: boolean;
-  onOpen: (selection: EvidenceSelection) => void;
-  onInspectTarget?: (target: CodeInspectionTarget) => void;
+  onInspectTarget: (target: CodeInspectionTarget) => void;
 }) {
   const { message } = AntApp.useApp();
   const [loading, setLoading] = useState(false);
 
   if (!item.evidence_id) {
-    if (onInspectTarget) {
-      return (
-        <Tooltip title="无证据编号，点击在快照浏览器查看该文件位置">
-          <button
-            type="button"
-            className={`ms-ref-link ms-ref-link--unverified ms-mono${active ? ' ms-ref-link--active' : ''}`}
-            onClick={() => onInspectTarget({ path: item.path, start: item.start, end: item.end, reference: item })}
-          >
-            {item.path}:{item.start}-{item.end} <RightOutlined />
-          </button>
-        </Tooltip>
-      );
-    }
     return (
-      <code className="ms-ref-plain ms-mono">
-        {item.path}:{item.start}-{item.end}
-      </code>
+      <Tooltip title="无证据编号，点击在快照浏览器查看该文件位置">
+        <button
+          type="button"
+          className={`ms-ref-link ms-ref-link--unverified ms-mono${active ? ' ms-ref-link--active' : ''}`}
+          onClick={() => onInspectTarget({ path: item.path, start: item.start, end: item.end, reference: item })}
+        >
+          {item.path}:{item.start}-{item.end} <RightOutlined />
+        </button>
+      </Tooltip>
     );
   }
 
@@ -200,8 +185,7 @@ function RefLink({
           setLoading(true);
           try {
             const detail = await getEvidence(scanId, runId, item.evidence_id!);
-            onOpen({ detail, reference: item });
-            onInspectTarget?.({
+            onInspectTarget({
               path: detail.path,
               start: item.start,
               end: item.end,
@@ -214,7 +198,7 @@ function RefLink({
             // 且检查点无读取记录可证明）：降级为打开只读快照对应位置。
             if (err instanceof ApiError && err.status === 404) {
               message.warning('无法确认本次运行的取证记录，已打开只读快照对应位置');
-              onInspectTarget?.({ path: item.path, start: item.start, end: item.end, reference: item });
+              onInspectTarget({ path: item.path, start: item.start, end: item.end, reference: item });
               return;
             }
             message.error(err instanceof ApiError ? `证据回查失败：${err.message}` : '证据回查失败，请重试');
@@ -230,7 +214,7 @@ function RefLink({
 }
 
 // verdictMeta 人工判定的显示文案与语义色（候选与排除项各自的取值集）。
-export const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotation['verdict'], { label: string; color: string }>> = {
+const verdictMeta: Record<CandidateAnnotation['kind'], Record<CandidateAnnotation['verdict'], { label: string; color: string }>> = {
   candidate: {
     confirmed: { label: '已确认', color: 'var(--ms-error-text)' },
     false_positive: { label: '误报', color: 'var(--ant-color-text-tertiary)' },
@@ -415,6 +399,69 @@ function CandidateNoteButton({ scanId, runId, index, annotation, onAnnotate }: {
   );
 }
 
+function CandidateFixPromptButton({ scanId, runId, item, note, confirmed }: {
+  scanId: string;
+  runId: string;
+  item: ReportCandidate;
+  note?: string;
+  confirmed: boolean;
+}) {
+  const { message } = AntApp.useApp();
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  // 修复 Prompt 声明的是「已确认漏洞」：待核对或误报条目不得以确认口径
+  // 导出，先经人工判定确认后开放。
+  if (!confirmed) {
+    return (
+      <Tooltip title="先人工判定为「确认漏洞」后，才能生成修复 Prompt">
+        <Button
+          type="text"
+          size="small"
+          icon={<CopyOutlined />}
+          disabled
+          className="ms-anno-note-btn"
+          aria-label="复制修复 Prompt（待人工确认）"
+        >
+          修复 Prompt
+        </Button>
+      </Tooltip>
+    );
+  }
+
+  const copy = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const text = await buildFixPrompt(scanId, runId, [{ item, note }]);
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      message.success('已复制修复 Prompt，可直接交给编码助手');
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      message.error('复制修复 Prompt 失败，请检查浏览器剪贴板权限');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Tooltip title="生成带源码片段的修复 Prompt 并复制">
+      <Button
+        type="text"
+        size="small"
+        icon={copied ? <CheckOutlined /> : <CopyOutlined />}
+        loading={busy}
+        className="ms-anno-note-btn"
+        aria-label="复制修复 Prompt"
+        onClick={() => void copy()}
+      >
+        {copied ? '已复制' : '修复 Prompt'}
+      </Button>
+    </Tooltip>
+  );
+}
+
 function CandidateCard({
   scanId,
   runId,
@@ -425,7 +472,6 @@ function CandidateCard({
   activeTarget,
   onFocus,
   onAnnotate,
-  onOpenRef,
   onInspectTarget,
   cardRef,
 }: {
@@ -438,8 +484,7 @@ function CandidateCard({
   activeTarget?: CodeInspectionTarget | null;
   onFocus: () => void;
   onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
-  onOpenRef: (selection: EvidenceSelection) => void;
-  onInspectTarget?: (target: CodeInspectionTarget) => void;
+  onInspectTarget: (target: CodeInspectionTarget) => void;
   cardRef?: (el: HTMLLIElement | null) => void;
 }) {
   const refs = item.refs?.length
@@ -488,6 +533,13 @@ function CandidateCard({
             annotation={annotation}
             onAnnotate={onAnnotate}
           />
+          <CandidateFixPromptButton
+            scanId={scanId}
+            runId={runId}
+            item={item}
+            note={annotation?.note}
+            confirmed={isConfirmed}
+          />
         </div>
       </div>
 
@@ -525,7 +577,6 @@ function CandidateCard({
                 runId={runId}
                 ref={ref}
                 active={isActive}
-                onOpen={onOpenRef}
                 onInspectTarget={onInspectTarget}
               />
             );
@@ -597,7 +648,6 @@ function CandidateCard({
                     && activeTarget.start === ref.start
                     && activeTarget.end === ref.end,
                   )}
-                  onOpen={onOpenRef}
                   onInspectTarget={onInspectTarget}
                 />
               ))}
@@ -624,7 +674,6 @@ function CandidateCard({
                       && activeTarget.start === ref.start
                       && activeTarget.end === ref.end,
                     )}
-                    onOpen={onOpenRef}
                     onInspectTarget={onInspectTarget}
                   />
                 ))}
@@ -754,36 +803,6 @@ export function InlineCodeInspector({
   );
 }
 
-// EvidencePanel 保留兼容导出，供外部可能存在的抽屉式回查场景使用。
-export function EvidencePanel({ selection, onClose }: { selection: EvidenceSelection | null; onClose: () => void }) {
-  const detail = selection?.detail;
-  const reference = selection?.reference;
-
-  return (
-    <Drawer
-      open={selection !== null}
-      onClose={onClose}
-      placement="right"
-      width={560}
-      title={detail && reference ? (
-        <span className="ms-mono">{detail.path} · 引用 {reference.start}-{reference.end} / {detail.total_lines} 行</span>
-      ) : null}
-      styles={{ body: { padding: 16 } }}
-      destroyOnHidden
-    >
-      {detail && reference && (
-        <div className="ms-evidence">
-          <EvidenceCode detail={detail} reference={reference} />
-          <p className="ms-chat-meta">
-            已读取 {detail.start}-{detail.end} 行；摘要 <span className="ms-mono">{detail.sha256.slice(0, 16)}…</span>
-            ；原文与取证登记一致，由证据接口回查。
-          </p>
-        </div>
-      )}
-    </Drawer>
-  );
-}
-
 type TriageFilter = 'all' | 'candidates' | 'pending' | 'confirmed' | 'false_positive' | 'excluded' | 'open';
 
 const openItemKindLabels: Record<string, string> = {
@@ -793,11 +812,14 @@ const openItemKindLabels: Record<string, string> = {
   investigation_stopped: '分析中止',
 };
 
+type TriageAnnotationMap = Record<string, CandidateAnnotation>;
+
 export function ReportView({
   report,
   scanId,
   runId,
-  onOpenRef,
+  annotations,
+  onAnnotationChange,
   onInspectTarget,
   activeTarget,
   onPrefillFollowUp,
@@ -805,27 +827,23 @@ export function ReportView({
   report: RunReport;
   scanId: string;
   runId: string;
-  onOpenRef?: (selection: EvidenceSelection) => void;
-  onInspectTarget?: (target: CodeInspectionTarget) => void;
+  /**
+   * 人工判定由上层（ReportSwitcher）统一持有：问题清单与人工审核汇总两个
+   * 页签读写同一份数据，避免一处改判后另一处仍按旧判定导出或生成修复提示。
+   */
+  annotations: TriageAnnotationMap;
+  onAnnotationChange: (kind: CandidateAnnotation['kind'], index: number, next: CandidateAnnotation) => void;
+  onInspectTarget: (target: CodeInspectionTarget) => void;
   activeTarget?: CodeInspectionTarget | null;
   onPrefillFollowUp?: (text: string) => void;
 }) {
   const rep = report.run.report!;
-  const [annotations, setAnnotations] = useState<Record<string, CandidateAnnotation>>(
-    () => Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])),
-  );
+  const { message } = AntApp.useApp();
   const [filter, setFilter] = useState<TriageFilter>('all');
   const [query, setQuery] = useState('');
   const [focusedCandIdx, setFocusedCandIdx] = useState<number>(0);
+  const [exportBusy, setExportBusy] = useState(false);
   const cardRefs = useRef<Map<number, HTMLLIElement>>(new Map());
-
-  useEffect(() => {
-    setAnnotations(Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])));
-  }, [report]);
-
-  const upsert = (kind: 'candidate' | 'excluded', index: number, next: CandidateAnnotation) => {
-    setAnnotations((current) => ({ ...current, [`${kind}:${index}`]: next }));
-  };
 
   const q = query.trim().toLowerCase();
 
@@ -923,12 +941,63 @@ export function ReportView({
     ...(item.refs?.map((ref) => ref.path) ?? []),
   ]));
 
-  const handleOpenRef = onOpenRef ?? (() => {});
-
   const covTotalCount = rep.coverage.files?.length ?? rep.coverage.files_read?.length ?? 0;
   const covReadCount = rep.coverage.files
     ? rep.coverage.files.filter((f) => !f.unread_reason).length
     : covTotalCount;
+
+  const confirmedEntries = useMemo(() => indexedCandidates.filter(isConfirmed), [indexedCandidates]);
+
+  const copyConfirmedPrompt = async () => {
+    if (confirmedEntries.length === 0 || exportBusy) return;
+    setExportBusy(true);
+    try {
+      const promptText = await buildFixPrompt(
+        scanId,
+        runId,
+        confirmedEntries.map((c) => ({ item: c.item, note: c.annotation.note })),
+      );
+      await navigator.clipboard.writeText(promptText);
+      message.success(`已复制 ${confirmedEntries.length} 条已确认漏洞的修复 Prompt`);
+    } catch {
+      message.error('复制修复 Prompt 失败，请检查浏览器剪贴板权限');
+    } finally {
+      setExportBusy(false);
+    }
+  };
+
+  const confirmedExportMenu: MenuProps['items'] = [
+    {
+      key: 'prompt',
+      icon: <CopyOutlined />,
+      label: '复制已确认修复 Prompt',
+      onClick: () => void copyConfirmedPrompt(),
+    },
+    {
+      key: 'md',
+      icon: <DownloadOutlined />,
+      label: '导出已确认 Markdown',
+      onClick: () => {
+        triggerDownload(
+          `minisca-confirmed-${runId.slice(0, 8)}.md`,
+          buildConfirmedMarkdown(runId, confirmedEntries),
+          'text/markdown;charset=utf-8',
+        );
+      },
+    },
+    {
+      key: 'json',
+      icon: <DownloadOutlined />,
+      label: '导出已确认 JSON',
+      onClick: () => {
+        triggerDownload(
+          `minisca-confirmed-${runId.slice(0, 8)}.json`,
+          buildConfirmedJson(scanId, runId, confirmedEntries),
+          'application/json;charset=utf-8',
+        );
+      },
+    },
+  ];
 
   const filterBar = (
     <div className="ms-triage-bar">
@@ -964,6 +1033,27 @@ export function ReportView({
             <kbd>J</kbd>/<kbd>K</kbd> 切换条目
           </span>
         )}
+        <Dropdown
+          trigger={['click']}
+          disabled={confirmedEntries.length === 0 || exportBusy}
+          menu={{ items: confirmedExportMenu }}
+        >
+          <Tooltip
+            title={confirmedEntries.length === 0
+              ? '先将至少一条问题标为「确认漏洞」，即可导出清单或复制修复 Prompt'
+              : '批量导出已确认漏洞或生成带源码片段的修复 Prompt'}
+          >
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exportBusy}
+              disabled={confirmedEntries.length === 0}
+              className="ms-triage-export-btn"
+            >
+              已确认导出 ({confirmedEntries.length}) <DownOutlined />
+            </Button>
+          </Tooltip>
+        </Dropdown>
       </div>
     </div>
   );
@@ -982,7 +1072,7 @@ export function ReportView({
                 kind="excluded"
                 index={index}
                 annotation={annotations[`excluded:${index}`]}
-                onDone={(next) => upsert('excluded', index, next)}
+                onDone={(next) => onAnnotationChange('excluded', index, next)}
               />
             </div>
             <div className="ms-excluded-reason">{item.reason}</div>
@@ -994,7 +1084,6 @@ export function ReportView({
                     scanId={scanId}
                     runId={runId}
                     ref={ref}
-                    onOpen={handleOpenRef}
                     onInspectTarget={onInspectTarget}
                   />
                 ))}
@@ -1024,8 +1113,7 @@ export function ReportView({
                 annotation={annotation}
                 activeTarget={activeTarget}
                 onFocus={() => setFocusedCandIdx(index)}
-                onAnnotate={(idx, next) => upsert('candidate', idx, next)}
-                onOpenRef={handleOpenRef}
+                onAnnotate={(idx, next) => onAnnotationChange('candidate', idx, next)}
                 onInspectTarget={onInspectTarget}
                 cardRef={(el) => {
                   if (el) cardRefs.current.set(index, el);

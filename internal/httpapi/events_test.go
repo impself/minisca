@@ -71,7 +71,6 @@ func TestScanEventsStream(t *testing.T) {
 	server := httptest.NewServer(short)
 	t.Cleanup(server.Close)
 	t.Cleanup(server.CloseClientConnections)
-	_ = imported
 
 	body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events?cursor=0", nil, 2, 3*time.Second)
 	for _, want := range []string{
@@ -128,14 +127,36 @@ func TestScanEventsResume(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Cleanup(server.CloseClientConnections)
 
-	// Last-Event-ID=1 续传：只应收到 seq=2，不应重放 started。
-	body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events",
-		map[string]string{"Last-Event-ID": "1"}, 1, 3*time.Second)
-	if !strings.Contains(body, "event: import.completed") {
-		t.Fatalf("续传应收到 completed:\n%s", body)
+	for _, tc := range []struct{ name, cursor, header string }{
+		{"header", "0", "1"},
+		{"query", "1", "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := readSSE(t, server.URL+"/api/scans/"+imported.Task.ID+"/events?cursor="+tc.cursor,
+				map[string]string{"Last-Event-ID": tc.header}, 1, 3*time.Second)
+			if !strings.Contains(body, "event: import.completed") || strings.Contains(body, "event: import.started") {
+				t.Fatalf("应从较大的游标续传 import.completed:\n%s", body)
+			}
+		})
 	}
-	if strings.Contains(body, "event: import.started") {
-		t.Fatalf("续传不应重放 started:\n%s", body)
+}
+
+func TestEventStreamsRejectInvalidCursor(t *testing.T) {
+	router := NewRouter(&app.Service{})
+	const id = "00000000-0000-0000-0000-000000000000"
+	for _, path := range []string{"/api/scans/" + id + "/events", "/api/agent/sessions/" + id + "/events"} {
+		for _, tc := range []struct{ query, header, message string }{
+			{"?cursor=-1", "invalid", "cursor 须为非负整数"},
+			{"?cursor=0", "invalid", "Last-Event-ID 须为非负整数"},
+		} {
+			req := httptest.NewRequest(http.MethodGet, path+tc.query, nil)
+			req.Header.Set("Last-Event-ID", tc.header)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), tc.message) {
+				t.Fatalf("%s%s：状态码 %d，响应 %s", path, tc.query, resp.Code, resp.Body.String())
+			}
+		}
 	}
 }
 
@@ -178,11 +199,6 @@ func TestScanEventsHeartbeatAndErrors(t *testing.T) {
 	short.ServeHTTP(badW, httptest.NewRequest(http.MethodGet, "/api/scans/not-a-uuid/events", nil))
 	if badW.Code != http.StatusBadRequest {
 		t.Fatalf("非法编号应 400: %d", badW.Code)
-	}
-	badCursorW := httptest.NewRecorder()
-	short.ServeHTTP(badCursorW, httptest.NewRequest(http.MethodGet, "/api/scans/"+imported.Task.ID+"/events?cursor=-1", nil))
-	if badCursorW.Code != http.StatusBadRequest {
-		t.Fatalf("非法 cursor 应 400: %d", badCursorW.Code)
 	}
 
 	// 不存在的会话：流正常打开（200 + event-stream + 首行注释），无事件。

@@ -99,5 +99,7 @@
 2. **项目画像与动态证据物理分离＋分阶段最小投影**：
    - 快照级稳定工程事实（`ProjectProfile`：语言/框架/目录角色/入口/依赖/大文件符号大纲）按 `snapshot_digest` 计算一次、跨运行复用，不与漏洞级动态 `evidence_reads` 混存。
    - 严禁把整张项目卡塞给每个 Agent，而是按阶段投影最小视图：`Planner` 仅看目录/框架/入口与缺口标记；`Worker` 仅看子问题相关大文件符号大纲；`Verifier` **仅看目标锚点与必要语言/框架事实，不看全局危险点清单**以维护盲态独立性。
-3. **Skill 分层提示词约定**：
+3. **确定性增强盲复核、三语言调用骨架与业务不变量验证（W4 核心）**：
+   - 在坚守不透传 Worker 主观结论（`title`/`description`/`trace`）的物理防偏见底线下，由 Go 工具层为 Python/Go/Java 候选确定性计算 `(path, line)` 所属外层函数与受限向上调用骨架（`call_chain`），连同风险分类模板（`business_invariant` / `authz` / `dataflow` / `secret_config`）及用户确认的业务上下文契约（`BusinessContext`）注入 `Verifier` 初始材料，将单候选复核从 ~3 轮压至 `≤ 2` 轮以覆盖 `C3+` 误报区；
+   - 前置对非生产路径、无 Shell 参数数组、低熵占位符打 `FactTags`，后置由 Python 拦截明显物理矛盾并由 Go `handleRunFinish` 强校验 `format_version="2"` 可选 `trace_steps` 每跳均落在已读 `evidence` 区间内；
    - 公共审查方法与证据红线沉淀在 `SYSTEM_INSTRUCTION` 底座，技能库（`skills`，单次最多选 3 个）仅编写大类漏洞/框架差异检查点（控制在 200–400 字），避免超长 Prompt 导致的指令漂移与知识冗余。

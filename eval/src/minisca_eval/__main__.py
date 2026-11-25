@@ -1,5 +1,3 @@
-"""MiniSCA 独立评测命令行入口：离线计分与公开接口任务驱动。"""
-
 import argparse
 import json
 import subprocess

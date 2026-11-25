@@ -39,6 +39,7 @@ type Config struct {
 	MaxRounds        int             // 可选：单会话轮次上限覆盖
 	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
 	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
+	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
@@ -457,6 +458,9 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Confi
 	}
 	if len(cfg.ResumeCheckpoint) > 0 {
 		message["resume_checkpoint"] = cfg.ResumeCheckpoint
+	}
+	if cfg.PriorFindings != "" {
+		message["prior_findings"] = cfg.PriorFindings
 	}
 	return message
 }

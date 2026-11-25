@@ -36,6 +36,30 @@ func sameBaseURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
+// ErrAPIKeyAddressChanged 表示服务地址已变化，保留的专属密钥不能发往新地址。
+var ErrAPIKeyAddressChanged = errors.New("服务地址已变化：请重新填写该地址的 API Key，或先清除密钥")
+
+// effectiveBaseURL 返回配置的服务地址；profile 未单独配置时为服务端环境默认地址。
+func (s *Service) effectiveBaseURL(profileBaseURL string) string {
+	if strings.TrimSpace(profileBaseURL) != "" {
+		return profileBaseURL
+	}
+	return s.LLMConfig.BaseURL
+}
+
+// ValidateProfileKeyBinding 校验保留的专属密钥是否仍发往其保存时的服务地址：
+// 地址变化（含回落/切换环境默认地址）时必须重新提供或清除密钥。连接测试
+// 与配置编辑保存共用此规则，防止旧密钥被发往更换后的地址。
+func (s *Service) ValidateProfileKeyBinding(profile store.ModelProfile, newBaseURL string, keepKey bool) error {
+	if !keepKey || profile.APIKey == "" {
+		return nil
+	}
+	if !sameBaseURL(s.effectiveBaseURL(profile.BaseURL), s.effectiveBaseURL(newBaseURL)) {
+		return ErrAPIKeyAddressChanged
+	}
+	return nil
+}
+
 // buildClientFromProfile 按 profile 与基础环境配置构造 LLM 客户端。
 // 若 profile 未单独配置 APIKey，只有在 BaseURL 留空或与基础环境一致时才允许复用基础环境密钥，
 // 防止将环境密钥误发往其他第三方地址。
@@ -70,17 +94,41 @@ func (s *Service) buildClientFromProfile(profile store.ModelProfile) (*llm.Clien
 	return llm.New(cfg), cfg, nil
 }
 
-// resolveScanLLM 优先使用当前生效的模型配置，未设置时回退到服务端默认 LLM 客户端。
-func (s *Service) resolveScanLLM(ctx context.Context) (*llm.Client, string) {
-	if s.Store != nil {
-		if active, err := s.Store.ActiveModelProfile(ctx); err == nil && active != nil {
-			if client, cfg, berr := s.buildClientFromProfile(*active); berr == nil {
-				return client, cfg.Model
-			}
-		}
-	}
-	return s.LLM, s.ModelName
+// ValidateActiveProfile 校验配置被设为当前生效时是否可真实构造客户端，
+// 避免页面显示切换成功，运行时却无法向该地址发起请求。
+func (s *Service) ValidateActiveProfile(profile store.ModelProfile) error {
+	_, _, err := s.buildClientFromProfile(profile)
+	return err
 }
+
+// resolveScanLLM 优先使用当前生效的模型配置，未设置时回退到服务端默认 LLM
+// 客户端。第二、三个返回值是实际使用的模型名与配置编号，供调用登记归属；
+// 若生效配置无法建立客户端，返回错误且 client 为 nil，绝不静默改发默认服务。
+func (s *Service) resolveScanLLM(ctx context.Context) (*llm.Client, string, string, error) {
+	if s.Store == nil {
+		return s.LLM, s.ModelName, "", nil
+	}
+	active, err := s.Store.ActiveModelProfile(ctx)
+	return s.resolveActiveProfileClient(active, err)
+}
+
+func (s *Service) resolveActiveProfileClient(active *store.ModelProfile, err error) (*llm.Client, string, string, error) {
+	if err != nil {
+		return nil, "", "", err
+	}
+	if active != nil {
+		client, cfg, berr := s.buildClientFromProfile(*active)
+		if berr != nil {
+			return nil, active.Model, active.ID, berr
+		}
+		return client, cfg.Model, active.ID, nil
+	}
+	return s.LLM, s.ModelName, "", nil
+}
+
+// connectionProbeMaxTokens 是连接探测的输出上限。探测只验证地址、密钥与模型
+// 标识可用，不需要完整回复；输出被截断时供应商仍返回 2xx，判定不受影响。
+const connectionProbeMaxTokens = 16
 
 // TestModelConnection 发起一次真实最小对话探测，验证模型地址、密钥与模型标识是否可用。
 func (s *Service) TestModelConnection(ctx context.Context, in TestModelConnectionInput) TestModelConnectionResult {
@@ -91,6 +139,20 @@ func (s *Service) TestModelConnection(ctx context.Context, in TestModelConnectio
 			return TestModelConnectionResult{OK: false, Error: "模型配置不存在或读取失败"}
 		}
 		profile = loaded
+	}
+	// 沿用已保存密钥而地址变化时拒绝：专属密钥只对保存它的服务地址有效。
+	// 必须在用表单地址覆盖之前比较，否则比较的两边都是新地址。表单提供了
+	// 新密钥时不校验（新密钥发往新地址是明确意图）。测试表单是「对已保存
+	// 配置的覆盖」：base_url 留空表示不改，按已保存地址比较（不同于编辑
+	// 保存时留空表示清空并回落环境地址）。
+	if strings.TrimSpace(in.APIKey) == "" {
+		targetURL := strings.TrimSpace(in.BaseURL)
+		if targetURL == "" {
+			targetURL = profile.BaseURL
+		}
+		if err := s.ValidateProfileKeyBinding(profile, targetURL, true); err != nil {
+			return TestModelConnectionResult{OK: false, Error: err.Error()}
+		}
 	}
 	if strings.TrimSpace(in.Provider) != "" {
 		profile.Provider = strings.TrimSpace(in.Provider)
@@ -123,7 +185,7 @@ func (s *Service) TestModelConnection(ctx context.Context, in TestModelConnectio
 	start := time.Now()
 	reply, err := client.ChatTurns(testCtx, []llm.Turn{
 		{Role: "user", Content: "Reply with OK."},
-	})
+	}, connectionProbeMaxTokens)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		return TestModelConnectionResult{

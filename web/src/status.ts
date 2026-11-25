@@ -1,7 +1,7 @@
 import type { ScanItem, CoverageFile } from './api';
 
 // 所有状态只在这里定义中文标签、语义色和可选圆点色；组件只消费结果。
-export type ChipTone = 'ok' | 'warn' | 'error' | 'info' | 'muted';
+type ChipTone = 'ok' | 'warn' | 'error' | 'info' | 'muted';
 
 export interface StatusView {
   label: string;

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/impself/minisca/internal/config"
@@ -36,8 +38,14 @@ type Service struct {
 	autoRun bool
 	// thinking 缓存各会话当前在途模型调用的思考文本，供 SSE 实时推送。
 	thinking liveThinkingHub
-	// runCancels 记录本进程内在途运行的取消函数，供手动中止审查立即停止在途请求与子进程。
+	// runCancels 记录本进程内在途运行的控制项：取消函数供手动中止立即停止在途
+	// 请求与子进程；pause 置位后，该运行的下一次模型请求不再发送并按暂停收尾。
 	runCancels struct {
+		mu sync.Mutex
+		m  map[string]*runControl
+	}
+	// agentCancels 记录各通用会话在途模型调用的取消函数，供手动停止生成。
+	agentCancels struct {
 		mu sync.Mutex
 		m  map[string]context.CancelFunc
 	}
@@ -46,12 +54,17 @@ type Service struct {
 // ErrRunNotRunning 表示目标运行未处于 running 状态，不能执行手动中止。
 var ErrRunNotRunning = errors.New("run is not running")
 
+type runControl struct {
+	cancel context.CancelFunc
+	pause  atomic.Bool
+}
+
 func (s *Service) registerRunCancel(runID string, cancel context.CancelFunc) {
 	s.runCancels.mu.Lock()
 	if s.runCancels.m == nil {
-		s.runCancels.m = make(map[string]context.CancelFunc)
+		s.runCancels.m = make(map[string]*runControl)
 	}
-	s.runCancels.m[runID] = cancel
+	s.runCancels.m[runID] = &runControl{cancel: cancel}
 	s.runCancels.mu.Unlock()
 }
 
@@ -63,12 +76,38 @@ func (s *Service) unregisterRunCancel(runID string) {
 
 func (s *Service) triggerRunCancel(runID string) {
 	s.runCancels.mu.Lock()
-	cancel := s.runCancels.m[runID]
+	ctrl := s.runCancels.m[runID]
 	delete(s.runCancels.m, runID)
 	s.runCancels.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if ctrl != nil {
+		ctrl.cancel()
 	}
+}
+
+func (s *Service) runControlOf(runID string) *runControl {
+	s.runCancels.mu.Lock()
+	defer s.runCancels.mu.Unlock()
+	return s.runCancels.m[runID]
+}
+
+// PauseRun 请求暂停正在运行的审查：当前轮次跑完后不再发送模型请求，已读源码
+// 与调查记录经检查点保留，之后可以不追加预算继续。暂停在下一次模型请求
+// 生效并随后落库，这里只登记意图，不等待。
+func (s *Service) PauseRun(ctx context.Context, taskID, runID string) error {
+	if _, err := s.TaskDetails(ctx, taskID); err != nil {
+		return err
+	}
+	run, err := s.Store.GetRun(ctx, taskID, runID)
+	if err != nil {
+		return err
+	}
+	// 运行必须是 running 且由本进程执行：重启后残留的 running 记录没有可暂停的进程。
+	ctrl := s.runControlOf(runID)
+	if run.Status != "running" || ctrl == nil {
+		return ErrRunNotRunning
+	}
+	ctrl.pause.Store(true)
+	return nil
 }
 
 // SetAutoRun 开启导入后自动执行。
@@ -144,8 +183,7 @@ type ScanInput struct {
 // ErrIdempotencyConflict 表示提交键已绑定不同内容（摘要不一致），拒绝新任务。
 var ErrIdempotencyConflict = errors.New("idempotency key conflict")
 
-// ImportTask 导入源码并创建任务。skillIDs 选用的 Agent 技能：goal 保存
-// 用户原文供展示，技能指令在自动执行时并入 Agent 执行目标。
+// ImportTask 保存用户原文供展示，自动执行时将所选技能指令并入 Agent 目标。
 func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInput) (ImportResult, error) {
 	composed, err := s.ComposeGoalWithSkills(ctx, input.Goal, input.SkillIDs)
 	if err != nil {
@@ -205,9 +243,9 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 // 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
 // 记录为 failed。
 func (s *Service) autoExecute(taskID, digest, composedGoal string, maxCalls, maxTokens int) {
-	_, modelName := s.resolveScanLLM(context.Background())
+	_, modelName, _, _ := s.resolveScanLLM(context.Background())
 	runID, err := s.Store.StartReviewWithBudget(context.Background(), taskID, digest,
-		coalesceStr(modelName, "auto-run"), "", "", composedGoal, maxCalls, maxTokens, store.RunIdempotency{})
+		cmp.Or(modelName, "auto-run"), "", "", composedGoal, "", maxCalls, maxTokens, store.RunIdempotency{})
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
 		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
@@ -227,8 +265,9 @@ func (s *Service) autoExecute(taskID, digest, composedGoal string, maxCalls, max
 // 目标组合任务原文、补充重点与技能指令。idemKey 由提交方生成并绑定提交
 // 内容摘要：同键同摘要的重试与双击复用原运行（含运行中与终态，不产生
 // 第二次模型调用）；键绑定不同内容返回冲突。换技能或失败后重发同文字
-// 都是新的明确提交，携带新键即可执行。
-func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string, idemKey string, maxCalls, maxTokens int) (string, bool, error) {
+// 都是新的明确提交，携带新键即可执行。carryContext 为真时带入最近一次已完成
+// 运行的候选与待核查事项：线索随执行目标持久化，只提供给规划与调查。
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string, idemKey string, maxCalls, maxTokens int, carryContext bool) (string, bool, error) {
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", false, err
@@ -244,7 +283,7 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	if details.Task.ImportStatus != "ready" || details.Task.SourceDigest == nil {
 		return "", false, ErrTaskNotReady
 	}
-	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest, maxCalls, maxTokens)
+	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest, maxCalls, maxTokens, carryContext)
 	if idemKey != "" {
 		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
 		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
@@ -271,9 +310,22 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 	if len(runs) > 0 {
 		parent = runs[0].ID
 	}
-	_, modelName := s.resolveScanLLM(ctx)
+	prior := ""
+	if carryContext {
+		// 取最近一次已完成运行：中止或暂停的运行没有形成结论，不带。
+		for _, r := range runs {
+			if r.Status != "completed" {
+				continue
+			}
+			if prior, err = s.priorRunFindings(ctx, taskID, r.ID); err != nil {
+				return "", false, err
+			}
+			break
+		}
+	}
+	_, modelName, _, _ := s.resolveScanLLM(ctx)
 	runID, err := s.Store.StartReviewWithBudget(ctx, taskID, *details.Task.SourceDigest,
-		coalesceStr(modelName, "follow-up"), focus, parent, composed, maxCalls, maxTokens,
+		cmp.Or(modelName, "follow-up"), focus, parent, composed, prior, maxCalls, maxTokens,
 		store.RunIdempotency{Key: idemKey, ContentDigest: digest})
 	if errors.Is(err, store.ErrDuplicateRunKey) {
 		// 并发窗口：同键插入已由另一请求完成，重查取回。
@@ -296,13 +348,15 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, sk
 		MaxCalls:      maxCalls,
 		MaxTokens:     maxTokens,
 		PauseOnBudget: true,
+		PriorFindings: prior,
 	})
 	return runID, false, nil
 }
 
 // followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
-// 组合目标）、快照摘要与预算上限。同键不同摘要即不同的提交内容。
-func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxCalls, maxTokens int) string {
+// 组合目标）、快照摘要、预算上限与是否带入上一轮线索。同键不同摘要即
+// 不同的提交内容。
+func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxCalls, maxTokens int, carryContext bool) string {
 	h := sha256.New()
 	h.Write([]byte(focus))
 	h.Write([]byte{0})
@@ -315,6 +369,9 @@ func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxC
 	binary.BigEndian.PutUint64(budget[:8], uint64(maxCalls))
 	binary.BigEndian.PutUint64(budget[8:], uint64(maxTokens))
 	h.Write(budget[:])
+	if carryContext {
+		h.Write([]byte("carry"))
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -325,7 +382,7 @@ func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
 	// 配置了模型时回复可能较慢，等待期限随之放宽。
 	sessionTimeout := 15 * time.Minute
 	requestTimeout := 60 * time.Second
-	if client, _ := s.resolveScanLLM(context.Background()); client != nil {
+	if client, _, _, err := s.resolveScanLLM(context.Background()); err == nil && client != nil {
 		sessionTimeout = 20 * time.Minute
 		requestTimeout = 300 * time.Second
 	}
@@ -358,14 +415,15 @@ func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.Ru
 	if err != nil {
 		return store.RunReportResult{}, err
 	}
-	s.finishLiveThinking(taskID, runID)
+	s.clearLiveThinking(taskID, runID)
 	s.triggerRunCancel(runID)
 	return res, nil
 }
 
-// ResumeRun 为因预算耗尽而暂停的运行追加预算（或解除上限），并从最新检查点恢复后台执行。
-func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls, addTokens int, unlimited bool) (store.Run, error) {
-	if !unlimited && addCalls <= 0 && addTokens <= 0 {
+// ResumeRun 为暂停的运行追加预算（或解除上限），并从最新检查点恢复后台执行。
+// keepBudget 适用于手动暂停的运行：预算未必用尽，按当前额度直接继续。
+func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls, addTokens int, unlimited, keepBudget bool) (store.Run, error) {
+	if !unlimited && !keepBudget && addCalls <= 0 && addTokens <= 0 {
 		return store.Run{}, ErrBudgetIncrementRequired
 	}
 	details, err := s.TaskDetails(ctx, taskID)
@@ -382,10 +440,18 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 	if run.Status != "paused" {
 		return store.Run{}, ErrRunNotPaused
 	}
+	// 只有手动暂停的运行可以不追加额度：预算耗尽的运行必须追加或解除上限，
+	// 否则恢复后第一次模型请求又会因预算被拒。
+	if keepBudget && run.PauseReason != "user_paused" {
+		return store.Run{}, ErrBudgetIncrementRequired
+	}
+	// 两个上限各自独立判断：某一项确已耗尽且本次没有追加该项，就必须追加
+	// 或解除上限，否则恢复后第一次模型请求又会因预算被拒。另一项未设或
+	// 未用完不影响这个结论。
 	if !unlimited && run.MaxCalls > 0 && run.UsedCalls >= run.MaxCalls && addCalls <= 0 {
 		return store.Run{}, fmt.Errorf("%w: 调用次数已达上限，需追加次数或选择不限额度", ErrBudgetIncrementRequired)
 	}
-	if !unlimited && run.MaxCalls == 0 && run.MaxTokens > 0 && addTokens <= 0 {
+	if !unlimited && run.MaxTokens > 0 && run.UsedTokens >= run.MaxTokens && addTokens <= 0 {
 		return store.Run{}, fmt.Errorf("%w: Token 已达上限，需追加 Token 或选择不限额度", ErrBudgetIncrementRequired)
 	}
 	cp, err := s.Store.LatestCheckpoint(ctx, taskID, runID)
@@ -405,7 +471,10 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 		}
 		return store.Run{}, err
 	}
+	// 线索与目标分列保存：恢复后的规划与调查仍能看到线索，独立复核只拿
+	// 执行目标原文，用户原文含线索标题时也不会被误切。
 	goal := updated.ComposedGoal
+	prior := updated.PriorFindings
 	if goal == "" {
 		goal = details.Task.Goal
 		if updated.Focus != "" {
@@ -418,6 +487,7 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 		PauseOnBudget:    true,
 		ResumeCheckpoint: cp.State,
 		ResumeReport:     updated.Report,
+		PriorFindings:    prior,
 	})
 	return updated, nil
 }

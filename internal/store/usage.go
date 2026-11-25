@@ -164,7 +164,7 @@ func (s *Store) queryUsageByModel(ctx context.Context) ([]UsageModelRow, error) 
 			COALESCE(SUM(completion_tokens::bigint), 0)::bigint AS completion_tokens,
 			COALESCE(SUM(COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint), 0)::bigint AS total_tokens
 		FROM (
-			SELECT COALESCE(NULLIF(r.model, ''), '未记录') AS model_name,
+			SELECT COALESCE(NULLIF(m.model_name, ''), NULLIF(r.model, ''), '未记录') AS model_name,
 				m.status, m.prompt_tokens, m.completion_tokens
 			FROM model_calls m
 			LEFT JOIN review_runs r ON r.id = m.run_id

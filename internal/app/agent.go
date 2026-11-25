@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/modelgate"
@@ -31,7 +33,8 @@ type AgentCheckResult struct {
 // 时遵守，Go 入口兜底。
 const materialsByteLimit = 150_000
 
-// RunOptions 控制单次审查运行的角色管线模式、预算上限与检查点续跑。零值即 V2 默认行为。
+// RunOptions 控制审查模式、预算与检查点恢复。零值使用默认设置。
+// PriorFindings 是续审带入的上一轮线索，只提供给规划与调查，不进入独立复核。
 type RunOptions struct {
 	PipelineMode     string
 	MaxCalls         int
@@ -41,15 +44,10 @@ type RunOptions struct {
 	PauseOnBudget    bool
 	ResumeCheckpoint json.RawMessage
 	ResumeReport     []byte
+	PriorFindings    string
 }
 
-// RunAgentRun 以 run 模式执行一次审查（与 HTTP 共用同一执行路径）。
-func (s *Service) RunAgentRun(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string) (result *AgentCheckResult, runErr error) {
-	return s.RunAgentRunWithOptions(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, runID, RunOptions{})
-}
-
-// RunAgentRunWithOptions 支持指定管线模式与运行级调用/Token 预算（供 CLI 与评测对照复用）。
+// RunAgentRunWithOptions 执行一次审查，供 HTTP 与 CLI 共用。
 func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, opts RunOptions) (result *AgentCheckResult, runErr error) {
 	if runID == "" {
 		return nil, fmt.Errorf("run mode requires run_id")
@@ -136,6 +134,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		MaxRounds:        opts.MaxRounds,
 		MaxContextTokens: opts.MaxContextTokens,
 		ResumeCheckpoint: opts.ResumeCheckpoint,
+		PriorFindings:    opts.PriorFindings,
 	}
 	executorID := newExecutorID()
 	// check 模式表示带任务绑定并执行工具探针；run 模式执行调查循环；
@@ -147,20 +146,25 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 	if runID != "" {
 		mode = "run"
 	}
-	host, err := workerhost.Start(cfg, executorID, coalesceStr(taskID, "check-scan"), coalesceStr(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, opts.PauseOnBudget, opts.ResumeReport, settled))
+	host, err := workerhost.Start(cfg, executorID, cmp.Or(taskID, "check-scan"), cmp.Or(snapshotDigest, "check-snapshot"),
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, executorID, opts.PauseOnBudget, opts.ResumeReport, settled))
 	if err != nil {
 		return nil, err
 	}
 	// 进程生命周期兜底：所有返回路径（含 handshake 直返）都先经过
 	// Close，避免 Python 因 stdin 不关而滞留。
 	defer func() { _ = host.Close() }()
+	if runID != "" {
+		// 实时进度兜底：Python 退出后模型调用与工具状态都不会再更新，
+		// 残留状态会误导刷新页面的快照。只清本次执行自己的进度——暂停
+		// 保存后即可恢复，此时新 Worker 可能已在同一 run_id 下推送。
+		defer s.liveRun(taskID, runID, executorID).finish()
+	}
 	if mode == "handshake" {
 		// 纯握手模式不产生 check.result 事件，握手完成即返回。
 		return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 	}
 
-	// 等待阶段的失败经命名返回值交 RunAgentRun 的 defer 统一补写终态。
 	return s.waitWorker(ctx, host, executorID, runID, settled)
 }
 
@@ -222,7 +226,7 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 // 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
 // 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
 // 运行的覆盖依据。effScope 是报告保存入口核对候选位置的生效范围。
-func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID string, pauseOnBudget bool, resumeReport []byte, settled *atomic.Bool) func(map[string]json.RawMessage) map[string]any {
+func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID, executorID string, pauseOnBudget bool, resumeReport []byte, settled *atomic.Bool) func(map[string]json.RawMessage) map[string]any {
 	var runCov *tools.Coverage
 	if svc != nil {
 		runCov = svc.FreshCoverage()
@@ -231,7 +235,7 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 	return func(msg map[string]json.RawMessage) map[string]any {
 		switch rawString(msg, "type") {
 		case "model.request":
-			return s.handleModelRequest(ctx, gate, scanID, runID, msg)
+			return s.handleModelRequest(ctx, gate, scanID, runID, executorID, msg)
 		case "checkpoint.save":
 			return s.handleCheckpoint(ctx, scanID, runID, msg)
 		case "round.report":
@@ -239,16 +243,51 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "report.submit", "run.finish":
 			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, pauseOnBudget, settled, msg)
 		default:
-			return s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
+			live := s.liveRun(scanID, runID, executorID)
+			if runID != "" {
+				live.startTool(liveToolOf(msg))
+			}
+			result := s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
+			if runID != "" {
+				live.finishTool()
+			}
+			return result
 		}
 	}
+}
+
+// liveToolOf 取出工具请求里用于实时展示的字段。参数来自模型输出，定位
+// 文本按显示宽度截断，避免瞬时状态被超长字符串撑开。
+func liveToolOf(msg map[string]json.RawMessage) LiveTool {
+	var p struct {
+		Path   string `json:"path"`
+		Start  int    `json:"start"`
+		End    int    `json:"end"`
+		Needle string `json:"needle"`
+		Prefix string `json:"prefix"`
+		Symbol string `json:"symbol"`
+	}
+	_ = json.Unmarshal(msg["params"], &p)
+	return LiveTool{
+		Tool: rawString(msg, "tool"), Path: clipRunes(p.Path, 160), Start: p.Start, End: p.End,
+		Needle: clipRunes(p.Needle, 80), Prefix: clipRunes(p.Prefix, 160), Symbol: clipRunes(p.Symbol, 80),
+	}
+}
+
+// clipRunes 按显示宽度（字符数）截断文本，超出部分以省略号标示。
+func clipRunes(text string, limit int) string {
+	if utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	runes := []rune(text)
+	return string(runes[:limit]) + "…"
 }
 
 // handleModelRequest 经统一准入处理模型请求。run 模式且平台持有发送
 // 客户端时真实调用供应商：成功结算用量，发送失败保留未知编号不重发；
 // 明确没有发送资格（未配置模型、无运行绑定）登记 denied，与"已发送但
 // 结果未知"区分。
-func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID string, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID, executorID string, msg map[string]json.RawMessage) map[string]any {
 	// purpose/instruction/materials 由 Python 放在消息顶层。材料内容按
 	// UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
 	instruction := rawString(msg, "instruction")
@@ -258,7 +297,15 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	}
 	// 发送前按输入估算预留预算，并取回按剩余预算允许的输出上限。
 	estInput := modelgate.EstimateTokens(instruction + materials)
-	decision, err := gate.Authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"), estInput)
+	// 用户请求暂停：与预算耗尽同样不登记、不发送，由 Python 按暂停收尾并保存检查点。
+	if ctrl := s.runControlOf(runID); ctrl != nil && ctrl.pause.Load() {
+		return map[string]any{"type": "model.result", "ok": false, "reason": "user_paused",
+			"error": "用户请求暂停，本次模型请求未发送"}
+	}
+	// 每次请求都读取当前生效模型并随调用登记：运行中途切换模型后，
+	// 后续用量记在实际使用的模型名下。生效配置不可用时直接拒绝，绝不回退默认服务。
+	client, modelName, profileID, resolveErr := s.resolveScanLLM(ctx)
+	decision, err := gate.Authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"), estInput, modelName, profileID)
 	if err != nil {
 		reason := "send_failed"
 		if errors.Is(err, modelgate.ErrDuplicateRequest) {
@@ -269,24 +316,31 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
 	}
-	client, _ := s.resolveScanLLM(ctx)
-	if runID == "" || client == nil {
+	if runID == "" || client == nil || resolveErr != nil {
 		if err := gate.MarkDenied(ctx, decision.CallID); err != nil {
 			return failResult(err.Error())
 		}
+		errMsg := "no send grant for this request"
+		if resolveErr != nil {
+			errMsg = resolveErr.Error()
+		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
-			"error": "no send grant for this request", "call_id": decision.CallID}
+			"error": errMsg, "call_id": decision.CallID}
 	}
 	purpose := rawString(msg, "purpose")
-	s.startLiveThinking(scanID, runID, purpose)
-	defer s.finishLiveThinking(scanID, runID)
+	live := s.liveRun(scanID, runID, executorID)
+	live.start(purpose)
+	defer live.finish()
 	reply, err := client.ReviewStream(ctx, instruction, materials, decision.AllowedOutputTokens, func(d llm.StreamDelta) {
 		if d.Reasoning != "" {
-			s.appendLiveThinking(scanID, runID, purpose, d.Reasoning)
+			live.append(d.Reasoning)
+		}
+		if d.Content != "" {
+			live.appendContent(purpose, len(d.Content))
 		}
 	})
 	if err != nil {
-		// 发送失败/结果未知：V1 不自动重发，原编号保留。
+		// 结果未知时保留原请求编号，禁止自动重发。
 		if uerr := gate.MarkUnknownAfterAuthorize(ctx, decision.CallID); uerr != nil {
 			return failResult(uerr.Error())
 		}
@@ -491,8 +545,10 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		}
 		out = injected
 	}
-	if pauseOnBudget && report.StopReason == "budget_exhausted" {
-		result, err := s.Store.PauseRunReport(ctx, runID, "budget_exhausted", out)
+	// 两种暂停都先保存检查点再提交阶段报告：用户手动暂停，以及开启预算暂停时的
+	// 预算耗尽。暂停原因即停止原因，供恢复时判断是否需要追加额度。
+	if report.StopReason == "user_paused" || (pauseOnBudget && report.StopReason == "budget_exhausted") {
+		result, err := s.Store.PauseRunReport(ctx, runID, report.StopReason, out)
 		if err != nil {
 			return failResult(err.Error())
 		}
@@ -719,13 +775,6 @@ func rawString(m map[string]json.RawMessage, key string) string {
 
 func failResult(message string) map[string]any {
 	return map[string]any{"type": "error", "ok": false, "error": message}
-}
-
-func coalesceStr(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
 }
 
 func newExecutorID() string {

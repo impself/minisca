@@ -26,7 +26,7 @@ export function EvidenceCode({ detail, reference }: { detail: EvidenceDetail; re
   );
 }
 
-export interface SnapshotCodeViewerProps {
+interface SnapshotCodeViewerProps {
   lines: string[];
   highlightRange?: { start: number; end: number };
   readRanges?: [number, number][];

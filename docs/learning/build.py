@@ -390,7 +390,7 @@ FLOWS = [
                 "sym": "StartReview",
                 "detail": (
                     "`INSERT review_runs`（status=running），幂等键绑定内容摘要：\n"
-                    "续审的摘要 = sha256(重点原文 + 技能序列 + 快照摘要)。\n\n"
+                    "续审摘要包含重点原文、技能序列、快照摘要、运行预算及是否带入上一轮发现。\n\n"
                     "- 同键同摘要重试（含运行中与双击）复用原运行\n"
                     "- 已有运行进行中 → `ErrRunAlreadyRunning`，HTTP 409"
                 ),
@@ -407,14 +407,13 @@ FLOWS = [
                 ),
             },
             {
-                "label": "RunAgentRun 守卫",
+                "label": "审查执行与终态保存",
                 "kind": "step",
                 "file": "internal/app/agent.go",
-                "sym": "RunAgentRun",
+                "sym": "RunAgentRunWithOptions",
                 "detail": (
-                    "`defer` 里对任何非空错误用**独立超时上下文**补写 failed 终态。\n\n"
-                    "- 终态事务的 `status='running'` 守卫保证正常完成不被改写\n"
-                    "- 补写本身失败用 `errors.Join` 聚合上抛——不得谎报终态已保存"
+                    "执行出错且本次执行还未保存暂停或终态时，`defer` 使用独立超时上下文保存 `failed`。\n\n"
+                    "保存失败时使用 `errors.Join` 一并返回执行错误和保存错误。"
                 ),
             },
             {
@@ -452,15 +451,14 @@ FLOWS = [
                 ),
             },
             {
-                "label": "实例中断恢复",
+                "label": "登记实例中断",
                 "kind": "end",
                 "file": "internal/store/runs.go",
                 "sym": "RecoverInterruptedRuns",
                 "detail": (
                     "新执行实例拿到实例锁后调用：把遗留的 running 运行标记为中断失败，"
-                    "写唯一 `run.failed` 事件，未决的模型调用批量转 `unknown`。\n\n"
-                    "- V1 **不做自动恢复**，只保存中断材料\n"
-                    "- 检查点恢复是 V3 的验收内容"
+                    "写唯一 `run.failed` 事件，未结算的在途模型调用转为 `unknown`。"
+                    "运行处于 `paused` 时由用户请求检查点恢复。"
                 ),
             },
         ],
@@ -480,7 +478,7 @@ FLOWS = [
                 "sym": "main",
                 "detail": (
                     "`Channel.serve` 在后台线程读 stdin；`start` 授权后，check/run 的执行体"
-                    "**另开线程**——探针与调查循环都会阻塞等应答，在 serve 线程里跑会死锁。"
+                    "在独立线程执行；`Channel.serve` 可以继续把工具和模型应答交给等待方。"
                 ),
             },
             {
@@ -501,9 +499,8 @@ FLOWS = [
                 "sym": "ScanPipeline.handle_message",
                 "detail": (
                     "`start` 必须带全 `executor_id/scan_id/snapshot_id`，缺一即协议错误。\n\n"
-                    "- mode=check → 同步跑工具探针\n"
-                    "- mode=run → 开线程执行 `ScanPipeline.run`\n"
-                    "- `resume` 在 V1 明确回 `resume_unsupported`"
+                    "- `mode=check`：执行工具和环境探针。\n"
+                    "- `mode=run`：执行 `ScanPipeline.run`。恢复时由 Go 在 `start` 中附带 `resume_checkpoint`。"
                 ),
             },
             {
@@ -512,11 +509,10 @@ FLOWS = [
                 "file": "agent/src/minisca_agent/pipeline.py",
                 "sym": "ScanPipeline.run",
                 "detail": (
-                    "run 模式的固定序列：`BaseAgent.run()` 取得报告 → "
-                    "`checkpoint.save`（版本化状态：goal/调查快照/报告草稿）→ "
-                    "`report.submit` → `run.finish`。\n\n"
-                    "- 保存检查点≠支持恢复（V3 才验收恢复），这里只是留档\n"
-                    "- 任一步失败如实上抛日志，不能静默退出"
+                    "单 Agent 模式由 `BaseAgent` 调查；复核模式按规划、调查、独立复核执行。"
+                    "恢复时读取 `resume_checkpoint.stage` 及已保存材料，从对应阶段继续。\n\n"
+                    "Python 通过 `checkpoint.save` 保存版本化状态，使用 `report.submit` 交付报告，"
+                    "最后用 `run.finish` 请求 Go 保存运行终态。"
                 ),
             },
             {
@@ -827,7 +823,7 @@ FLOWS = [
                 "detail": (
                     "终态保存前把单运行覆盖清单写进报告 `coverage` 字段："
                     "逐文件角色、已读区间、未读原因（用户禁止/未读取）；"
-                    "模型自己写的 `files_read` 概要被逐文件清单取代。"
+                    "报告的 `files_read` 依据 Go 保存的逐文件清单。"
                 ),
             },
         ],
@@ -836,8 +832,8 @@ FLOWS = [
         "id": "gate",
         "title": "模型网关与记账",
         "intro": (
-            "所有模型调用的唯一通道：先登记后发送，用量如实结算，状态机区分「没资格发」「发了成功」"
-            "「发了但结果未知」。V1 不设预算限制，但全部调用进账本。"
+            "审查模型调用先登记后发送。账本区分拒绝、完成与结果未知。"
+            "配置运行预算时，准入同时核对已经结算的用量和仍未结算的预留。"
         ),
         "nodes": [
             {
@@ -857,7 +853,8 @@ FLOWS = [
                 "file": "internal/modelgate/modelgate.go",
                 "sym": "Authorize",
                 "detail": (
-                    "purpose 白名单外拒绝。`INSERT model_calls (status='authorized')` 返回唯一 `call_id`。\n\n"
+                    "核对 `purpose` 与运行预算；`INSERT model_calls (status='authorized')` 返回唯一 `call_id`。\n\n"
+                    "- 账本保存本次调用使用的模型名称、配置编号及预留 Token\n"
                     "- 同 `(scan_id, request_id)` 幂等：回查返回原 call_id 并报 duplicate\n"
                     "- 并发同编号由唯一索引兜底：插入冲突即回查\n"
                     "- call_id 是这次发送在账本里的身份，后续所有状态迁移都指着它"
@@ -879,8 +876,8 @@ FLOWS = [
                 "file": "internal/llm/client.go",
                 "sym": "Review",
                 "detail": (
-                    "只有走到这里才碰供应商 API。密钥只存在于 Go 进程内存"
-                    "（配置解析后按 profile 构造客户端），不写库不打日志。"
+                    "Go 按当前生效的模型配置创建客户端并访问供应商 API。"
+                    "密钥由后端管理，不进入在线 Python Agent。"
                 ),
             },
             {
@@ -889,9 +886,8 @@ FLOWS = [
                 "file": "internal/modelgate/modelgate.go",
                 "sym": "Complete",
                 "detail": (
-                    "**成功** → `Complete`：status=completed，token 用量 COALESCE 写入"
-                    "（usage 缺失保留旧值，不造假数字）。\n"
-                    "**失败** → `MarkUnknownAfterAuthorize`：unknown，编号保留，V1 不自动重发。"
+                    "**成功** → `Complete`：记录 `completed` 与供应商返回的 Token 用量；缺少用量时保留预留。\n"
+                    "**结果未知** → `MarkUnknownAfterAuthorize`：记录 `unknown` 并保留调用编号。"
                 ),
             },
             {
@@ -997,8 +993,10 @@ FLOWS = [
                 "detail": (
                     "候选/排除/未决三列表 + 覆盖图；`AnnotateControls` 写人工判定"
                     "（确认/误报），标注是人工记录，不进 Agent 上下文。\n"
-                    "`EvidencePanel` 按 evidence_id 回查看取证原文。"
+                    "`InlineCodeInspector` 可以切换取证片段和完整快照文件；"
+                    "取证片段按 `evidence_id` 查询。"
                 ),
+                "link": ["web/src/components/ReportView.tsx:InlineCodeInspector"],
             },
             {
                 "label": "通用会话流式对话",
@@ -1958,7 +1956,7 @@ def main():
         .replace("__FLOWS__", flows_json)
     )
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(html, encoding="utf-8")
+    OUT.write_bytes(html.encode("utf-8"))
 
     total_lines = sum(len(v["lines"]) for v in files_data.values())
     print(f"OK: {OUT.relative_to(ROOT)}")

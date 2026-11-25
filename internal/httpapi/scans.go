@@ -50,6 +50,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/scans/:id/runs", limitBody(), a.startScanRun)
 	r.POST("/api/scans/:id/runs/:run_id/resume", limitBody(), a.resumeScanRun)
 	r.POST("/api/scans/:id/runs/:run_id/stop", limitBody(), a.stopPausedRun)
+	r.POST("/api/scans/:id/runs/:run_id/pause", limitBody(), a.pauseRunningRun)
 	r.POST("/api/scans/:id/runs/:run_id/cancel", limitBody(), a.cancelRunningRun)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id/files", a.listSnapshotFiles)
@@ -72,6 +73,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
 	r.DELETE("/api/agent/sessions/:id", a.deleteAgentSession)
 	r.POST("/api/agent/sessions/:id/messages", limitAgentBody(), a.sendAgentMessage)
+	r.POST("/api/agent/sessions/:id/cancel", limitSmallBody(), a.cancelAgentCall)
 	r.GET("/api/agent/sessions/:id/events", a.agentSessionEvents)
 	r.GET("/api/projects", a.listProjects)
 	r.POST("/api/projects", limitSmallBody(), a.createProject)
@@ -289,10 +291,11 @@ func (a api) startScanRun(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Focus     string   `json:"focus"`
-		SkillIDs  []string `json:"skill_ids"`
-		MaxCalls  int      `json:"max_calls"`
-		MaxTokens int      `json:"max_tokens"`
+		Focus        string   `json:"focus"`
+		SkillIDs     []string `json:"skill_ids"`
+		MaxCalls     int      `json:"max_calls"`
+		MaxTokens    int      `json:"max_tokens"`
+		CarryContext bool     `json:"carry_context"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
@@ -307,7 +310,7 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
 		return
 	}
-	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs, idemKey, body.MaxCalls, body.MaxTokens)
+	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs, idemKey, body.MaxCalls, body.MaxTokens, body.CarryContext)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "reused": reused})
@@ -335,7 +338,8 @@ func validBudgetBounds(calls, tokens int) bool {
 	return calls >= 0 && calls <= maxBudgetCalls && tokens >= 0 && tokens <= maxBudgetTokens
 }
 
-// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：为暂停的运行追加预算并从断点恢复执行。
+// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：为暂停的运行追加预算
+// （手动暂停的运行可带 keep_budget 按当前额度继续）并从断点恢复执行。
 func (a api) resumeScanRun(c *gin.Context) {
 	scanID := c.Param("id")
 	runID := c.Param("run_id")
@@ -348,9 +352,10 @@ func (a api) resumeScanRun(c *gin.Context) {
 		return
 	}
 	var body struct {
-		AddCalls  int  `json:"add_calls"`
-		AddTokens int  `json:"add_tokens"`
-		Unlimited bool `json:"unlimited"`
+		AddCalls   int  `json:"add_calls"`
+		AddTokens  int  `json:"add_tokens"`
+		Unlimited  bool `json:"unlimited"`
+		KeepBudget bool `json:"keep_budget"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
@@ -360,11 +365,11 @@ func (a api) resumeScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_budget", "追加额度须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
 		return
 	}
-	if !body.Unlimited && body.AddCalls == 0 && body.AddTokens == 0 {
+	if !body.Unlimited && !body.KeepBudget && body.AddCalls == 0 && body.AddTokens == 0 {
 		respondError(c, http.StatusBadRequest, "invalid_budget", "请填写追加的调用次数或 Token，或选择不限额度")
 		return
 	}
-	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID, body.AddCalls, body.AddTokens, body.Unlimited)
+	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID, body.AddCalls, body.AddTokens, body.Unlimited, body.KeepBudget)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, runItem{
@@ -415,6 +420,35 @@ func (a api) stopPausedRun(c *gin.Context) {
 		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
 	case errors.Is(err, app.ErrRunNotPaused):
 		respondError(c, http.StatusConflict, "run_not_paused", "当前运行未处于暂停状态")
+	default:
+		respondInternal(c, err)
+	}
+}
+
+// pauseRunningRun 处理 POST /api/scans/:id/runs/:run_id/pause：请求暂停正在运行的审查。
+// 暂停在当前轮次结束后的下一次模型请求生效，随后由 Python 保存检查点并提交
+// 阶段报告；这里只确认请求已受理，不等待暂停落库。
+func (a api) pauseRunningRun(c *gin.Context) {
+	scanID := c.Param("id")
+	runID := c.Param("run_id")
+	if !validUUID(scanID) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	if !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+		return
+	}
+	err := a.svc.PauseRun(c.Request.Context(), scanID, runID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "status": "pausing"})
+	case errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
+	case errors.Is(err, store.ErrRunNotFound):
+		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
+	case errors.Is(err, app.ErrRunNotRunning):
+		respondError(c, http.StatusConflict, "run_not_running", "当前运行已结束或未在运行中")
 	default:
 		respondInternal(c, err)
 	}

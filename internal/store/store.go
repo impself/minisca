@@ -1,5 +1,4 @@
 // Package store 负责 PostgreSQL 连接、版本化迁移与业务记录的持久化。
-// 当前只有一种实际选择的存储（pgx + PostgreSQL），按真实变化需求再增加接口。
 package store
 
 import (
@@ -9,8 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Store 持有一个连接池。后续单元需要的专用连接（执行所有权的 advisory lock）
-// 在此扩展，不提前抽象。
 type Store struct {
 	pool *pgxpool.Pool
 }
@@ -40,10 +37,4 @@ func (s *Store) Close() {
 // AcquireConn 从池中取一条专用连接（实例锁等长持场景使用）。
 func (s *Store) AcquireConn(ctx context.Context) (*pgxpool.Conn, error) {
 	return s.pool.Acquire(ctx)
-}
-
-// ReleaseConn 归还专用连接。
-func (s *Store) ReleaseConn(ctx context.Context, c *pgxpool.Conn) error {
-	c.Release()
-	return nil
 }

@@ -14,7 +14,7 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-// runServe 启动本地 Web 服务，提供已持久会话的查询。V1 默认只监听本机地址。
+// runServe 默认只监听本机地址。
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
@@ -28,7 +28,6 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	// serve 进程生命周期即查询生命周期，用 Background 上下文建立连接。
 	ctx := context.Background()
 	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
@@ -42,14 +41,11 @@ func runServe(args []string) error {
 		svc.LLM = llm.New(llmCfg)
 		svc.ModelName = llmCfg.Model
 	}
-	// V1 单执行实例：serve 持有 advisory lock；HTTP 后台执行与 CLI
-	// review run 共用同一锁语义。
-	lock, err := app.AcquireInstanceLock(ctx, svc, fmt.Sprint(time.Now().UnixNano()))
+	lock, err := app.AcquireInstanceLock(ctx, svc)
 	if err != nil {
 		return err
 	}
-	defer lock.Release(ctx, svc)
-	// 新实例取得锁后处理原实例的遗留运行。
+	defer lock.Release(ctx)
 	if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
 		return err
 	}

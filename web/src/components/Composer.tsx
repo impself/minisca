@@ -5,10 +5,12 @@ import {
   ArrowUpOutlined,
   CloseOutlined,
   FileZipOutlined,
+  PauseOutlined,
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import { ApiError, createScan, type RunBudgetOption, type Skill } from '../api';
+import { ModelSwitcher } from './ModelSwitcher';
 import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
@@ -53,8 +55,10 @@ interface ComposerProps {
   prompt: string;
   onPromptChange: (value: string) => void;
   onSubmitted: (scanId: string) => void;
-  /** 会话内的后续提交：以文本为补充重点发起一次新的审查。 */
-  onFollowUp?: (focus: string, skillIds: string[], budget?: RunBudgetOption) => Promise<void>;
+  /** 会话内的后续提交：以文本为补充重点发起一次新的审查；carryContext 为真时带入上一轮发现。 */
+  onFollowUp?: (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext?: boolean) => Promise<void>;
+  /** 会话内已有已完成的前序运行时，范围弹层提供「带入上一轮发现」开关。 */
+  carryAvailable?: boolean;
   onAttachmentChange?: (hasFile: boolean) => void;
   /** 范围草稿（分析对象/禁止读取）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
   onScopeDraftChange?: (hasScope: boolean) => void;
@@ -71,11 +75,16 @@ interface ComposerProps {
   onTextSubmit?: (text: string) => Promise<void>;
   /** 外部递增此计数时自动聚焦输入框（如点击未决项「补充审查」）。 */
   focusSignal?: number;
+  /** 从待发送队列填回编辑时，恢复原条目的预算上限与「带入上一轮发现」选项。 */
+  restoreOptions?: { seq: number; budget?: RunBudgetOption; carryContext?: boolean } | null;
   /** 当前审查运行中时进入排队模式：发送改为加入待发送队列。 */
   queueMode?: boolean;
   /** 停止当前正在运行的审查。 */
   onStopRunning?: () => void;
   stoppingRunning?: boolean;
+  /** 暂停当前正在运行的审查：当前轮次结束后生效，进度保留，可继续审查。 */
+  onPauseRunning?: () => void;
+  pausingRunning?: boolean;
 }
 
 export function Composer({
@@ -86,6 +95,7 @@ export function Composer({
   onPromptChange,
   onSubmitted,
   onFollowUp,
+  carryAvailable = false,
   onAttachmentChange,
   onScopeDraftChange,
   onBudgetChange,
@@ -96,9 +106,12 @@ export function Composer({
   scopeProjectId,
   onTextSubmit,
   focusSignal = 0,
+  restoreOptions = null,
   queueMode = false,
   onStopRunning,
   stoppingRunning = false,
+  onPauseRunning,
+  pausingRunning = false,
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [file, setFile] = useState<File | null>(null);
@@ -110,6 +123,7 @@ export function Composer({
   const [denyReadPaths, setDenyReadPaths] = useState('');
   const [maxCallsRaw, setMaxCallsRaw] = useState(() => readSavedBudget(budgetCallsStorageKey, '12'));
   const [maxTokensRaw, setMaxTokensRaw] = useState(() => readSavedBudget(budgetTokensStorageKey, '100000'));
+  const [carryContext, setCarryContext] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
 
@@ -138,6 +152,19 @@ export function Composer({
       textareaRef.current?.focus();
     }
   }, [focusSignal]);
+
+  useEffect(() => {
+    if (!restoreOptions || restoreOptions.seq <= 0) return;
+    if (restoreOptions.budget !== undefined) {
+      const calls = restoreOptions.budget.maxCalls ?? 0;
+      const tokens = restoreOptions.budget.maxTokens ?? 0;
+      setMaxCallsRaw(calls > 0 ? String(calls) : '0');
+      setMaxTokensRaw(tokens > 0 ? String(tokens) : '0');
+    }
+    if (restoreOptions.carryContext !== undefined) {
+      setCarryContext(restoreOptions.carryContext);
+    }
+  }, [restoreOptions]);
 
   const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim());
   useEffect(() => {
@@ -184,7 +211,7 @@ export function Composer({
       setSubmitting(true);
       setError(null);
       try {
-        await onFollowUp(focus, selectedSkillIds, budgetOption);
+        await onFollowUp(focus, selectedSkillIds, budgetOption, carryAvailable && carryContext);
         onPromptChange('');
       } catch (err) {
         setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
@@ -266,7 +293,7 @@ export function Composer({
 
   return (
     <div
-      className={`ms-composer${dragging ? ' ms-composer--dragging' : ''}`}
+      className={`ms-composer${dragging ? ' ms-composer--dragging' : ''}${queueMode ? ' ms-composer--busy' : ''}`}
       onDragEnter={(event) => {
         if (!allowAttachment) return;
         event.preventDefault();
@@ -347,7 +374,7 @@ export function Composer({
               onClick={() => fileInput.current?.click()}
             >
               <UploadOutlined />
-              <span>上传 ZIP</span>
+              <span className="ms-tool-pill-label">上传 ZIP</span>
               <input
                 ref={fileInput}
                 type="file"
@@ -391,6 +418,18 @@ export function Composer({
                     onChange={(event) => setDenyReadPaths(event.target.value)}
                   />
                 </>
+              )}
+              {carryAvailable && (
+                <div className="ms-budget-pop-section">
+                  <Checkbox
+                    checked={carryContext}
+                    disabled={blocked}
+                    onChange={(event) => setCarryContext(event.target.checked)}
+                  >
+                    带入上一轮发现
+                  </Checkbox>
+                  <p className="ms-scope-field-label">上一轮的候选与待核查事项作为本轮调查线索，不提供给独立复核</p>
+                </div>
               )}
               <div className="ms-budget-pop-section">
                 <p className="ms-scope-field-label">单次预算提醒（超限暂停询问，留空或 0 不限）</p>
@@ -445,7 +484,8 @@ export function Composer({
             disabled={blocked}
           >
             <AimOutlined />
-            范围{hasBudgetCap ? ` · ${budgetOption.maxCalls || '∞'}次` : ''}
+            <span className="ms-tool-pill-label">范围{hasBudgetCap ? ` · ${budgetOption.maxCalls || '∞'}次` : ''}</span>
+            {carryAvailable && carryContext && <span className="ms-tool-pill-flag" aria-hidden="true" />}
           </button>
         </Popover>
         <Popover
@@ -473,12 +513,27 @@ export function Composer({
         >
           <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="选用审查技能" disabled={blocked}>
             <ThunderboltOutlined />
-            技能{selectedSkillIds.length > 0 ? ` ${selectedSkillIds.length}/3` : ''}
+            <span className="ms-tool-pill-label">技能{selectedSkillIds.length > 0 ? ` ${selectedSkillIds.length}/3` : ''}</span>
           </button>
         </Popover>
+        <ModelSwitcher />
         <span className="ms-composer-spacer" />
         {prompt.length > 0 && (
           <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
+        )}
+        {onPauseRunning && (
+          <Tooltip title="当前轮次结束后暂停并保存进度，之后可继续审查" placement="top">
+            <button
+              type="button"
+              className="ms-composer-stop ms-composer-pause"
+              aria-label="暂停当前审查"
+              disabled={pausingRunning}
+              onClick={onPauseRunning}
+            >
+              <PauseOutlined />
+              <span>{pausingRunning ? '暂停中…' : '暂停'}</span>
+            </button>
+          </Tooltip>
         )}
         {onStopRunning && (
           <Tooltip title="立即停止当前审查" placement="top">

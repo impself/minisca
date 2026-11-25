@@ -211,6 +211,69 @@ class ResumeCheckpointTests(unittest.TestCase):
         self.assertEqual(submit["stop_reason"], "model_concluded")
         self.assertEqual(submit["candidates"][0]["verification_review"]["status"], "confirmed_both")
 
+    def test_pipeline_user_pause_resumes_from_worker_stage(self) -> None:
+        files = {"cli.py": ["import subprocess", "subprocess.call(cmd, shell=True)"]}
+        report = {
+            "report": {
+                "candidates": [
+                    {
+                        "title": "命令注入",
+                        "path": "cli.py",
+                        "start": 1,
+                        "end": 2,
+                        "description": "shell=True",
+                        "impact": "rce",
+                    }
+                ],
+                "excluded": [],
+                "open_items": [],
+                "coverage_note": "done",
+            }
+        }
+        phase1_script = [
+            {"ok": True, "content": json.dumps(
+                {"plan": {"work_items": [{"work_id": "W1", "open_question": "查命令注入", "target_paths": ["cli.py"]}]}})},
+            {"ok": True, "content": json.dumps(
+                {"actions": [{"tool": "read", "path": "cli.py", "start": 1, "end": 2}], "note": "读取 cli.py"})},
+            # 用户暂停：当前轮次的工具执行完后，下一次模型请求被 Go 拒绝。
+            {"ok": False, "reason": "user_paused", "error": "用户请求暂停，本次模型请求未发送"},
+        ]
+        ch1 = _FakeChannel(phase1_script, files)
+        ScanPipeline(
+            ch1,
+            {"goal": "审查 cli.py", "run_id": "run-1", "snapshot_id": "snap-1", "pipeline_mode": "verify"},
+        ).run()
+
+        cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
+        self.assertEqual(cp1["stage"], "worker")
+        self.assertEqual(cp1["stop_reason"], "user_paused")
+        self.assertTrue(cp1["investigation"]["read_spans"])
+        paused = next(c for c in ch1.calls if c["type"] == "report.submit")["report"]
+        self.assertEqual(paused["stop_reason"], "user_paused")
+
+        # 恢复后沿用已读区间直接续跑：不重新规划，调查员直接给出结论。
+        phase2_script = [
+            {"ok": True, "content": json.dumps(report)},
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "cli.py", "start": 1, "end": 2}]})},
+            {"ok": True, "content": json.dumps(
+                {"verdict": {"decision": "support", "path": "cli.py", "start": 1, "end": 2, "reason": "confirmed"}})},
+        ]
+        ch2 = _FakeChannel(phase2_script, files)
+        ScanPipeline(
+            ch2,
+            {
+                "goal": "审查 cli.py",
+                "run_id": "run-1",
+                "snapshot_id": "snap-1",
+                "pipeline_mode": "verify",
+                "resume_checkpoint": cp1,
+            },
+        ).run()
+        purposes = [c["purpose"] for c in ch2.calls if c["type"] == "model.request"]
+        self.assertNotIn("plan", purposes)
+        submit = next(c for c in ch2.calls if c["type"] == "report.submit")["report"]
+        self.assertEqual(submit["stop_reason"], "model_concluded")
+
     def test_pipeline_verify_resumes_mid_verifier_only_unverified(self) -> None:
         files = {
             "a.py": ["exec(x)"],
@@ -312,6 +375,87 @@ class ResumeCheckpointTests(unittest.TestCase):
             [item for item in submit.get("open_items") or [] if item.get("kind") == "verification_stopped"],
             [],
         )
+
+
+    def test_pipeline_verify_resumes_planner_stage(self):
+        files = {"a.py": ["import os", "os.system(user_cmd)"]}
+        phase1_script = [
+            # Planner round 1: probe by reading source
+            {"ok": True, "content": json.dumps(
+                {"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}], "note": "规划探测"}
+            )},
+            # Planner round 2: budget exhausted before plan
+            {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"},
+        ]
+        ch1 = _FakeChannel(phase1_script, files)
+        ScanPipeline(
+            ch1,
+            {"goal": "查命令注入", "run_id": "run-3", "snapshot_id": "snap-3", "pipeline_mode": "verify"},
+        ).run()
+
+        cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
+        self.assertEqual(cp1["stage"], "planner")
+        self.assertEqual(cp1["stop_reason"], "budget_exhausted")
+        self.assertTrue(cp1["planner"]["read_spans"])
+
+        # 规划上限是 2 轮且第 1 轮已完成：恢复后只剩 1 轮（重做被拒的那轮）。
+        # 两条回复都要求继续探测：若恢复后仍拿到完整 2 轮，就会发出两次 plan
+        # 请求——规划请求数是区分「轮次上限是否被放宽」的唯一判据。
+        probe = json.dumps({"actions": [{"tool": "search", "needle": "system"}]})
+        ch2 = _FakeChannel([{"ok": True, "content": probe}, {"ok": True, "content": probe}], files)
+        ScanPipeline(
+            ch2,
+            {
+                "goal": "查命令注入",
+                "run_id": "run-3",
+                "snapshot_id": "snap-3",
+                "pipeline_mode": "verify",
+                "resume_checkpoint": cp1,
+            },
+        ).run()
+
+        self.assertEqual([c.get("purpose") for c in ch2.calls if c["type"] == "model.request"].count("plan"), 1)
+        # 被拒的那一轮没有模型回复，不计入已用：恢复后重做的仍是第 2 轮，
+        # 回复后即为本阶段最后一轮，按轮次用尽收尾。
+        plan_rounds = [
+            (c["round"], c["status"]) for c in ch2.calls
+            if c["type"] == "round.report" and c.get("role") == "planner"
+        ]
+        self.assertEqual(plan_rounds, [(2, "ok"), (2, "rounds_exhausted")])
+        # 材料沿用已保存的快照布局与第 1 轮取证：不重读文件树，也不重复布局。
+        plan_req = next(c for c in ch2.calls if c.get("purpose") == "plan")
+        self.assertIn("os.system(user_cmd)", plan_req["materials"])
+        self.assertIn("规划探测", plan_req["materials"])
+        self.assertEqual(plan_req["materials"].count("快照布局："), 1)
+        self.assertEqual([c.get("tool") for c in ch2.calls if c.get("tool") == "tree"], [])
+        # 轮次用尽后按既有口径回退全量审查。
+        cp2 = next(c for c in ch2.calls if c["type"] == "checkpoint.save")["params"]["state"]
+        self.assertEqual(cp2["handoffs"][0]["work_id"], "W1")
+
+    def test_pipeline_verify_planner_resumes_with_full_rounds_when_none_done(self):
+        # 第 1 轮规划请求就被拒：没有任何已完成的轮次，恢复后仍有完整的 2 轮。
+        files = {"a.py": ["import os", "os.system(user_cmd)"]}
+        ch1 = _FakeChannel([{"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"}], files)
+        ScanPipeline(
+            ch1,
+            {"goal": "查命令注入", "run_id": "run-4", "snapshot_id": "snap-4", "pipeline_mode": "verify"},
+        ).run()
+        cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
+        self.assertEqual(cp1["stage"], "planner")
+
+        ch2 = _FakeChannel([
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}]})},
+            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}]})},
+        ], files)
+        ScanPipeline(
+            ch2,
+            {"goal": "查命令注入", "run_id": "run-4", "snapshot_id": "snap-4",
+             "pipeline_mode": "verify", "resume_checkpoint": cp1},
+        ).run()
+        plan_reqs = [c for c in ch2.calls if c.get("purpose") == "plan"]
+        self.assertEqual(len(plan_reqs), 2)
+        cp2 = next(c for c in ch2.calls if c["type"] == "checkpoint.save")["params"]["state"]
+        self.assertEqual(cp2["handoffs"][0]["work_id"], "W1")
 
 
 if __name__ == "__main__":

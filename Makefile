@@ -35,8 +35,8 @@ eval-check:
 web-check:
 	cd web && npm run typecheck
 
-doccheck: AGENTS.md README.md
-	$(if $(wildcard docs/outputs/CodeScan-Distributed-*.md),$(info docs OK),$(error Development plan missing))
+doccheck: AGENTS.md README.md prd.md arch.md DESIGN.md HANDOFF.md docs/PROGRESS.md
+	$(if $(filter 1,$(words $(wildcard docs/outputs/CodeScan-Distributed-*.md))),$(info docs OK),$(error Expected one development plan in docs/outputs))
 
 check: fmt-check vet agent-check eval-check web-check test doccheck
 

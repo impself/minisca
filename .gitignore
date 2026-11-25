@@ -22,7 +22,6 @@ samples/*/node_modules/
 node_modules/
 .workbuddy-ai/
 .codebuddy/
-.agents/
 
 # Python 运行产物与崩溃日志不入库（含样例项目内的字节码）。
 __pycache__/

@@ -76,12 +76,11 @@ func reviewRun(args []string) error {
 	service := &app.Service{Store: st, DataDir: "data"}
 	service.LLM = llmClient
 	service.ModelName = modelName
-	// V1 单执行实例：review run 与 serve 共用同一 advisory lock。
-	lock, err := app.AcquireInstanceLock(ctx, service, fmt.Sprint(time.Now().UnixNano()))
+	lock, err := app.AcquireInstanceLock(ctx, service)
 	if err != nil {
 		return err
 	}
-	defer lock.Release(ctx, service)
+	defer lock.Release(ctx)
 
 	// 新实例取得锁后处理原实例的中断运行（不自动恢复）。
 	recovered, err := st.RecoverInterruptedRuns(ctx)

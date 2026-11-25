@@ -1483,6 +1483,8 @@ kbd {
    胶囊按钮 hover 才有底；发送钮 32px 圆角 10；hint 移容器外。 */
 .ms-composer {
   position: relative;
+  /* 作为容器查询的参照：工具栏按钮按输入区自身宽度（而非视口）收紧 */
+  container: ms-composer / inline-size;
   width: 100%;
   border: 1px solid var(--ms-border);
   border-radius: 18px;
@@ -1515,7 +1517,7 @@ kbd {
   color: var(--ant-color-text-tertiary);
 }
 
-/* 附件胶囊卡：ZIP 名称/大小/移除，替代表单式附件列表 */
+/* ZIP 附件卡片 */
 .ms-composer-file {
   display: flex;
   align-items: center;
@@ -1599,6 +1601,7 @@ kbd {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: 0;
   height: 32px;
   width: 32px;
   border: 0;
@@ -1630,7 +1633,45 @@ kbd {
 }
 
 .ms-tool-pill .anticon {
+  flex: none;
   font-size: 14px;
+}
+
+/* 按钮文字可截断：左栏较窄时优先保证右侧的发送与运行控制完整可见 */
+.ms-tool-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 生效模型名称过长时截断，避免挤占输入区工具栏 */
+.ms-model-switch-name {
+  max-width: 150px;
+}
+
+/* 范围弹层里的开关已开启（如带入上一轮发现）时，在按钮上给出提示点 */
+.ms-tool-pill-flag {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--ms-accent);
+}
+
+/* 输入区放不下全部按钮文字时，范围与技能只留图标，名称让给生效模型：
+  审查进行中右侧多出暂停与停止；左栏拖到最窄时任何状态都放不下。
+   图标与无障碍名称仍说明各自用途。 */
+@container ms-composer (max-width: 560px) {
+  .ms-composer--busy .ms-tool-pill-label:not(.ms-model-switch-name) {
+    display: none;
+  }
+}
+
+@container ms-composer (max-width: 360px) {
+  .ms-tool-pill-label:not(.ms-model-switch-name) {
+    display: none;
+  }
 }
 
 .ms-tool-chip {
@@ -1691,7 +1732,7 @@ kbd {
   animation: ms-ld-rotate 0.8s linear infinite;
 }
 
-/* 技能选择弹层：名称+描述两行，替代常驻表单多选 */
+/* 技能选择弹层 */
 .ms-skill-pop {
   width: 280px;
   max-height: 300px;
@@ -2651,12 +2692,6 @@ kbd {
   overflow: auto;
   font-size: 12px;
   line-height: 1.6;
-}
-
-.ms-evidence {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .ms-evidence-code {
@@ -4695,18 +4730,43 @@ button.ms-ft-row--dir {
 .ms-triage-search-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .ms-triage-search {
   max-width: 360px;
+  flex: 1 1 200px;
 }
 
 .ms-triage-kbd-hint {
-  margin-left: auto;
   color: var(--ant-color-text-tertiary);
   font-size: 11px;
   white-space: nowrap;
+}
+
+.ms-triage-export-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.ms-agent-tpl-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  padding: 6px 8px;
+  gap: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.ms-agent-tpl-item:hover {
+  background: var(--ms-hover-bg);
 }
 
 .ms-triage-empty {
@@ -5259,6 +5319,18 @@ button.ms-ft-row--dir {
   background: currentColor;
 }
 
+/* 暂停与「停止」同形，用警示色区分：保留进度、可继续审查 */
+.ms-composer-pause {
+  border-color: color-mix(in srgb, var(--ms-warning-text) 40%, var(--ms-border));
+  background: color-mix(in srgb, var(--ms-warning-text) 8%, var(--ms-surface));
+  color: var(--ms-warning-text);
+}
+
+.ms-composer-pause:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ms-warning-text) 16%, var(--ms-surface));
+  border-color: var(--ms-warning-text);
+}
+
 .ms-queue-bar {
   margin-bottom: 8px;
   padding: 8px 10px;
@@ -5301,13 +5373,47 @@ button.ms-ft-row--dir {
 
 .ms-queue-item {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
   border-radius: 6px;
   background: var(--ms-surface);
   border: 1px solid var(--ms-border);
   font-size: 12px;
+}
+
+.ms-queue-item--error {
+  border-color: color-mix(in srgb, var(--ms-error-text) 42%, var(--ms-border));
+  background: color-mix(in srgb, var(--ms-error-text) 4%, var(--ms-surface));
+}
+
+.ms-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ms-queue-action {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 5px;
+  background: var(--ms-surface-muted);
+  color: var(--ms-active-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ms-queue-action:hover {
+  border-color: var(--ms-accent);
+}
+
+.ms-queue-error {
+  margin: 0;
+  color: var(--ms-error-text);
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .ms-queue-idx {

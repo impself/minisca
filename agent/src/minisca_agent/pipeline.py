@@ -2,10 +2,9 @@
 
 import copy
 import os
-import threading
 
 from . import context_selector, protocol, roles
-from .base_agent import MAX_MODEL_ROUNDS, BaseAgent
+from .base_agent import MAX_MODEL_ROUNDS, PAUSE_REASONS, BaseAgent
 from .dispatcher import ToolDispatcher
 from .llm_client import LLMClient
 
@@ -30,10 +29,8 @@ class ScanPipeline:
         search = self._tools.search("needle")
         results["search"] = {"ok": self._tools.ok(search),
                              "count": len((search.get("hits") or []))}
-        first_file = ""
-        for item in (tree.get("files") or []):
-            first_file = item.get("path", "")
-            break
+        files = tree.get("files") or []
+        first_file = files[0].get("path", "") if files else ""
         if first_file:
             read = self._tools.read(first_file, 1, 1)
             results["read"] = {"ok": self._tools.ok(read),
@@ -67,14 +64,10 @@ class ScanPipeline:
             if message.get("mode") == "check":
                 self._run_check(message)
             elif message.get("mode") == "run":
-                threading.Thread(target=self.run, daemon=True).start()
+                self.run()
             return
         if mtype == "cancel":
             self._channel.reply(message, "cancel.ack")
-            return
-        if mtype == "resume":
-            self._channel.reply(message, "error", code="resume_unsupported",
-                                message="V2 暂不支持恢复")
             return
         self._channel.reply(message, "error", code="unknown_type",
                             message=f"unknown message type {mtype!r}")
@@ -95,6 +88,9 @@ class ScanPipeline:
 
     def run(self) -> None:
         goal = str(self._start.get("goal") or "")
+        # 上一轮审查线索只进入规划与调查；独立复核仍只拿原始目标，不被上一轮结论引导。
+        prior_findings = str(self._start.get("prior_findings") or "")
+        investigate_goal = f"{goal}\n\n{prior_findings}" if prior_findings else goal
         run_id = str(self._start.get("run_id") or "")
         snapshot_id = str(self._start.get("snapshot_id") or "")
         mode = str(self._start.get("pipeline_mode") or "verify").lower()
@@ -118,7 +114,7 @@ class ScanPipeline:
                     self._channel,
                     self._tools,
                     self._llm,
-                    goal,
+                    investigate_goal,
                     role="worker",
                     purpose="investigate",
                     work_id="W1",
@@ -131,7 +127,7 @@ class ScanPipeline:
                 for cand in report.get("candidates") or []:
                     if isinstance(cand, dict):
                         cand["verification_review"] = roles.compare_verdicts("candidate", None)
-                stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
+                stage = "worker" if report.get("stop_reason") in PAUSE_REASONS else "done"
             else:
                 resumed_stage = str(resume_state.get("stage") or "") if resume_state else ""
                 if (
@@ -155,82 +151,62 @@ class ScanPipeline:
                         resume_only_unverified=True,
                         prior_snapshots=prior_verifiers,
                     )
-                    stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
-                elif (
-                    resume_state
-                    and resumed_stage == "worker"
-                    and isinstance(resume_state.get("handoffs"), list)
-                    and resume_state["handoffs"]
-                ):
-                    handoff_dicts = [h for h in resume_state["handoffs"] if isinstance(h, dict)]
-                    planner_snapshot = dict(resume_state.get("planner") or {})
-                    primary = handoff_dicts[0]
-                    combined_q = "；".join(
-                        f"[{h.get('work_id', 'W1')}] {h.get('open_question', '')}"
-                        for h in handoff_dicts
-                    )
-                    primary_handoff = {**primary, "open_question": combined_q}
-                    worker = BaseAgent(
-                        self._channel,
-                        self._tools,
-                        self._llm,
-                        goal,
-                        role="worker",
-                        purpose="investigate",
-                        work_id=str(primary.get("work_id") or "W1"),
-                        handoff=primary_handoff,
-                        max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
-                        max_context_tokens=max_tokens,
-                        resume_state=resume_state.get("investigation") if isinstance(resume_state.get("investigation"), dict) else None,
-                    )
-                    report = worker.run()
-                    investigation_snapshot = worker.snapshot()
-                    stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
-                    if report.get("stop_reason") == "model_concluded" and (report.get("candidates") or []):
-                        report, verifier_snapshots = roles.run_verifier_for_report(
+                    stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
+                else:
+                    early_report = None
+                    worker_resume = None
+                    if (
+                        resume_state
+                        and resumed_stage == "worker"
+                        and isinstance(resume_state.get("handoffs"), list)
+                        and resume_state["handoffs"]
+                    ):
+                        handoff_dicts = [h for h in resume_state["handoffs"] if isinstance(h, dict)]
+                        planner_snapshot = dict(resume_state.get("planner") or {})
+                        saved_investigation = resume_state.get("investigation")
+                        if isinstance(saved_investigation, dict):
+                            worker_resume = saved_investigation
+                    else:
+                        planner_resume = resume_state.get("planner") if resumed_stage == "planner" else None
+                        packets, early_report, planner_snapshot = roles.run_planner(
                             self._channel,
                             self._tools,
                             self._llm,
-                            report,
+                            run_id=run_id,
                             snapshot_id=snapshot_id,
-                            goal=goal,
+                            goal=investigate_goal,
                             scope=scope,
+                            resume_state=planner_resume if isinstance(planner_resume, dict) else None,
                         )
-                        stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
-                else:
-                    packets, early_report, planner_snapshot = roles.run_planner(
-                        self._channel,
-                        self._tools,
-                        self._llm,
-                        run_id=run_id,
-                        snapshot_id=snapshot_id,
-                        goal=goal,
-                        scope=scope,
-                    )
+                        if early_report is None:
+                            handoff_dicts = [packet.to_dict() for packet in packets]
                     if early_report is not None:
                         report = early_report
                         investigation_snapshot = planner_snapshot
-                        stage = "planner" if report.get("stop_reason") == "budget_exhausted" else "done"
+                        stage = "planner" if report.get("stop_reason") in PAUSE_REASONS else "done"
                     else:
-                        handoff_dicts = [p.to_dict() for p in packets]
-                        combined_q = "；".join(f"[{p.work_id}] {p.open_question}" for p in packets)
-                        primary = packets[0]
-                        primary_handoff = {**primary.to_dict(), "open_question": combined_q}
+                        primary = handoff_dicts[0]
+                        combined_q = "；".join(
+                            f"[{h.get('work_id', 'W1')}] {h.get('open_question', '')}"
+                            for h in handoff_dicts
+                        )
+                        primary_handoff = {**primary, "open_question": combined_q}
                         worker = BaseAgent(
                             self._channel,
                             self._tools,
                             self._llm,
-                            goal,
+                            investigate_goal,
                             role="worker",
                             purpose="investigate",
-                            work_id=primary.work_id,
+                            work_id=str(primary.get("work_id") or "W1"),
                             handoff=primary_handoff,
                             max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
                             max_context_tokens=max_tokens,
+                            resume_state=worker_resume,
                         )
                         report = worker.run()
                         investigation_snapshot = worker.snapshot()
-                        stage = "worker" if report.get("stop_reason") == "budget_exhausted" else "done"
+                        stage = "worker" if report.get("stop_reason") in PAUSE_REASONS else "done"
                         if report.get("stop_reason") == "model_concluded" and (report.get("candidates") or []):
                             report, verifier_snapshots = roles.run_verifier_for_report(
                                 self._channel,
@@ -241,7 +217,7 @@ class ScanPipeline:
                                 goal=goal,
                                 scope=scope,
                             )
-                            stage = "verifier" if report.get("stop_reason") == "budget_exhausted" else "done"
+                            stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
 
             protocol.log("report ready, saving checkpoint v2")
             saved = self._channel.call(

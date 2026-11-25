@@ -22,6 +22,7 @@ type Run struct {
 	UsedTokens     int
 	PauseReason    string
 	ComposedGoal   string
+	PriorFindings  string
 	SnapshotDigest string
 	Model          string
 	Report         []byte
@@ -76,7 +77,7 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 	var r Run
 	err := s.pool.QueryRow(ctx,
 		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
-			r.composed_goal, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
+			r.composed_goal, r.prior_findings, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
 			r.started_at, r.finished_at
 		 FROM review_runs r
@@ -84,7 +85,7 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`,
 		runID, scanID,
 	).Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
-		&r.ComposedGoal, &r.SnapshotDigest, &r.Model, &r.Report,
+		&r.ComposedGoal, &r.PriorFindings, &r.SnapshotDigest, &r.Model, &r.Report,
 		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
@@ -113,11 +114,13 @@ type RunIdempotency struct {
 
 // StartReview 创建一条无固定预算上限的 running 运行；任务已有进行中运行时返回 ErrRunAlreadyRunning。
 func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string, idem RunIdempotency) (string, error) {
-	return s.StartReviewWithBudget(ctx, task, digest, model, focus, parentRunID, "", 0, 0, idem)
+	return s.StartReviewWithBudget(ctx, task, digest, model, focus, parentRunID, "", "", 0, 0, idem)
 }
 
 // StartReviewWithBudget 创建一条附带预算上限与完整执行目标的 running 运行。
-func (s *Store) StartReviewWithBudget(ctx context.Context, task, digest, model, focus, parentRunID, composedGoal string, maxCalls, maxTokens int, idem RunIdempotency) (string, error) {
+// priorFindings 是续审带入的上一轮线索，与执行目标分开保存：恢复时独立
+// 复核输入只取 composedGoal，线索只提供给规划与调查。
+func (s *Store) StartReviewWithBudget(ctx context.Context, task, digest, model, focus, parentRunID, composedGoal, priorFindings string, maxCalls, maxTokens int, idem RunIdempotency) (string, error) {
 	if maxCalls < 0 {
 		maxCalls = 0
 	}
@@ -129,9 +132,9 @@ func (s *Store) StartReviewWithBudget(ctx context.Context, task, digest, model, 
 			UPDATE tasks SET start_pending=false
 			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
 		)
-		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,composed_goal,max_calls,max_tokens,idempotency_key,content_digest)
-		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,$6,$7,$8,NULLIF($9,''),NULLIF($10,'') FROM task RETURNING id`,
-		task, digest, model, focus, parentRunID, composedGoal, maxCalls, maxTokens, idem.Key, idem.ContentDigest).Scan(&id)
+		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,composed_goal,prior_findings,max_calls,max_tokens,idempotency_key,content_digest)
+		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,'') FROM task RETURNING id`,
+		task, digest, model, focus, parentRunID, composedGoal, priorFindings, maxCalls, maxTokens, idem.Key, idem.ContentDigest).Scan(&id)
 	if err != nil {
 		// 两个唯一索引是并发提交的最终防线（23505）：任务已有 running
 		// 运行、或幂等键已被另一次提交占用。

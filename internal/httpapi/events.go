@@ -28,40 +28,35 @@ func (a api) scanEvents(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
 		return
 	}
-	after := int64(0)
-	if s := c.Query("cursor"); s != "" {
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 {
-			respondError(c, http.StatusBadRequest, "invalid_cursor", "cursor 须为非负整数")
-			return
-		}
-		after = n
+	after, ok := sseCursor(c)
+	if !ok {
+		return
 	}
-	// 浏览器 EventSource 重连时自动携带 Last-Event-ID；与 cursor 取较大者，
-	// 避免重连后回退重放。
-	if s := c.GetHeader("Last-Event-ID"); s != "" {
-		n, err := strconv.ParseInt(s, 10, 64)
-		if err != nil || n < 0 {
-			respondError(c, http.StatusBadRequest, "invalid_cursor", "Last-Event-ID 须为非负整数")
-			return
-		}
-		if n > after {
-			after = n
-		}
-	}
-
-	c.Writer.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.Flush()
-	// 写入初始注释，避免代理把空响应当作错误。
-	_, _ = c.Writer.WriteString(": stream open\n\n")
-	c.Writer.Flush()
+	openSSEFeed(c)
 
 	ctx := c.Request.Context()
 	initialThinking, thinkingCh, unsubThinking := a.svc.SubscribeLiveThinking(id)
 	defer unsubThinking()
+	// 先回放已提交的历史事件，再发送实时进度快照：刷新正在续审的会话时，
+	// 历史里旧运行的终态事件不得清掉进行中运行的实时进度。回放循环推高
+	// after 直到取空，之后的 poll 只会看到实时产生的新事件。
+	for {
+		events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
+		if err != nil {
+			log.Printf("sse: replay events of %s after %d: %v", id, after, err)
+			return
+		}
+		if len(events) == 0 {
+			break
+		}
+		for _, e := range events {
+			if err := writeSSE(c, e); err != nil {
+				return
+			}
+			after = e.Seq
+		}
+	}
+	c.Writer.Flush()
 	if initialThinking != nil {
 		if err := writeLiveThinkingSSE(c, *initialThinking); err != nil {
 			return
@@ -103,6 +98,44 @@ func (a api) scanEvents(c *gin.Context) {
 			c.Writer.Flush()
 		}
 	}
+}
+
+// sseCursor 使用较大的进度，避免浏览器重连时重复发送已经收到的事件。
+func sseCursor(c *gin.Context) (int64, bool) {
+	var after int64
+	if s := c.Query("cursor"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			respondError(c, http.StatusBadRequest, "invalid_cursor", "cursor 须为非负整数")
+			return 0, false
+		}
+		after = n
+	}
+	if s := c.GetHeader("Last-Event-ID"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 0 {
+			respondError(c, http.StatusBadRequest, "invalid_cursor", "Last-Event-ID 须为非负整数")
+			return 0, false
+		}
+		after = max(after, n)
+	}
+	return after, true
+}
+
+func startSSE(c *gin.Context) {
+	header := c.Writer.Header()
+	header.Set("Content-Type", "text/event-stream; charset=utf-8")
+	header.Set("Cache-Control", "no-cache")
+	header.Set("Connection", "keep-alive")
+	header.Set("X-Accel-Buffering", "no")
+	c.Writer.Flush()
+}
+
+func openSSEFeed(c *gin.Context) {
+	startSSE(c)
+	// 初始注释使尚无事件的响应也有内容，避免被代理当作错误。
+	_, _ = c.Writer.WriteString(": stream open\n\n")
+	c.Writer.Flush()
 }
 
 func writeSSE(c *gin.Context, e store.Event) error {

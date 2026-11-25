@@ -20,7 +20,7 @@ import {
 import { Bubble } from '@ant-design/x';
 import { Composer } from './Composer';
 import { ScopeSelector, type Scope } from './ScopeSelector';
-import { formatTime, runStatusView, shortTime } from '../format';
+import { formatClock, formatTime, shortTime } from '../format';
 import { presetIcon } from '../presets';
 import {
   ApiError,
@@ -28,6 +28,7 @@ import {
   createSampleScan,
   listSkills,
   listTools,
+  pauseRun,
   resumeRun,
   startRun,
   stopPausedRun,
@@ -47,7 +48,8 @@ import { MsLoader } from './MsLoader';
 import { ReasoningBlock } from './ReasoningBlock';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type LiveThinkingMsg, type ScanEventMsg } from '../events';
-import { eventTone } from '../status';
+import { type QueuedFollowUp } from '../followUpQueue';
+import { eventTone, runStatusView } from '../status';
 import type { SendKey } from './SettingsPanel';
 
 export interface CarriedDraft {
@@ -80,6 +82,12 @@ interface ChatWorkspaceProps {
   onNewScan: () => void;
   onRefreshDetail: () => void;
   onOpenTools?: () => void;
+  queuedFollowUps?: QueuedFollowUp[];
+  dispatchingQueueId?: string;
+  onEnqueueFollowUp?: (scanId: string, item: Omit<QueuedFollowUp, 'id' | 'idempotencyKey'>) => void;
+  onRemoveQueuedFollowUp?: (scanId: string, itemId: string) => void;
+  onRetryQueuedFollowUp?: (scanId: string, itemId: string) => void;
+  onClearQueuedFollowUps?: (scanId: string) => void;
 }
 
 const importStatusText = {
@@ -94,7 +102,7 @@ const eventLabels: Record<string, string> = {
   'import.failed': '导入失败',
   'scan.failed': '启动审查失败',
   'run.paused': '已达预算上限，等待确认',
-  'run.resumed': '已追加预算，继续审查',
+  'run.resumed': '已恢复审查',
   'run.finished': '审查完成',
   'run.failed': '审查中断',
 };
@@ -116,6 +124,7 @@ const roundRoleLabels: Record<string, string> = {
 const roundErrorLabels: Record<string, string> = {
   send_failed: '网络发送异常，本次调用结果未知',
   budget_exhausted: '已达到本次运行的调用或 Token 预算上限',
+  user_paused: '已请求暂停，本次模型请求未发送',
   model_unavailable: '模型服务暂不可用',
   no_grant: '当前模式未授权调用模型',
 };
@@ -169,8 +178,33 @@ function parseRoundActions(payload: Record<string, unknown>): RoundAction[] {
   return actions;
 }
 
-const clock = (value: string | number) =>
-  new Date(value).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+// 运行中的实时进度：模型流期间显示思考文本或正文接收量，Agent 执行工具时显示当前动作。
+interface LiveRunStatus {
+  runId: string;
+  text: string;
+  // 模型流是否仍在进行；结束后保留文本，直到下一次模型请求或运行终态。
+  streaming: boolean;
+  contentBytes: number;
+  tool: RoundAction | null;
+}
+
+// 标题、加载文字与空正文提示由同一份进度推导，优先级：工具执行 → 正文接收 → 思考 → 等待。
+function liveProgressView(live: LiveRunStatus): { label: string; busyLabel?: string; emptyText: string } {
+  if (live.tool) {
+    return { label: `正在${formatRoundAction(live.tool)}…`, busyLabel: '执行中', emptyText: '模型未返回思考过程。' };
+  }
+  const received = live.contentBytes.toLocaleString('zh-CN');
+  if (live.streaming && live.contentBytes > 0) {
+    return { label: `正在生成回复 · 已接收 ${received} 字节`, emptyText: '该模型未返回思考过程，正文接收中…' };
+  }
+  if (live.streaming && live.text.trim()) {
+    return { label: `模型思考中… · ${live.text.trim().length} 字`, emptyText: '' };
+  }
+  if (live.streaming) {
+    return { label: '正在等待模型输出…', emptyText: '部分模型不返回思考过程，正文到达后会显示接收进度。' };
+  }
+  return { label: '正在整理分析结果…', busyLabel: '处理中', emptyText: '该模型未返回思考过程。' };
+}
 
 export function ChatWorkspace({
   detail,
@@ -195,23 +229,29 @@ export function ChatWorkspace({
   onNewScan,
   onRefreshDetail,
   onOpenTools,
+  queuedFollowUps = [],
+  dispatchingQueueId,
+  onEnqueueFollowUp,
+  onRemoveQueuedFollowUp,
+  onRetryQueuedFollowUp,
+  onClearQueuedFollowUps,
 }: ChatWorkspaceProps) {
   const [prompt, setPrompt] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
-  const [liveThinking, setLiveThinking] = useState<{ runId: string; text: string; purpose?: string } | null>(null);
+  const [liveThinking, setLiveThinking] = useState<LiveRunStatus | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
-  const [queuedFollowUps, setQueuedFollowUps] = useState<Array<{
-    id: string;
-    focus: string;
-    skillIds: string[];
-    budget?: RunBudgetOption;
-  }>>([]);
-  const drainingQueueRef = useRef(false);
+  // 已受理暂停请求、等待当前轮次结束的运行。
+  const [pausingRunId, setPausingRunId] = useState<string | null>(null);
   const [conn, setConn] = useState<EventConnStatus | null>(null);
   const [hasNewProgress, setHasNewProgress] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [restoredComposerOptions, setRestoredComposerOptions] = useState<{
+    seq: number;
+    budget?: RunBudgetOption;
+    carryContext?: boolean;
+  } | null>(null);
 
   // 品牌入场动画只在该浏览器首次访问时播放；减动效偏好直接呈现静态字标。
   const [brandIntro] = useState<'play' | 'static'>(() => {
@@ -304,25 +344,62 @@ export function ChatWorkspace({
     setImportEvents([]);
     setLiveThinking(null);
     setExpandedRuns({});
-    setQueuedFollowUps([]);
     setStoppingRunId(null);
-    drainingQueueRef.current = false;
+    setPausingRunId(null);
+    setRestoredComposerOptions(null);
     setConn(null);
     const handleThinking = (msg: LiveThinkingMsg) => {
+      const [tool] = msg.tool ? parseRoundActions({ actions: [msg.tool] }) : [];
       if (msg.done) {
-        setLiveThinking(null);
+        setLiveThinking((current) => (
+          current && current.runId === msg.runId ? { ...current, streaming: false } : current
+        ));
+        return;
+      }
+      if (msg.toolDone) {
+        // 工具已返回：立即清掉提示，等待下一次模型请求重建进度。只作用于
+        // 同一运行，避免误清其他运行的实时状态。
+        setLiveThinking((current) => (
+          current && current.runId === msg.runId && current.tool ? { ...current, tool: null } : current
+        ));
         return;
       }
       if (msg.reset) {
-        setLiveThinking({ runId: msg.runId, text: msg.delta ?? '', purpose: msg.purpose });
+        setLiveThinking({
+          runId: msg.runId,
+          text: msg.delta ?? '',
+          streaming: !tool,
+          contentBytes: msg.contentBytes ?? 0,
+          tool: tool ?? null,
+        });
+        return;
+      }
+      if (tool) {
+        // 模型调用已结束、Agent 开始执行工具：保留上一段思考文本，进度切到当前动作。
+        setLiveThinking((current) => ({
+          runId: msg.runId,
+          text: current && current.runId === msg.runId ? current.text : '',
+          streaming: false,
+          contentBytes: 0,
+          tool,
+        }));
         return;
       }
       if (msg.delta) {
         setLiveThinking((current) => ({
           runId: msg.runId,
           text: (current && current.runId === msg.runId ? current.text : '') + msg.delta,
-          purpose: msg.purpose ?? current?.purpose,
+          streaming: true,
+          contentBytes: current && current.runId === msg.runId ? current.contentBytes : 0,
+          tool: null,
         }));
+        return;
+      }
+      const bytes = msg.contentBytes;
+      if (bytes !== undefined) {
+        setLiveThinking((current) => (
+          current && current.runId === msg.runId ? { ...current, contentBytes: bytes } : current
+        ));
       }
     };
     const close = subscribeScanEvents(
@@ -334,7 +411,14 @@ export function ChatWorkspace({
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
         if (['run.paused', 'run.finished', 'run.failed'].includes(event.type)) {
-          setLiveThinking(null);
+          // 终态按运行编号对号：历史回放里旧运行的终态事件不得清掉
+          // 进行中（或恢复中的同一）运行的实时进度。
+          const evRun = typeof event.payload.run_id === 'string' ? event.payload.run_id : undefined;
+          setLiveThinking((current) => (
+            current && (evRun === undefined || current.runId === evRun) ? null : current
+          ));
+          // 暂停请求已生效（或运行先结束）：同一个运行恢复后要能再次暂停。
+          setPausingRunId((p) => (p === null || evRun === undefined || p === evRun ? null : p));
         }
         if (
           ['import.completed', 'import.failed', 'scan.failed', 'run.paused', 'run.resumed', 'run.finished', 'run.failed'].includes(event.type) &&
@@ -355,14 +439,14 @@ export function ChatWorkspace({
   // 也换新键，按新的明确提交执行（换技能、失败后重发同理）。
   const followUpIdemKey = useRef(crypto.randomUUID());
   const followUpSignature = useRef<string | null>(null);
-  const submitFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption) => {
+  const submitFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext = false) => {
     if (!detail) return;
-    const signature = JSON.stringify([detail.id, focus, skillIds, budget?.maxCalls ?? 0, budget?.maxTokens ?? 0]);
+    const signature = JSON.stringify([detail.id, focus, skillIds, budget?.maxCalls ?? 0, budget?.maxTokens ?? 0, carryContext]);
     if (followUpSignature.current !== signature) {
       followUpIdemKey.current = crypto.randomUUID();
       followUpSignature.current = signature;
     }
-    await startRun(detail.id, focus, followUpIdemKey.current, skillIds, budget);
+    await startRun(detail.id, focus, followUpIdemKey.current, skillIds, budget, carryContext);
     followUpSignature.current = null;
     onSelectRunId(null);
     onRefreshDetail();
@@ -455,7 +539,9 @@ export function ChatWorkspace({
     : detail.import_status !== 'ready'
       ? '源码尚未就绪，暂不能补充重点'
       : runPaused
-        ? '当前审查因预算上限暂停，请先在右侧选择继续或结束'
+        ? detail.runs.some((run) => run.status === 'paused' && run.pause_reason === 'user_paused')
+          ? '当前审查已暂停，请先在右侧选择继续或结束'
+          : '当前审查因预算上限暂停，请先在右侧选择继续或结束'
         : undefined;
 
   const handleCancelRunning = async (runId: string) => {
@@ -473,32 +559,26 @@ export function ChatWorkspace({
     }
   };
 
-  const handleComposerFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption) => {
-    if (runInProgress) {
-      setQueuedFollowUps((prev) => [
-        ...prev,
-        { id: crypto.randomUUID(), focus, skillIds: [...skillIds], budget },
-      ]);
-      return;
+  const handlePauseRunning = async (runId: string) => {
+    if (!detail || pausingRunId) return;
+    setPausingRunId(runId);
+    try {
+      await pauseRun(detail.id, runId);
+    } catch {
+      // 暂停未被受理（如运行已结束）：复位并刷新，以实际状态为准。
+      setPausingRunId(null);
+      await onRefreshDetail();
     }
-    await submitFollowUp(focus, skillIds, budget);
   };
 
-  useEffect(() => {
-    if (!detail || detail.import_status !== 'ready' || runInProgress || runPaused) return;
-    if (queuedFollowUps.length === 0 || drainingQueueRef.current) return;
-    const next = queuedFollowUps[0];
-    drainingQueueRef.current = true;
-    setQueuedFollowUps((prev) => prev.slice(1));
-    void submitFollowUp(next.focus, next.skillIds, next.budget)
-      .catch(() => {
-        // 提交失败时恢复到队首，避免用户消息丢失。
-        setQueuedFollowUps((prev) => [next, ...prev]);
-      })
-      .finally(() => {
-        drainingQueueRef.current = false;
-      });
-  }, [detail, runInProgress, runPaused, queuedFollowUps]);
+  const handleComposerFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext = false) => {
+    if (!detail) return;
+    if ((runInProgress || queuedFollowUps.length > 0) && onEnqueueFollowUp) {
+      onEnqueueFollowUp(detail.id, { focus, skillIds: [...skillIds], budget, carryContext });
+      return;
+    }
+    await submitFollowUp(focus, skillIds, budget, carryContext);
+  };
 
   const handleInspectFileFromStream = (path: string, start?: number, end?: number) => {
     setInspectTarget({ path, start, end });
@@ -717,9 +797,11 @@ export function ChatWorkspace({
         <li key={event.seq} className="ms-milestone-event">
           <span className="ms-mono ms-event-seq">#{event.seq}</span>
           <span className={`ms-event-chip${eventTone[event.type] ? ` ms-event-chip--${eventTone[event.type]}` : ''}`}>
-            {eventLabels[event.type] ?? event.type}
+            {event.type === 'run.paused' && event.payload.reason === 'user_paused'
+              ? '已手动暂停，进度已保存'
+              : (eventLabels[event.type] ?? event.type)}
           </span>
-          <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
+          <time className="ms-mono" title={formatTime(event.createdAt)}>{formatClock(new Date(event.createdAt))}</time>
         </li>
       );
     }
@@ -747,7 +829,7 @@ export function ChatWorkspace({
           )}
           <span className="ms-round-status">{roundStatusLabels[statusKey] ?? statusKey}</span>
           {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
-          <time className="ms-mono" title={formatTime(event.createdAt)}>{clock(event.createdAt)}</time>
+          <time className="ms-mono" title={formatTime(event.createdAt)}>{formatClock(new Date(event.createdAt))}</time>
         </div>
         {note && <p className="ms-round-note">{note}</p>}
         {errText && <p className="ms-round-err">{errText}</p>}
@@ -920,7 +1002,9 @@ export function ChatWorkspace({
                     const runEvents = eventsByRunId.get(run.id) ?? [];
                     const defaultOpen = isRunning || isSelected;
                     const isExpanded = expandedRuns[run.id] ?? defaultOpen;
-                    const runThinkingText = liveThinking?.runId === run.id ? liveThinking.text : '';
+                    // 实时进度只属于当前展示的运行；其他运行的残留进度不显示。
+                    const runLive = liveThinking?.runId === run.id ? liveThinking : null;
+                    const progress = runLive ? liveProgressView(runLive) : null;
                     return (
                       <div key={run.id} className="ms-run-turn">
                         {run.focus?.trim() && (
@@ -930,7 +1014,7 @@ export function ChatWorkspace({
                               header={
                                 <span className="ms-message-head">
                                   <span>补充重点</span>
-                                  <time className="ms-mono">{clock(run.started_at)}</time>
+                                  <time className="ms-mono">{formatClock(new Date(run.started_at))}</time>
                                   <span className="ms-user-avatar">你</span>
                                 </span>
                               }
@@ -954,7 +1038,7 @@ export function ChatWorkspace({
                               {isRunning && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
                             </span>
-                            <time className="ms-mono">{clock(run.started_at)}</time>
+                            <time className="ms-mono">{formatClock(new Date(run.started_at))}</time>
                           </div>
                           <div className="ms-run-artifact-sub">
                             <span>{run.focus?.trim() ? `重点：${run.focus.trim()}` : '全量默认审查'}</span>
@@ -984,14 +1068,12 @@ export function ChatWorkspace({
                             {isRunning && (
                               <div className="ms-stream-live-thinking">
                                 <ReasoningBlock
-                                  reasoning={runThinkingText}
-                                  streaming
+                                  reasoning={runLive?.text ?? ''}
+                                  streaming={runLive ? runLive.streaming : true}
                                   defaultExpanded
-                                  label={
-                                    runThinkingText.trim()
-                                      ? `模型思考中… · ${runThinkingText.trim().length} 字`
-                                      : '正在等待模型思考…'
-                                  }
+                                  label={progress?.label ?? '正在等待模型输出…'}
+                                  busyLabel={progress?.busyLabel}
+                                  emptyText={progress?.emptyText}
                                 />
                               </div>
                             )}
@@ -1014,33 +1096,80 @@ export function ChatWorkspace({
               {queuedFollowUps.length > 0 && (
                 <div className="ms-queue-bar" aria-label="待发送队列">
                   <div className="ms-queue-head">
-                    <span>待发送队列（{queuedFollowUps.length}）· 当前轮次结束后自动发送</span>
+                    <span>
+                      {queuedFollowUps[0]?.error
+                        ? `待发送队列（${queuedFollowUps.length}）· 队首提交被拒绝，请修改或重试`
+                        : `待发送队列（${queuedFollowUps.length}）· 当前轮次结束后自动发送`}
+                    </span>
                     <button
                       type="button"
                       className="ms-queue-clear"
-                      onClick={() => setQueuedFollowUps([])}
+                      disabled={queuedFollowUps.length === 1 && queuedFollowUps[0]?.id === dispatchingQueueId}
+                      onClick={() => onClearQueuedFollowUps?.(detail.id)}
                     >
                       清空
                     </button>
                   </div>
                   <ol className="ms-queue-list">
-                    {queuedFollowUps.map((item, idx) => (
-                      <li key={item.id} className="ms-queue-item">
-                        <span className="ms-queue-idx ms-mono">#{idx + 1}</span>
-                        <span className="ms-queue-text">{item.focus}</span>
-                        {item.skillIds.length > 0 && (
-                          <span className="ms-chip ms-chip--info">{item.skillIds.length} 技能</span>
-                        )}
-                        <button
-                          type="button"
-                          className="ms-queue-remove"
-                          aria-label={`移出队列第 ${idx + 1} 条`}
-                          onClick={() => setQueuedFollowUps((prev) => prev.filter((q) => q.id !== item.id))}
-                        >
-                          <CloseCircleOutlined />
-                        </button>
-                      </li>
-                    ))}
+                    {queuedFollowUps.map((item, idx) => {
+                      const isDispatching = dispatchingQueueId === item.id;
+                      return (
+                        <li key={item.id} className={`ms-queue-item${item.error ? ' ms-queue-item--error' : ''}`}>
+                          <div className="ms-queue-row">
+                            <span className="ms-queue-idx ms-mono">#{idx + 1}</span>
+                            <span className="ms-queue-text">{item.focus}</span>
+                            {item.skillIds.length > 0 && (
+                              <span className="ms-chip ms-chip--info">{item.skillIds.length} 技能</span>
+                            )}
+                            {item.error && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ms-queue-action"
+                                  onClick={() => {
+                                    setPrompt(item.focus);
+                                    setSelectedSkillIds(item.skillIds.filter((id) => skills.some((s) => s.id === id)));
+                                    setRestoredComposerOptions((prev) => ({
+                                      seq: (prev?.seq ?? 0) + 1,
+                                      budget: item.budget ?? { maxCalls: 0, maxTokens: 0 },
+                                      carryContext: item.carryContext,
+                                    }));
+                                    onRemoveQueuedFollowUp?.(detail.id, item.id);
+                                    setFocusSignal((n) => n + 1);
+                                  }}
+                                >
+                                  填回编辑
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ms-queue-action"
+                                  onClick={() => onRetryQueuedFollowUp?.(detail.id, item.id)}
+                                >
+                                  重试
+                                </button>
+                              </>
+                            )}
+                            {isDispatching ? (
+                              <span className="ms-chip ms-chip--info">发送中…</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ms-queue-remove"
+                                aria-label={`移出队列第 ${idx + 1} 条`}
+                                onClick={() => onRemoveQueuedFollowUp?.(detail.id, item.id)}
+                              >
+                                <CloseCircleOutlined />
+                              </button>
+                            )}
+                          </div>
+                          {item.error && (
+                            <p className="ms-queue-error" role="alert">
+                              未能启动：{item.error}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ol>
                 </div>
               )}
@@ -1052,13 +1181,18 @@ export function ChatWorkspace({
                 onPromptChange={setPrompt}
                 onSubmitted={onSubmitted}
                 onFollowUp={detail.import_status === 'ready' ? handleComposerFollowUp : undefined}
+                // 只有已经形成结论的运行才有可带入的候选与待核查事项。
+                carryAvailable={detail.runs.some((run) => run.status === 'completed')}
                 allowAttachment={false}
                 blockedReason={composerBlocked}
                 sendKey={sendKey}
                 focusSignal={focusSignal}
+                restoreOptions={restoredComposerOptions}
                 queueMode={runInProgress}
                 onStopRunning={runningRun ? () => void handleCancelRunning(runningRun.id) : undefined}
                 stoppingRunning={Boolean(runningRun && stoppingRunId === runningRun.id)}
+                onPauseRunning={runningRun ? () => void handlePauseRunning(runningRun.id) : undefined}
+                pausingRunning={Boolean(runningRun && pausingRunId === runningRun.id)}
               />
             </div>
           </section>
@@ -1086,7 +1220,7 @@ export function ChatWorkspace({
         {showRightPane && (
           <section className="ms-workbench-right" aria-label="审查分诊与源码画布">
             {selectedRun?.status === 'paused' && (
-              <PauseBudgetBanner
+              <PauseRunBanner
                 key={selectedRun.id}
                 scanId={detail.id}
                 run={selectedRun}
@@ -1232,7 +1366,8 @@ function LiveAuditCanvas({
   );
 }
 
-function PauseBudgetBanner({
+// PauseRunBanner 是暂停运行的确认条：预算耗尽时须追加额度，手动暂停时可直接继续。
+function PauseRunBanner({
   scanId,
   run,
   onUpdated,
@@ -1243,9 +1378,11 @@ function PauseBudgetBanner({
 }) {
   const showCallsInput = (run.max_calls ?? 0) > 0 || (run.max_tokens ?? 0) === 0;
   const showTokensInput = (run.max_tokens ?? 0) > 0 || (run.max_calls ?? 0) === 0;
+  // 手动暂停时预算未必用尽，可以不追加额度直接继续。
+  const userPaused = run.pause_reason === 'user_paused';
   const [addCalls, setAddCalls] = useState((run.max_calls ?? 0) > 0 ? '10' : '');
   const [addTokens, setAddTokens] = useState((run.max_tokens ?? 0) > 0 ? '100000' : '');
-  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'stop' | null>(null);
+  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'continue' | 'stop' | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const parseNonNeg = (raw: string, max: number) => {
@@ -1254,17 +1391,23 @@ function PauseBudgetBanner({
     return Math.min(max, n);
   };
 
-  const handleResume = async (unlimited: boolean) => {
+  const handleResume = async (mode: 'add' | 'unlimited' | 'keep') => {
     setErr(null);
     const calls = parseNonNeg(addCalls, 500);
     const tokens = parseNonNeg(addTokens, 10_000_000);
-    if (!unlimited && calls <= 0 && tokens <= 0) {
+    if (mode === 'add' && calls <= 0 && tokens <= 0) {
       setErr('请填写大于 0 的追加额度，或选择不限额度继续');
       return;
     }
-    setBusy(unlimited ? 'unlimited' : 'resume');
+    setBusy(mode === 'add' ? 'resume' : mode === 'keep' ? 'continue' : 'unlimited');
     try {
-      await resumeRun(scanId, run.id, unlimited ? { unlimited: true } : { add_calls: calls, add_tokens: tokens });
+      await resumeRun(
+        scanId,
+        run.id,
+        mode === 'add' ? { add_calls: calls, add_tokens: tokens }
+          : mode === 'unlimited' ? { unlimited: true }
+            : { keep_budget: true },
+      );
       onUpdated();
     } catch (error) {
       setErr(error instanceof ApiError ? error.message : '恢复审查失败，请重试');
@@ -1287,10 +1430,11 @@ function PauseBudgetBanner({
   };
 
   return (
-    <div className="ms-pause-banner" role="region" aria-label="单次预算提醒暂停确认">
+    <div className="ms-pause-banner" role="region" aria-label="审查暂停确认">
       <div className="ms-pause-banner-head">
         <span className="ms-pause-banner-title">
-          <PauseCircleOutlined /> 已达到单次预算提醒，审查已在检查点安全暂停
+          <PauseCircleOutlined />
+          {userPaused ? '已手动暂停，审查进度已保存到检查点' : '已达到单次预算提醒，审查已在检查点安全暂停'}
         </span>
         <span className="ms-pause-banner-meta ms-mono">
           调用 {run.used_calls ?? 0}/{run.max_calls ? run.max_calls : '不限'}
@@ -1329,12 +1473,23 @@ function PauseBudgetBanner({
           </label>
         )}
         <div className="ms-pause-banner-actions">
+          {userPaused && (
+            <Button
+              type="primary"
+              size="small"
+              loading={busy === 'continue'}
+              disabled={busy !== null && busy !== 'continue'}
+              onClick={() => void handleResume('keep')}
+            >
+              按当前额度继续
+            </Button>
+          )}
           <Button
-            type="primary"
+            type={userPaused ? 'default' : 'primary'}
             size="small"
             loading={busy === 'resume'}
             disabled={busy !== null && busy !== 'resume'}
-            onClick={() => void handleResume(false)}
+            onClick={() => void handleResume('add')}
           >
             追加额度继续
           </Button>
@@ -1342,7 +1497,7 @@ function PauseBudgetBanner({
             size="small"
             loading={busy === 'unlimited'}
             disabled={busy !== null && busy !== 'unlimited'}
-            onClick={() => void handleResume(true)}
+            onClick={() => void handleResume('unlimited')}
           >
             不限额度继续
           </Button>

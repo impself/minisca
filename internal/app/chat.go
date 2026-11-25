@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/impself/minisca/internal/llm"
@@ -58,8 +59,14 @@ func (s *Service) SendAgentMessageStream(ctx context.Context, sessionID, content
 		return AgentChatResult{Message: reply, Replayed: true}, nil
 	}
 
-	// 请求受理后，页面断开只停止输出，不取消模型调用与结果保存。
-	reply, status := s.runAgentCall(context.WithoutCancel(ctx), sessionID, client, onDelta)
+	// 请求受理后，页面断开只停止输出，不取消模型调用与结果保存；只有用户
+	// 手动停止才取消在途调用。受理本身保证该会话同一时刻只有这一条调用
+	// 在途（StartAgentCall 在事务内拒绝第二条），取消登记与本次调用一一对应。
+	callCtx, cancelCall := context.WithCancel(context.WithoutCancel(ctx))
+	s.registerAgentCallCancel(sessionID, cancelCall)
+	reply, status := s.runAgentCall(callCtx, sessionID, client, onDelta)
+	s.unregisterAgentCallCancel(sessionID)
+	cancelCall()
 	var promptTokens, completionTokens *int
 	if reply.Usage != nil {
 		promptTokens = &reply.Usage.PromptTokens
@@ -87,17 +94,75 @@ func (s *Service) runAgentCall(ctx context.Context, sessionID string, client *ll
 	if onDelta != nil {
 		answer, sendErr = client.ChatTurnsStream(ctx, turns, onDelta)
 	} else {
-		answer, sendErr = client.ChatTurns(ctx, turns)
+		answer, sendErr = client.ChatTurns(ctx, turns, 0)
 	}
 	if sendErr != nil {
+		if ctx.Err() != nil {
+			// 手动停止：调用上下文只被停止请求取消。已收到的部分回复如实
+			// 保存；一个字都没收到时说明情况，不冒充模型回复。
+			if strings.TrimSpace(answer.Content) == "" {
+				answer.Content = "已手动停止生成，未收到模型回复。"
+			}
+			return answer, "failed"
+		}
 		return llm.Reply{Content: "未收到完整的模型回复，本次请求未自动重试。", Usage: answer.Usage}, "unknown"
 	}
 	return answer, "completed"
 }
 
+// ErrAgentCallNotRunning 表示该会话当前没有进行中的模型调用，不能执行手动停止。
+var ErrAgentCallNotRunning = errors.New("agent call not running")
+
+// CancelAgentCall 停止会话在途的模型调用：取消供应商请求，已接收的部分回复照常保存。
+func (s *Service) CancelAgentCall(ctx context.Context, sessionID string) error {
+	if _, err := s.Store.GetAgentSession(ctx, sessionID); err != nil {
+		return err
+	}
+	return s.stopAgentCall(sessionID)
+}
+
+// stopAgentCall 取消本进程在途的模型调用；没有在途调用时如实报告，不冒充已停止。
+func (s *Service) stopAgentCall(sessionID string) error {
+	s.agentCancels.mu.Lock()
+	cancel, running := s.agentCancels.m[sessionID]
+	s.agentCancels.mu.Unlock()
+	if !running {
+		return ErrAgentCallNotRunning
+	}
+	cancel()
+	return nil
+}
+
+// registerAgentCallCancel 登记会话在途调用的取消函数；同一会话同一时刻至多一个在途调用。
+func (s *Service) registerAgentCallCancel(sessionID string, cancel context.CancelFunc) {
+	s.agentCancels.mu.Lock()
+	if s.agentCancels.m == nil {
+		s.agentCancels.m = make(map[string]context.CancelFunc)
+	}
+	s.agentCancels.m[sessionID] = cancel
+	s.agentCancels.mu.Unlock()
+}
+
+func (s *Service) unregisterAgentCallCancel(sessionID string) {
+	s.agentCancels.mu.Lock()
+	delete(s.agentCancels.m, sessionID)
+	s.agentCancels.mu.Unlock()
+}
+
+// IsAgentCallRunning 报告本进程内该会话当前是否有在途的模型生成调用。
+func (s *Service) IsAgentCallRunning(sessionID string) bool {
+	s.agentCancels.mu.Lock()
+	_, running := s.agentCancels.m[sessionID]
+	s.agentCancels.mu.Unlock()
+	return running
+}
+
 func (s *Service) agentLLM(ctx context.Context, session store.AgentSession) (*llm.Client, error) {
 	if session.ModelProfileID == nil {
-		client, _ := s.resolveScanLLM(ctx)
+		client, _, _, err := s.resolveScanLLM(ctx)
+		if err != nil {
+			return nil, nil
+		}
 		return client, nil
 	}
 	profile, err := s.Store.GetModelProfile(ctx, *session.ModelProfileID)

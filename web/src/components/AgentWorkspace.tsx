@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Alert, App as AntApp, Button, Input, Select, Spin } from 'antd';
-import { ArrowUpOutlined, LoadingOutlined } from '@ant-design/icons';
+import { Alert, App as AntApp, Button, Input, Popover, Select, Spin, Tooltip } from 'antd';
+import { ArrowUpOutlined, BulbOutlined, LoadingOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import {
   listModelProfiles,
@@ -12,6 +12,7 @@ import {
   sendAgentMessageStream,
   setAgentSessionModel,
   setAgentSessionProject,
+  stopAgentCall,
   type AgentDetail,
   type AgentMessage,
 } from '../agentApi';
@@ -42,6 +43,8 @@ export function AgentWorkspace({
 }: AgentWorkspaceProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  // 已发出停止请求、等待流式响应带着已保存的部分回复结束。
+  const [stopping, setStopping] = useState(false);
   const [streamingReply, setStreamingReply] = useState<{
     userContent: string;
     reasoning: string;
@@ -59,6 +62,14 @@ export function AgentWorkspace({
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const sessionId = detail?.session.id;
+  const serverGenerating = Boolean(
+    detail?.generating || detail?.model_calls.some((call) => call.status === 'authorized'),
+  );
+  const isGenerating = sending || serverGenerating;
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
+  const refreshRef = useRef(onRefresh);
+  refreshRef.current = onRefresh;
 
   useEffect(() => {
     let cancelled = false;
@@ -124,11 +135,20 @@ export function AgentWorkspace({
   }, [detail]);
 
   useEffect(() => {
+    setStopping(false);
+    setStreamingReply(null);
+  }, [sessionId]);
+
+  useEffect(() => {
     if (!sessionId) return;
-    return subscribeAgentEvents(sessionId, (message) => {
-      setMessages((current) => current.some((item) => item.id === message.id)
+    return subscribeAgentEvents(sessionId, (msg) => {
+      setMessages((current) => (current.some((item) => item.id === msg.id)
         ? current
-        : [...current, message].sort((a, b) => a.seq - b.seq));
+        : [...current, msg].sort((a, b) => a.seq - b.seq)));
+      // 刷新或切回会话后在途回复完成：由事件触发重取，及时清除停止按钮并同步用量。
+      if (msg.role === 'assistant' && !sendingRef.current) {
+        refreshRef.current();
+      }
     }, setConn);
   }, [sessionId]);
 
@@ -148,7 +168,7 @@ export function AgentWorkspace({
 
   const submit = async () => {
     const content = draft.trim();
-    if (!content || sending || !sessionId) return;
+    if (!content || isGenerating || !sessionId) return;
     setDraft('');
     setSending(true);
     setError(null);
@@ -176,6 +196,27 @@ export function AgentWorkspace({
       setSending(false);
     }
   };
+
+  const stop = async () => {
+    if (!sessionId || stopping) return;
+    setStopping(true);
+    try {
+      await stopAgentCall(sessionId);
+    } catch (err) {
+      setStopping(false);
+      // 若此时刚巧生成完毕，刷新详情以恢复正常状态。
+      if (err instanceof AgentApiError && err.code === 'call_not_running') {
+        refreshRef.current();
+        return;
+      }
+      message.error(err instanceof AgentApiError ? err.message : '停止生成失败，请重试');
+    }
+  };
+
+  // 回复结束后恢复发送按钮；停止请求失败时已在 catch 中复位。
+  useEffect(() => {
+    if (!isGenerating) setStopping(false);
+  }, [isGenerating]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
@@ -323,7 +364,23 @@ export function AgentWorkspace({
               </div>
             </>
           )}
-          {messages.length === 0 && !streamingReply && (
+          {serverGenerating && !streamingReply && (
+            <div className="ms-message ms-message-agent">
+              <Bubble
+                placement="start"
+                avatar={{ icon: <span className="ms-agent-chat-avatar">M</span> }}
+                variant="borderless"
+                content={(
+                  <div className="ms-stream-live-row">
+                    <MsLoader kind="dots" label="回复生成中" />
+                    <span>正在后台继续生成回复，可点击下方「停止」中断并保留已生成内容…</span>
+                  </div>
+                )}
+                classNames={{ content: 'ms-agent-bubble' }}
+              />
+            </div>
+          )}
+          {messages.length === 0 && !streamingReply && !serverGenerating && (
             <p className="ms-chat-meta">还没有消息，发送第一条问题开始对话。</p>
           )}
         </div>
@@ -335,9 +392,11 @@ export function AgentWorkspace({
             onDraft={setDraft}
             onKeyDown={onKeyDown}
             onSend={() => void submit()}
-            sending={sending}
+            onStop={() => void stop()}
+            sending={isGenerating}
+            stopping={stopping}
             sendKey={sendKey}
-            placeholder="继续提问…"
+            placeholder={isGenerating ? '回复生成中，可点击停止或等待完成…' : '继续提问…'}
           />
           {error && <p className="ms-composer-error" role="alert">{error}</p>}
         </div>
@@ -351,14 +410,45 @@ interface AgentComposerProps {
   onDraft: (value: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   onSend: () => void;
+  // 生成期间显示停止按钮；停止后已生成的内容会保留。
+  onStop: () => void;
   sending: boolean;
+  stopping: boolean;
   sendKey: SendKey;
   placeholder: string;
 }
 
+const agentPromptTemplates = [
+  {
+    key: 'audit-snippet',
+    label: '排查代码片段隐患',
+    desc: '结合输入来源、鉴权边界与危险调用逐项核查',
+    text: '请分析以下源码片段可能存在的安全隐患，逐条给出风险位置、成立条件与最小修复方案：\n\n```\n\n```',
+  },
+  {
+    key: 'minimal-patch',
+    label: '给出最小修复补丁',
+    desc: '不改变现有接口，说明修复原因与回归验证方法',
+    text: '针对上述问题，请给出最小改动的安全修复补丁，并说明为什么能消除该风险以及如何测试验证。',
+  },
+  {
+    key: 'trace-exploit',
+    label: '梳理利用链与前置条件',
+    desc: '区分代码事实、触发前提与未知部分',
+    text: '请梳理该漏洞的完整触发路径、攻击者前置条件与潜在影响范围，没有源码依据的部分请明确标注为推断或未知。',
+  },
+  {
+    key: 'authz-boundary',
+    label: '核对鉴权与越权边界',
+    desc: '检查认证拦截、资源归属校验与异常分支',
+    text: '请重点核对以下接口的身份认证、角色权限与资源归属（IDOR）校验，列出可能被绕过的路径。',
+  },
+];
+
 function AgentComposer({
-  draft, onDraft, onKeyDown, onSend, sending, sendKey, placeholder,
+  draft, onDraft, onKeyDown, onSend, onStop, sending, stopping, sendKey, placeholder,
 }: AgentComposerProps) {
+  const [tplOpen, setTplOpen] = useState(false);
   return (
     <div className="ms-composer ms-agent-composer">
       <Input.TextArea
@@ -372,16 +462,67 @@ function AgentComposer({
         className="ms-composer-area"
       />
       <div className="ms-composer-toolbar">
-        <span className="ms-composer-spacer" />
-        <button
-          type="button"
-          className="ms-composer-send"
-          aria-label="发送"
-          disabled={sending || !draft.trim()}
-          onClick={onSend}
+        <Popover
+          trigger="click"
+          placement="topLeft"
+          arrow={false}
+          open={tplOpen}
+          onOpenChange={setTplOpen}
+          content={
+            <div className="ms-skill-pop">
+              <p className="ms-skill-pop-title">安全分析提问模板</p>
+              <div className="ms-skill-pop-group">
+                {agentPromptTemplates.map((tpl) => (
+                  <button
+                    key={tpl.key}
+                    type="button"
+                    className="ms-agent-tpl-item"
+                    onClick={() => {
+                      onDraft(draft.trim() ? `${draft.trimEnd()}\n\n${tpl.text}` : tpl.text);
+                      setTplOpen(false);
+                    }}
+                  >
+                    <span className="ms-skill-pop-name">{tpl.label}</span>
+                    <span className="ms-skill-pop-desc">{tpl.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          }
         >
-          {sending ? <span className="ms-composer-send-loading" /> : <ArrowUpOutlined />}
-        </button>
+          <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="插入提问模板" disabled={sending}>
+            <BulbOutlined />
+            <span className="ms-tool-pill-label">提问模板</span>
+          </button>
+        </Popover>
+        <span className="ms-composer-spacer" />
+        {draft.length > 0 && (
+          <span className="ms-char-count ms-mono" aria-label={`已输入 ${draft.length} 字`}>{draft.length} 字</span>
+        )}
+        {sending ? (
+          <Tooltip title="停止生成，已生成的内容会保留" placement="top">
+            <button
+              type="button"
+              className="ms-composer-stop"
+              aria-label="停止生成"
+              disabled={stopping}
+              onClick={onStop}
+            >
+              <span className="ms-composer-stop-sq" aria-hidden="true" />
+              <span>{stopping ? '停止中…' : '停止'}</span>
+            </button>
+          </Tooltip>
+        ) : (
+          <button
+            type="button"
+            className="ms-composer-send"
+            aria-label="发送"
+            disabled={!draft.trim()}
+            onClick={onSend}
+          >
+            <ArrowUpOutlined />
+          </button>
+        )}
       </div>
       <div className="ms-composer-bottom">
         {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}

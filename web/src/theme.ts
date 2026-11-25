@@ -5,7 +5,7 @@ export type ThemeMode = 'light' | 'dark';
 export type ChatFontSize = 'small' | 'medium' | 'large';
 export type ChatWidth = 'standard' | 'wide';
 
-export interface DisplayPreferences {
+interface DisplayPreferences {
   fontSize: ChatFontSize;
   chatWidth: ChatWidth;
 }

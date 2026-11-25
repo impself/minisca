@@ -238,6 +238,17 @@ func (s *Store) StartAgentCall(ctx context.Context, sessionID, content, requestI
 		}
 		return "", nil
 	}
+	// 每个会话同一时刻至多一条回复在生成：取消登记、流式输出与保存都按
+	// 「会话 → 单条调用」管理，第二条请求在事务内拒绝，用户消息随之回滚。
+	var generating bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (
+		SELECT 1 FROM agent_model_calls WHERE session_id=$1::uuid AND status='authorized'
+	)`, sessionID).Scan(&generating); err != nil {
+		return "", err
+	}
+	if generating {
+		return "", ErrAgentSessionGenerating
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE agent_sessions SET title=left($2, 60), updated_at=now()
 		 WHERE id=$1::uuid AND title=''`, sessionID, content,
@@ -307,6 +318,10 @@ func (s *Store) AgentModelCalls(ctx context.Context, sessionID string, limit int
 }
 
 var ErrAgentSessionBusy = errors.New("agent session has pending calls")
+
+// ErrAgentSessionGenerating 表示该会话已有一条回复在生成中，新的请求须
+// 等它保存完成后才能受理。
+var ErrAgentSessionGenerating = errors.New("agent session is generating a reply")
 
 // DeleteAgentSession 删除已结束的会话内容，保留调用账本。
 func (s *Store) DeleteAgentSession(ctx context.Context, id string) error {

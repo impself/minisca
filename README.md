@@ -2,14 +2,14 @@
 
 MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
-项目围绕 Agent 源码审查、后端可靠执行和系统可观测性建设，当前采用 **8 周求职冲刺版（5 周工程交付＋3 周功能冻结与原理复盘）** 推进：W1–2 交付精简版 V3（固定 3 级 DAG 并行复核、Outbox/Asynq/双隔离 Docker Worker、租约与幂等），W3 交付精简版 V4（Redis Lua 滑窗限流与耗时诊断），W4–5 补齐中型真实开源仓高噪降误报对照、Git URL 导入与封版压测，W6–8 停止加功能专注原理与模拟面试；完整 V5 业务问答、CodeQL（V6）、增量复审（V7）及跨机多租户（V8–V9）列为扩展阶段。排期依据见完整开发计划。
+交付安排见[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)：V3 交付可靠执行、并行复核与容器隔离，V4 交付模型配额与运行诊断；W4–5 交付业务规则审查、漏洞真假验证、Git URL 导入及发布验收。
 
 ## 当前进度
 
 - **已有实现：**
   - **V1 主链路：** 配置、PostgreSQL 迁移（`001`–`022`）、ZIP 导入、幂等提交、源码工具、Gin HTTP、桌面 Web（Split-Canvas 双栏工作台：统一侧栏、流式输出与可折叠思考过程、会话删除、清单分诊＋图谱双视图、内嵌源码检查器、覆盖分布图、调用账本与 E04/E07 预设与样例体验）、SSE、WorkerHost、Python 双向 JSONL、共享调用账本、检查点和终态保存；会话内补充重点发起新运行（同重点重复提交复用原运行并关联父运行）。`review run` 与 HTTP 共用 Python 执行路径，`review show` 查询持久记录。
   - **V2 第 1–3 组（`V2-S01`–`V2-S17`）：** `go-tree-sitter v0.25.0` 四语言（Go/Python/Java/TypeScript）结构导航（`symbols`）、`rules/semgrep/` 固定本地规则集（`minisca-semgrep-v2.0`，11 条规则）与受控 `semgrep` 工具、`context_selector` Token 上下文选择器（同文件区间合并、优先级分组与 `omitted_refs`）、`Planner → Worker → Verifier` 角色交接与物理盲复核隔离、报告顶部一致性徽标（`双方独立确认` / `存在分歧` / `未经独立复核`）与轮次角色签名、`modelgate` 运行级预算守卫（`--mode verify|single --max-calls --max-tokens`），以及独立 Python 评测项目 `eval/`（`minisca-eval` 公开拉取与离线对照计分）。
-  - **V2.5 增强（迁移 `023`–`025`，单测与构建已通过，待本机 `db migrate` 后做实库与页面联调）：** 全库漏洞台账（`/api/findings` 与工作区台账视图）、集中用量总览（`/api/usage` 与模型用量卡片）、Web 端运行级单次预算提醒与超限安全暂停/检查点断点恢复（`worker`/`verifier` 阶段恢复及 `PauseBudgetBanner`），以及 `GET /api/tools` 真实探测 Semgrep CLI 版本与递归规则清单并在首页与设置页透出。
+  - **V2.5 增强（迁移 `023`–`028`，待实库联调与真实模型验收）：** 漏洞台账、集中用量与实际调用模型归属、模型配置管理和连通性测试、超预算或手动暂停及检查点恢复、停止运行、实时工具和正文进度、续审队列、可选带入上一轮发现（仅规划和调查使用）、Semgrep 版本和规则列表、已确认漏洞导出与修复 Prompt、通用对话提问模板和停止后保留部分回复。
 - **已通过端到端验收：**
   - **V1 真实模型三组冻结审查：**（Python `4/4/3`、Go `5/3/2`、Java `4/2/3`，页面与 CLI 双路径，运行编号见验收记录）均取得 `model_concluded` 报告，共 **13 候选／9 排除／8 未决**、12 次调用全部结算（59,930 token）；跨文件链路（如 `cli.py→render.py→store.py`）带行号引用并可回查原文；停止原因、失败记录与用量账本逐项可查。
   - **V1 浏览器级页面验收：**（`http://127.0.0.1:8080`，记录见 `data/doc-updates/20261121-v1-s36-release/BROWSER-ACCEPTANCE.md`）完成欢迎工作台、历史只读零新增请求、Run 切换、清单分诊与源码/覆盖/图谱/导出、`2560–1024` 桌面宽度与浅深色主题，以及公开样例 `dropnote` ZIP 上传→SSE→`model_concluded`（2 候选/6 排除/4 未决、4 调用 15,213 token）→重整持久→UI 删除会话清理。
@@ -17,22 +17,23 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
   - **V2 第 1–3 组无模型验收（`V2-S01`–`V2-S17`，模型请求 = 0）：** 完成研究 03 CWE 选型表、`semgrep --metrics=off --test` 11/11 全通、四语言公开快照实测、`agent check` 六项探针与 `/api/tools` 五工具核对、`make check`（含 Go/Agent/Eval/Frontend/DocCheck）与 `web` 生产构建，以及对 V1 封存报告的 `minisca-eval` 离线计分验证（记录见 `data/doc-updates/V2/`）。
   - **V2 第 4 组同预算三组对照与发布前置核对（`V2-S18`–`V2-S24`）：** 在冻结四语言公开样例、`glm-5.3-flash` 模型、五工具集与 `--max-calls 12 --max-tokens 100000` 共享预算下，完成 `rules`（`0` 调用、`21.4s`）与 `single_agent` / `multi_agent_verify`（8/8 正式运行 `model_concluded`）对照归档及独立子代理离线计分（见 `data/doc-updates/V2/S23-20261121/COMPARISON.md`）：全集 **`rules`** 查准率 `70.6% (12/17)` / 召回率 `61.5% (8/13)` / 跨文件 `0/4`；**`single_agent`** `70.8% (17/24)` / `92.3% (12/13)` / `3/4`（`20` 调用、`129,723` tok）；**`multi_agent_verify`** `77.8% (14/18)` / `100.0% (13/13)` / `4/4`（`48` 调用、`177,799` tok，`Verifier` 独立确认 `7` TP、`0` 新增错，真实触发 `budget_exhausted` 平稳降级）。`V2-S19` 浏览器级页面验收通过（`127.0.0.1:8080` 验证五工具、`dropnote`/`logdigest` 角色签名、一致性徽标、标注隔离、源码跳转、下载及刷新零新增调用，见 `data/doc-updates/V2/S19-20261121/BROWSER-ACCEPTANCE.md`）；`V2-S24` 构建、锁文件、`semgrep --test` `11/11` 与 `make check` 全通过（见 `data/doc-updates/V2/S24-20261121/V2-RELEASE-CHECK.md`）。
 - **实测边界（S16）：** 凭据环境白名单与快照完整性实测通过；宿主文件、外部网络与资源上限尚未做 OS 级隔离，已列为精简版 V3（Docker 沙箱 Worker）的明确收口项。
-- **当前下一步：** ① 执行 `.\main.exe db migrate`（落地 `023`–`025`）并复测 V2.5（`/api/usage`、`/api/findings`、超预算暂停恢复、Semgrep 规则面板）；② 补齐 V1 `S35` 与 V2 `S23` 人工用时签认；③ 按 [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) 推进第 1–2 周 V3 可靠执行交付。
+- **待验收：** 使用当前构建执行 `db migrate` 应用迁移 `023`–`028`，完成 V2.5 联调；补齐 V1 `S35` 人工签认及 V2 `S23` 人工用时与语义复核。各项状态见[进度记录](docs/PROGRESS.md)。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
 | 文档 | 内容 |
 | --- | --- |
-| [HANDOFF.md](HANDOFF.md) | 开发交接：已完成任务、代码地图、环境事实与踩坑记录 |
+| [HANDOFF.md](HANDOFF.md) | 开发交接、代码位置和环境操作 |
 | [prd.md](prd.md) | 产品目标、用户流程、功能要求、报告与验收条件 |
 | [arch.md](arch.md) | 技术选择、uv 环境、目录、进程通信与架构约束 |
-| [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | V1–V9 排期，12 周可演示版与 24 周扩展版 |
-| [V1 开发规格](docs/specs/V1-单Agent源码审查.md) | 36 个必交步骤、6 个增强步骤（E03–E06 已规划待实施）、接口与逐项运行验收 |
+| [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | 8 周冲刺与 V5–V9 扩展安排，含 W4 业务安全与真假验证 |
+| [V1 开发规格](docs/specs/V1-单Agent源码审查.md) | 36 个必交步骤、7 个增强步骤、接口与逐项运行验收 |
 | [V2 开发规格](docs/specs/V2-独立复核与静态工具.md) | 角色交接、Token 上下文选择、独立复核＋一致性徽标、Tree-sitter、Semgrep 与独立评测（`V2-S01`–`V2-S24`） |
-| [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) | 固定 3 级 DAG 并行复核、Outbox + Asynq、双 Docker Worker（关闭 `S16`）、租约/`fencing_token`/`effect_id`、控制面与 3 类故障压测（`V3-S01`–`V3-S14`） |
+| [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) | 固定 3 级 DAG 并行复核（迁移 `029_*`）、Outbox + Asynq、双 Docker Worker（关闭 `S16`）、租约/`fencing_token`/`effect_id`、控制面与 3 类故障压测（`V3-S01`–`V3-S14`） |
+| [W4 开发规格](docs/specs/W4-业务安全与真假验证.md) | 业务上下文契约 `BusinessContext`、Python/Go/Java `call_chain` 调用骨架、四类真假验证模板与确定性增强盲复核、前后置物理事实与 `trace_steps` 校验、业务配对与高噪开源仓双基准评测（`W4-S01`–`W4-S12`） |
 | [DESIGN.md](DESIGN.md)、[开发约定](AGENTS.md) | 桌面界面规范与编码、修改、测试要求 |
 | [进度记录](docs/PROGRESS.md) | 当前进展、问题、实际检查与结果 |
-| [学习笔记库](docs/learning/README.md) | 各阶段技术背景、源码拆解与面试问答笔记（含交互源码导览 `docs/learning/index.html`） |
+| [学习笔记库](docs/learning/README.md) | 技术背景、源码原理、交互源码导览与面试问答 |
 
 ## 一次审查怎样执行
 
@@ -59,7 +60,7 @@ V1 使用目录浏览、文本检索和源码阅读；V2 接入 Tree-sitter 官�
 
 Python 内部由 `BaseAgent` 管理调查循环与上下文，`ScanPipeline` 组织阶段输入输出，`ToolDispatcher` 将工具请求交给 Go，`LLMClient` 将模型请求交给 Go。工具返回快照、文件、行号、内容摘要及截断信息，供调查和报告引用使用。
 
-该分工参考 AIG 的 Skill Scan，版本和源码位置见完整计划第 2、4 节。Gin 组织上传、查询和事件接口；自研 Agent 循环便于直接实现调查策略与证据判断；Go 同时提供生产页面与 API，便于个人部署。V1 按规格中的 S01–S36 逐步取得真实结果；T、W、P 编号标明源码与报告、Web、Python 进程及通信的检查范围。技术续审和集中用量展示通过 E01、E02 独立验收；标题体系、审查预设、状态过滤与会话置顶规划为 E03–E06。
+该分工参考 AIG 的 Skill Scan，版本和源码位置见完整开发计划第 2、4 节。Gin 组织上传、查询和事件接口；自研 Agent 循环实现调查策略与证据判断；Go 同时提供生产页面与 API。V1 验收步骤及能力编号见 [V1 开发规格](docs/specs/V1-单Agent源码审查.md)。
 
 ### 当前可用的 Go 命令
 
@@ -139,4 +140,4 @@ go run ./cmd/minisca serve
 - 前端检查在 `web/` 执行 `npm ci`、`npm run typecheck` 和 `npm run build`。Python 与协议检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
 - docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。
 
-V2 起固定规则扫描、单 Agent、独立复核三组，两个 Agent 组使用相同源码、工具、模型和总预算。质量记录包含查准率、完整预设问题清单的召回率、错误、遗漏、未决、费用与人工时间；性能记录分别计量排队、准入、工具、数据库、模型和事件。后续实验（`V2-S18`–`V2-S24`）需另行确认真实模型范围与预算，所有成绩关联实际输入及运行编号。
+评测使用规则扫描、单 Agent 和独立复核三组。两个 Agent 组使用相同源码、工具、模型和总预算。质量记录包含查准率、召回率、错误、遗漏、未决、费用和人工用时；性能记录分别计量排队、准入、工具、数据库、模型和事件。成绩关联实际输入及运行编号。

@@ -14,7 +14,7 @@ const KNOWN_EVENT_TYPES = [
   'run.failed',
 ] as const;
 
-export type ScanEventType = (typeof KNOWN_EVENT_TYPES)[number];
+type ScanEventType = (typeof KNOWN_EVENT_TYPES)[number];
 
 export interface ScanEventMsg {
   seq: number;
@@ -25,6 +25,16 @@ export interface ScanEventMsg {
 
 export type EventConnStatus = 'connected' | 'disconnected';
 
+interface LiveToolMsg {
+  tool: string;
+  path?: string;
+  start?: number;
+  end?: number;
+  needle?: string;
+  prefix?: string;
+  symbol?: string;
+}
+
 export interface LiveThinkingMsg {
   scanId: string;
   runId: string;
@@ -32,6 +42,29 @@ export interface LiveThinkingMsg {
   reset?: boolean;
   done?: boolean;
   delta?: string;
+  /** 本次模型调用已接收的正文累计字节数（不含思考）。 */
+  contentBytes?: number;
+  /** Agent 正在等待执行完成的工具调用。 */
+  tool?: LiveToolMsg;
+  /** 工具已执行返回：页面应立即清除对应的工具提示。 */
+  toolDone?: boolean;
+}
+
+function parseLiveTool(value: unknown): LiveToolMsg | undefined {
+  if (typeof value !== 'object' || value === null) return undefined;
+  const tool = value as Record<string, unknown>;
+  if (typeof tool.tool !== 'string') return undefined;
+  const text = (field: unknown) => (typeof field === 'string' ? field : undefined);
+  const line = (field: unknown) => (typeof field === 'number' ? field : undefined);
+  return {
+    tool: tool.tool,
+    path: text(tool.path),
+    start: line(tool.start),
+    end: line(tool.end),
+    needle: text(tool.needle),
+    prefix: text(tool.prefix),
+    symbol: text(tool.symbol),
+  };
 }
 
 export function subscribeScanEvents(
@@ -95,6 +128,9 @@ export function subscribeScanEvents(
         reset: data.reset === true,
         done: data.done === true,
         delta: typeof data.delta === 'string' ? data.delta : undefined,
+        contentBytes: typeof data.content_bytes === 'number' ? data.content_bytes : undefined,
+        tool: parseLiveTool(data.tool),
+        toolDone: data.tool_done === true,
       });
     });
   }

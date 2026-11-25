@@ -128,11 +128,11 @@ func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCa
 		     max_tokens = CASE WHEN $3 THEN 0 WHEN max_tokens > 0 THEN max_tokens + $5 ELSE 0 END
 		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
 		 RETURNING id::text, status, focus, max_calls, max_tokens, pause_reason,
-		           composed_goal, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
+		           composed_goal, prior_findings, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
 		           started_at, finished_at`,
 		runID, scanID, unlimited, addCalls, addTokens,
 	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
-		&updated.ComposedGoal, &updated.SnapshotDigest, &updated.Model, &updated.Report,
+		&updated.ComposedGoal, &updated.PriorFindings, &updated.SnapshotDigest, &updated.Model, &updated.Report,
 		&updated.StartedAt, &updated.FinishedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError

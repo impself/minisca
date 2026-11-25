@@ -71,9 +71,10 @@ func EstimateTokens(s string) int {
 // 输入材料（指令 + 材料）的估算用量：发送前先按输入预留 + 允许输出登记
 // reserved_tokens，完成结算后由真实用量取代，结果未知的调用保留预留，
 // 防止在途请求按零用量绕过 --max-tokens。runID 为空表示诊断模式等无
-// 运行绑定的请求（run_id 落 NULL）。同一 (scan, request_id) 幂等返回
-// 原 call_id；唯一索引兜底并发插入。
-func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpose string, inputTokens int) (Decision, error) {
+// 运行绑定的请求（run_id 落 NULL）。modelName/modelProfileID 是本次发送
+// 实际使用的模型与配置编号，随调用落库供用量按实际归属汇总。同一
+// (scan, request_id) 幂等返回原 call_id；唯一索引兜底并发插入。
+func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
 	if !purposes[purpose] {
 		return Decision{}, fmt.Errorf("unknown purpose %q", purpose)
 	}
@@ -122,9 +123,9 @@ func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpo
 	}
 	var callID string
 	if err := s.pool.QueryRow(ctx,
-		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, reserved_tokens)
-		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4, 'authorized', $5) RETURNING call_id::text`,
-		scanID, runID, requestID, purpose, reserved).Scan(&callID); err != nil {
+		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, reserved_tokens, model_name, model_profile_id)
+		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4, 'authorized', $5, $6, NULLIF($7, '')::uuid) RETURNING call_id::text`,
+		scanID, runID, requestID, purpose, reserved, modelName, modelProfileID).Scan(&callID); err != nil {
 		// 并发同编号由唯一索引兜底：插入冲突即回查已有记录，映射同一编号。
 		var prevID string
 		if qerr := s.pool.QueryRow(ctx,

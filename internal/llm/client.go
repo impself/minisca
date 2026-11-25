@@ -142,12 +142,13 @@ type Turn struct {
 }
 
 // ChatTurns 按给定顺序发送多轮文本。调用方负责组装历史与系统提示。
-func (c *Client) ChatTurns(ctx context.Context, turns []Turn) (Reply, error) {
+// maxOutputTokens 与 Review 同义：正数限制本次输出，0 表示不设限。
+func (c *Client) ChatTurns(ctx context.Context, turns []Turn, maxOutputTokens int) (Reply, error) {
 	messages := make([]chatMessage, 0, len(turns))
 	for _, turn := range turns {
 		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
 	}
-	return c.complete(ctx, messages, 0)
+	return c.complete(ctx, messages, maxOutputTokens)
 }
 
 // ChatTurnsStream 以流式发送多轮对话，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
@@ -302,7 +303,9 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Reply{Usage: usage}, fmt.Errorf("read stream response: %w", err)
+		// 保留已接收的文本：调用被中止时，调用方据此保存部分回复。
+		return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), Usage: usage},
+			fmt.Errorf("read stream response: %w", err)
 	}
 	return Reply{Usage: usage}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
 }

@@ -387,6 +387,90 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 	}
 }
 
+// TestFollowUpCarryContextIntegration 续审可选带入上一轮结果：开启后新运行的
+// 执行目标含最近一次已完成运行的候选，不开启则不含；同一提交键换开关属于
+// 不同的提交内容。
+func TestFollowUpCarryContextIntegration(t *testing.T) {
+	r, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "main.go", "package main\n")
+	code, body := postUpload(t, r, "carry.zip", readFile(t, archive), "带入上一轮结果", true)
+	if code != http.StatusAccepted {
+		t.Fatalf("上传失败: %d %s", code, body)
+	}
+	scanID := jsonField(t, body, "scan_id")
+
+	// 上一轮运行直接落一份已完成报告，不调用模型。
+	details, err := svc.TaskDetails(t.Context(), scanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorRun, err := svc.Store.StartReviewWithBudget(t.Context(), scanID, *details.Task.SourceDigest,
+		"carry-prior", "", "", "", "", 0, 0, store.RunIdempotency{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Store.FinishRunReport(t.Context(), priorRun, "completed", []byte(`{"format_version":"2","stop_reason":"model_concluded",`+
+		`"candidates":[{"title":"命令注入","location":{"path":"main.go","start":1,"end":1}}],"excluded":[],"open_items":[]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(key, payload string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost,
+			"/api/scans/"+scanID+"/runs", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		r.ServeHTTP(w, req)
+		return w
+	}
+	// 续审在后台执行；等它到达终态再发起下一条，避免与测试库清理并发。
+	finishFollowUp := func(key, payload string) string {
+		w := post(key, payload)
+		if w.Code != http.StatusAccepted {
+			t.Fatalf("补充运行失败: %d %s", w.Code, w.Body.String())
+		}
+		runID := jsonField(t, w.Body.String(), "run_id")
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			var status string
+			if err := svc.Store.Pool().QueryRow(t.Context(),
+				`SELECT status FROM review_runs WHERE id=$1::uuid`, runID).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != "running" {
+				return runID
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("运行 %s 等待终态超时", runID)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	composedGoal := func(runID string) (goal, prior string) {
+		if err := svc.Store.Pool().QueryRow(t.Context(),
+			`SELECT composed_goal, prior_findings FROM review_runs WHERE id=$1::uuid`, runID).Scan(&goal, &prior); err != nil {
+			t.Fatal(err)
+		}
+		return goal, prior
+	}
+
+	goal, prior := composedGoal(finishFollowUp("carry-key-1", `{"focus":"复核甲"}`))
+	if strings.Contains(goal, "[上一轮审查线索]") || prior != "" {
+		t.Fatalf("未开启带入时执行目标与线索列均不应含上一轮线索: goal=%q prior=%q", goal, prior)
+	}
+	goal, prior = composedGoal(finishFollowUp("carry-key-2", `{"focus":"复核乙","carry_context":true}`))
+	if !strings.Contains(goal, "本次重点：复核乙") || strings.Contains(goal, "[上一轮审查线索]") {
+		t.Fatalf("开启带入后执行目标应含重点且不混入线索: %q", goal)
+	}
+	if !strings.Contains(prior, "[上一轮审查线索]") || !strings.Contains(prior, "「命令注入」 main.go:1-1") {
+		t.Fatalf("开启带入后线索应保存在独立列: %q", prior)
+	}
+	if mismatch := post("carry-key-2", `{"focus":"复核乙"}`); mismatch.Code != http.StatusConflict ||
+		!strings.Contains(mismatch.Body.String(), "idempotency_conflict") {
+		t.Fatalf("同键换开关应 409: %d %s", mismatch.Code, mismatch.Body.String())
+	}
+}
+
 // TestConcurrentStartReviewSingleRunning 并发创建运行：数据库部分唯一
 // 索引保证只有一个 INSERT 成功，另一个返回 ErrRunAlreadyRunning。
 func TestConcurrentStartReviewSingleRunning(t *testing.T) {
@@ -663,7 +747,7 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	gate := modelgate.New(svc.Store.Pool())
-	decision, err := gate.Authorize(t.Context(), imported.Task.ID, runID, "scan-delete-1", "investigate", 0)
+	decision, err := gate.Authorize(t.Context(), imported.Task.ID, runID, "scan-delete-1", "investigate", 0, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

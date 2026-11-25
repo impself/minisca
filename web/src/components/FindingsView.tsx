@@ -14,6 +14,7 @@ import {
   type FindingsResponse,
   type Project,
 } from '../api';
+import { triggerDownload } from '../download';
 import { shortTime } from '../format';
 
 interface FindingsViewProps {
@@ -35,18 +36,6 @@ const verdictLabelMap: Record<FindingItem['verdict'], string> = {
 
 function findingRowKey(item: FindingItem): string {
   return `${item.run_id}:${item.item_index}`;
-}
-
-function triggerDownload(filename: string, content: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
 }
 
 function buildFindingsMarkdown(resp: FindingsResponse): string {

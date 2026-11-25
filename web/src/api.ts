@@ -49,16 +49,20 @@ export class ApiError extends Error {
   }
 }
 
+function responseError(resp: Response, body: unknown, failure: string): ApiError {
+  const err = body as { error?: { code?: string; message?: string } } | null;
+  return new ApiError(
+    err?.error?.code ?? 'unknown_error',
+    err?.error?.message ?? `${failure}（HTTP ${resp.status}）`,
+    resp.status,
+  );
+}
+
 async function getJSON<T>(path: string, validate: (data: unknown) => T): Promise<T> {
   const resp = await fetch(path);
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `请求失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '请求失败');
   }
   return validate(body);
 }
@@ -66,9 +70,9 @@ async function getJSON<T>(path: string, validate: (data: unknown) => T): Promise
 const isObject = (data: unknown): data is Record<string, unknown> =>
   typeof data === 'object' && data !== null && !Array.isArray(data);
 
-function requireString(data: Record<string, unknown>, field: string): string {
+function requireString(data: Record<string, unknown>, field: string, invalidMessage?: string): string {
   const value = data[field];
-  if (typeof value !== 'string') throw new ApiError('invalid_response', `响应字段 ${field} 缺失`, 0);
+  if (typeof value !== 'string') throw new ApiError('invalid_response', invalidMessage ?? `响应字段 ${field} 缺失`, 0);
   return value;
 }
 
@@ -110,6 +114,22 @@ export function listScans(offset = 0, query = ''): Promise<{ scans: ScanItem[]; 
   });
 }
 
+function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
+  if (!isObject(data)) throw new ApiError('invalid_response', invalidMessage ?? '运行字段无效', 0);
+  return {
+    id: requireString(data, 'id', invalidMessage),
+    status: requireString(data, 'status', invalidMessage),
+    focus: optionalString(data, 'focus'),
+    max_calls: typeof data.max_calls === 'number' ? data.max_calls : undefined,
+    max_tokens: typeof data.max_tokens === 'number' ? data.max_tokens : undefined,
+    used_calls: typeof data.used_calls === 'number' ? data.used_calls : undefined,
+    used_tokens: typeof data.used_tokens === 'number' ? data.used_tokens : undefined,
+    pause_reason: optionalString(data, 'pause_reason'),
+    started_at: requireString(data, 'started_at', invalidMessage),
+    finished_at: optionalString(data, 'finished_at'),
+  };
+}
+
 export function getScan(id: string): Promise<ScanDetail> {
   return getJSON(`/api/scans/${encodeURIComponent(id)}`, (data) => {
     if (!isObject(data) || !Array.isArray(data.runs)) {
@@ -122,21 +142,7 @@ export function getScan(id: string): Promise<ScanDetail> {
       file_count: typeof data.file_count === 'number' ? data.file_count : undefined,
       analyze_paths: parseScopePaths(data.analyze_paths),
       deny_read_paths: parseScopePaths(data.deny_read_paths),
-      runs: data.runs.map((run) => {
-        if (!isObject(run)) throw new ApiError('invalid_response', '运行字段无效', 0);
-        return {
-          id: requireString(run, 'id'),
-          status: requireString(run, 'status'),
-          focus: optionalString(run, 'focus'),
-          max_calls: typeof run.max_calls === 'number' ? run.max_calls : undefined,
-          max_tokens: typeof run.max_tokens === 'number' ? run.max_tokens : undefined,
-          used_calls: typeof run.used_calls === 'number' ? run.used_calls : undefined,
-          used_tokens: typeof run.used_tokens === 'number' ? run.used_tokens : undefined,
-          pause_reason: optionalString(run, 'pause_reason'),
-          started_at: requireString(run, 'started_at'),
-          finished_at: optionalString(run, 'finished_at'),
-        };
-      }),
+      runs: data.runs.map((run) => parseScanRun(run)),
     };
   });
 }
@@ -149,9 +155,8 @@ function parseScopePaths(value: unknown): string[] {
   return value;
 }
 
-export interface CreateScanResult {
+interface CreateScanResult {
   scanId: string;
-  importStatus: string;
   /** true 表示固定提交键已绑定不同内容（换重点或换额度），scanId 指向已有会话。 */
   conflict?: boolean;
 }
@@ -193,20 +198,12 @@ export async function createScan(
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `提交失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '提交失败');
   }
   if (!isObject(body) || typeof body.scan_id !== 'string') {
     throw new ApiError('invalid_response', '提交响应无效', 0);
   }
-  return {
-    scanId: body.scan_id,
-    importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
-  };
+  return { scanId: body.scan_id };
 }
 
 // RunReport 是一次运行的持久原始报告（run 行含 report 字段）。
@@ -239,25 +236,11 @@ export interface CandidateAnnotation {
   note: string;
 }
 
-// annotateRunItem 保存一条人工判定（kind 与 verdict 的合法组合由服务端校验）。
-export async function annotateRunItem(scanId: string, runId: string, annotation: CandidateAnnotation): Promise<void> {
-  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/annotations`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(annotation),
-  });
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => null);
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `标注失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
-  }
+export function annotateRunItem(scanId: string, runId: string, annotation: CandidateAnnotation): Promise<void> {
+  return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/annotations`, '标注失败', annotation);
 }
 
-export interface ScanReportBody {
+interface ScanReportBody {
   format_version: string;
   stop_reason: string;
   candidates: ReportCandidate[];
@@ -278,13 +261,13 @@ export interface CoverageFile {
   unread_reason?: string;
 }
 
-export interface CoverageBody {
+interface CoverageBody {
   files?: CoverageFile[];
   files_read?: string[];
   note?: string;
 }
 
-export interface VerificationReview {
+interface VerificationReview {
   status: 'confirmed_both' | 'disputed' | 'unverified';
   worker_verdict?: string;
   verifier_verdict?: string;
@@ -390,37 +373,32 @@ export async function createSampleScan(sample: string, goal = '', budget?: RunBu
   if (!resp.ok) {
     // 固定提交键冲突：服务端带回已有会话编号，调用方直接打开会话。
     if (resp.status === 409 && isObject(body) && typeof body.scan_id === 'string') {
-      return { scanId: body.scan_id, importStatus: '', conflict: true };
+      return { scanId: body.scan_id, conflict: true };
     }
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `提交失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '提交失败');
   }
   if (!isObject(body) || typeof body.scan_id !== 'string') {
     throw new ApiError('invalid_response', '提交响应无效', 0);
   }
-  return {
-    scanId: body.scan_id,
-    importStatus: typeof body.import_status === 'string' ? body.import_status : 'importing',
-  };
+  return { scanId: body.scan_id };
 }
 
 // startRun 在既有会话上按补充重点发起一次新的审查。idempotencyKey 绑定
 // 本次提交内容：内容不变的重试复用同键（服务端返回原运行）；每次成功
 // 提交后调用方应换新键，让同文字的下一次发送也按新的明确提交执行。
+// carryContext 为真时把最近一次已完成运行的候选与待核查事项作为本轮线索。
 export async function startRun(
   scanId: string,
   focus: string,
   idempotencyKey: string,
   skillIds: string[] = [],
   budget?: RunBudgetOption,
+  carryContext = false,
 ): Promise<string> {
   const payload: Record<string, unknown> = { focus, skill_ids: skillIds };
   if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
   if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
+  if (carryContext) payload.carry_context = true;
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
@@ -428,12 +406,7 @@ export async function startRun(
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `发起审查失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '发起审查失败');
   }
   if (!isObject(body) || typeof body.run_id !== 'string') {
     throw new ApiError('invalid_response', '发起审查响应无效', 0);
@@ -444,7 +417,8 @@ export async function startRun(
 export async function resumeRun(
   scanId: string,
   runId: string,
-  payload: { add_calls?: number; add_tokens?: number; unlimited?: boolean },
+  // keepBudget 仅对手动暂停的运行合法：按当前额度直接继续，不追加预算。
+  payload: { add_calls?: number; add_tokens?: number; unlimited?: boolean; keep_budget?: boolean },
 ): Promise<ScanRun> {
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/resume`, {
     method: 'POST',
@@ -453,60 +427,23 @@ export async function resumeRun(
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `恢复审查失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '恢复审查失败');
   }
-  if (!isObject(body) || typeof body.id !== 'string' || typeof body.status !== 'string' || typeof body.started_at !== 'string') {
-    throw new ApiError('invalid_response', '恢复审查响应无效', 0);
-  }
-  return {
-    id: body.id,
-    status: body.status,
-    focus: optionalString(body, 'focus'),
-    max_calls: typeof body.max_calls === 'number' ? body.max_calls : undefined,
-    max_tokens: typeof body.max_tokens === 'number' ? body.max_tokens : undefined,
-    used_calls: typeof body.used_calls === 'number' ? body.used_calls : undefined,
-    used_tokens: typeof body.used_tokens === 'number' ? body.used_tokens : undefined,
-    pause_reason: optionalString(body, 'pause_reason'),
-    started_at: body.started_at,
-    finished_at: optionalString(body, 'finished_at'),
-  };
+  return parseScanRun(body, '恢复审查响应无效');
 }
 
-export async function stopPausedRun(scanId: string, runId: string): Promise<void> {
-  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/stop`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
-  });
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      body?.error?.code ?? 'unknown_error',
-      body?.error?.message ?? `结束审查失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
-  }
+export function stopPausedRun(scanId: string, runId: string): Promise<void> {
+  return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/stop`, '结束审查失败', {});
 }
 
-export async function cancelRun(scanId: string, runId: string): Promise<void> {
-  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/cancel`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({}),
-  });
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => null) as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      body?.error?.code ?? 'unknown_error',
-      body?.error?.message ?? `中止审查失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
-  }
+// pauseRun 请求暂停正在运行的审查：当前轮次结束后生效，进度经检查点保留，
+// 之后可以继续审查。受理不代表已暂停，实际状态以 run.paused 事件为准。
+export function pauseRun(scanId: string, runId: string): Promise<void> {
+  return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/pause`, '暂停审查失败', {});
+}
+
+export function cancelRun(scanId: string, runId: string): Promise<void> {
+  return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/cancel`, '中止审查失败', {});
 }
 
 // ── 平台工作台：技能库、快照浏览、工具注册表 ──
@@ -525,7 +462,7 @@ export interface SnapshotFile {
   sha256: string;
 }
 
-export interface SemgrepRuleMeta {
+interface SemgrepRuleMeta {
   id: string;
   file: string;
   languages: string[];
@@ -593,33 +530,28 @@ export async function listSkills(): Promise<Skill[]> {
   });
 }
 
-async function mutateSkill(method: string, path: string, body?: unknown): Promise<void> {
+async function mutateJSON(method: 'POST' | 'PUT' | 'DELETE', path: string, failure: string, body?: unknown): Promise<void> {
   const resp = await fetch(path, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!resp.ok) {
-    const errBody = await resp.json().catch(() => null);
-    const err = errBody as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `操作失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    const data = await resp.json().catch(() => null);
+    throw responseError(resp, data, failure);
   }
 }
 
 export function createSkill(skill: Omit<Skill, 'id'>): Promise<void> {
-  return mutateSkill('POST', '/api/skills', skill);
+  return mutateJSON('POST', '/api/skills', '操作失败', skill);
 }
 
 export function updateSkill(id: string, skill: Omit<Skill, 'id'>): Promise<void> {
-  return mutateSkill('PUT', `/api/skills/${encodeURIComponent(id)}`, skill);
+  return mutateJSON('PUT', `/api/skills/${encodeURIComponent(id)}`, '操作失败', skill);
 }
 
 export function deleteSkill(id: string): Promise<void> {
-  return mutateSkill('DELETE', `/api/skills/${encodeURIComponent(id)}`);
+  return mutateJSON('DELETE', `/api/skills/${encodeURIComponent(id)}`, '操作失败');
 }
 
 export function listSnapshotFiles(scanId: string): Promise<SnapshotFile[]> {
@@ -687,7 +619,7 @@ export interface ModelProfileInput {
   is_active?: boolean;
 }
 
-export interface TestModelConnectionInput {
+interface TestModelConnectionInput {
   profile_id?: string;
   provider?: string;
   base_url?: string;
@@ -758,12 +690,7 @@ async function sendJSON<T>(
   });
   const data: unknown = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = data as { error?: { code?: string; message?: string } } | null;
-    throw new ApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `${failure}（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, data, failure);
   }
   return validate(data);
 }
@@ -885,7 +812,7 @@ export interface FindingItem {
   note: string;
 }
 
-export interface FindingsSummary {
+interface FindingsSummary {
   total: number;
   pending: number;
   confirmed: number;
@@ -900,7 +827,7 @@ export interface FindingsResponse {
   summary: FindingsSummary;
 }
 
-export interface FindingsQuery {
+interface FindingsQuery {
   scope?: 'latest' | 'all';
   projectId?: string;
   verdict?: string;
@@ -974,7 +901,7 @@ export function listFindings(query: FindingsQuery = {}): Promise<FindingsRespons
   });
 }
 
-export interface UsageSummary {
+interface UsageSummary {
   total_calls: number;
   completed_calls: number;
   unknown_calls: number;
@@ -1019,7 +946,7 @@ export interface UsageProjectRow {
   total_tokens: number;
 }
 
-export interface UsageStopReasonRow {
+interface UsageStopReasonRow {
   reason: string;
   count: number;
 }

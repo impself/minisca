@@ -42,23 +42,3 @@ func (s *Store) UpsertAnnotation(ctx context.Context, scanID, runID string, a An
 func ValidAnnotation(kind, verdict string) bool {
 	return annotationVerdicts[kind][verdict]
 }
-
-// RunAnnotations 返回一次运行的全部人工标注（导出与页面刷新用）。
-func (s *Store) RunAnnotations(ctx context.Context, runID string) ([]Annotation, error) {
-	rows, err := s.pool.Query(ctx,
-		`SELECT kind, item_index, verdict, note FROM candidate_annotations
-		 WHERE run_id = $1::uuid ORDER BY kind, item_index`, runID)
-	if err != nil {
-		return nil, fmt.Errorf("list annotations of run %s: %w", runID, err)
-	}
-	defer rows.Close()
-	var out []Annotation
-	for rows.Next() {
-		var a Annotation
-		if err := rows.Scan(&a.Kind, &a.Index, &a.Verdict, &a.Note); err != nil {
-			return nil, fmt.Errorf("scan annotation: %w", err)
-		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}

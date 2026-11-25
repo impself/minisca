@@ -1,5 +1,5 @@
 import type { ScanEventMsg } from '../events';
-import { formatTime } from '../format';
+import { formatClock, formatTime } from '../format';
 import { eventTone } from '../status';
 import './ExecutionTimeline.css';
 
@@ -51,6 +51,12 @@ function summary(event: ScanEventMsg): string {
   return `${round}${role}${status}${actions ? ` · ${actions}` : ''}`;
 }
 
+// 手动暂停与预算暂停是同一事件类型，靠 payload.reason 区分。
+function eventLabel(event: ScanEventMsg): string {
+  if (event.type === 'run.paused' && event.payload.reason === 'user_paused') return '手动暂停';
+  return labels[event.type] ?? event.type;
+}
+
 export function ExecutionTimeline({ events }: { events: ScanEventMsg[] }) {
   if (events.length === 0) {
     return <p className="ms-chat-meta">暂无执行事件。</p>;
@@ -61,10 +67,10 @@ export function ExecutionTimeline({ events }: { events: ScanEventMsg[] }) {
         <li key={event.seq} className="ms-timeline-item">
           <div className="ms-timeline-mark">
             <span className={`ms-event-chip ms-event-chip--${eventTone[event.type] ?? ''}`}>
-              {labels[event.type] ?? event.type}
+              {eventLabel(event)}
             </span>
             <time className="ms-mono" title={formatTime(event.createdAt)}>
-              {new Date(event.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}
+              {formatClock(new Date(event.createdAt))}
             </time>
           </div>
           <div className="ms-timeline-body">

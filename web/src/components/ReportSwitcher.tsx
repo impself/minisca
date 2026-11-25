@@ -19,8 +19,8 @@ import {
   type ScanRun,
   type SnapshotFile,
 } from '../api';
-import { formatTime, runStatusView, stopReasonLabels } from '../format';
-import { coverageRoleLabel, coverageStatusView, modelCallPurposeLabels, modelCallStatusView } from '../status';
+import { formatTime, stopReasonLabels } from '../format';
+import { coverageRoleLabel, coverageStatusView, modelCallPurposeLabels, modelCallStatusView, runStatusView } from '../status';
 import { CopyButton } from './CopyButton';
 import { SnapshotCodeViewer } from './EvidenceCode';
 import { StatusChip } from './StatusChip';
@@ -29,7 +29,6 @@ import {
   InlineCodeInspector,
   ReportView,
   type CodeInspectionTarget,
-  type EvidenceSelection,
 } from './ReportView';
 import { GraphWorkbench } from './GraphWorkbench';
 import { RunComparePanel } from './RunCompare';
@@ -38,7 +37,7 @@ import type { ScanEventMsg } from '../events';
 
 export type ReportTab = 'list' | 'code' | 'graph' | 'compare' | 'calls';
 
-export interface ReportSwitcherProps {
+interface ReportSwitcherProps {
   scanId: string;
   runId: string;
   goal: string;
@@ -51,7 +50,6 @@ export interface ReportSwitcherProps {
   maximized?: boolean;
   onToggleMaximize?: () => void;
   onPrefillFollowUp?: (text: string) => void;
-  onOpenRef?: (selection: EvidenceSelection) => void;
 }
 
 // SnapshotBrowserPane 渲染当前快照的文件树与只读源码视图，叠加覆盖状态与候选标记。
@@ -278,7 +276,6 @@ export function ReportSwitcher({
   maximized = false,
   onToggleMaximize,
   onPrefillFollowUp,
-  onOpenRef,
 }: ReportSwitcherProps) {
   const [report, setReport] = useState<RunReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -312,6 +309,29 @@ export function ReportSwitcher({
       cancelled = true;
     };
   }, [scanId, runId]);
+
+  // 人工判定的唯一来源：问题清单与人工审核汇总两个页签都读写这一份，
+  // 任一处保存成功后另一处立即一致（修复提示、批量导出、筛选计数同步）。
+  // 以报告自带的判定为基底、叠加本页保存过的修改：报告加载完成的那一帧
+  // 数据就是对的，不存在「先空后满」的中间帧。修改按运行编号隔离——同一
+  // 组件实例在切换运行时不卸载，条目下标在各运行间会复用。
+  const [annotationEdits, setAnnotationEdits] = useState<{ runId: string; items: Record<string, CandidateAnnotation> }>(
+    { runId: '', items: {} },
+  );
+  const edits = annotationEdits.runId === runId ? annotationEdits.items : {};
+  const annotations = useMemo(() => {
+    const merged: Record<string, CandidateAnnotation> = {};
+    for (const a of report?.annotations ?? []) {
+      merged[`${a.kind}:${a.item_index}`] = a;
+    }
+    return { ...merged, ...edits };
+  }, [report, edits]);
+  const changeAnnotation = (kind: CandidateAnnotation['kind'], index: number, next: CandidateAnnotation) => {
+    setAnnotationEdits((current) => ({
+      runId,
+      items: { ...(current.runId === runId ? current.items : {}), [`${kind}:${index}`]: next },
+    }));
+  };
 
   if (error) {
     return <Alert type="warning" showIcon message="报告暂不可读" description={error} />;
@@ -414,19 +434,10 @@ export function ReportSwitcher({
               report={report}
               scanId={scanId}
               runId={runId}
+              annotations={annotations}
+              onAnnotationChange={changeAnnotation}
               activeTarget={currentTarget}
-              onInspectTarget={(next) => setTarget(next)}
-              onOpenRef={(sel) => {
-                onOpenRef?.(sel);
-                setTarget({
-                  path: sel.detail.path,
-                  start: sel.reference.start,
-                  end: sel.reference.end,
-                  evidenceId: sel.reference.evidence_id,
-                  evidenceDetail: sel.detail,
-                  reference: sel.reference,
-                });
-              }}
+              onInspectTarget={setTarget}
               onPrefillFollowUp={onPrefillFollowUp}
             />
           </div>
@@ -507,8 +518,16 @@ export function ReportSwitcher({
               },
               {
                 key: 'annotations',
-                label: `人工审核汇总（${report.annotations.length} 条已判定）`,
-                children: <AnnotationsPanel report={report} scanId={scanId} runId={runId} />,
+                label: `人工审核汇总（${Object.keys(annotations).length} 条已判定）`,
+                children: (
+                  <AnnotationsPanel
+                    report={report}
+                    scanId={scanId}
+                    runId={runId}
+                    annotations={annotations}
+                    onAnnotationChange={changeAnnotation}
+                  />
+                ),
               },
             ]}
           />
@@ -666,17 +685,16 @@ function CallsPanel({ report }: { report: RunReport }) {
   );
 }
 
-function AnnotationsPanel({ report, scanId, runId }: { report: RunReport; scanId: string; runId: string }) {
+// AnnotationsPanel 是人工审核汇总页签。判定状态由 ReportSwitcher 统一持有
+// 并经 props 传入，与问题清单页签共用同一份数据。
+function AnnotationsPanel({ report, scanId, runId, annotations, onAnnotationChange }: {
+  report: RunReport;
+  scanId: string;
+  runId: string;
+  annotations: Record<string, CandidateAnnotation>;
+  onAnnotationChange: (kind: CandidateAnnotation['kind'], index: number, next: CandidateAnnotation) => void;
+}) {
   const rep = report.run.report!;
-  const [annotations, setAnnotations] = useState<Record<string, CandidateAnnotation>>(
-    () => Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])),
-  );
-  useEffect(() => {
-    setAnnotations(Object.fromEntries(report.annotations.map((a) => [`${a.kind}:${a.item_index}`, a])));
-  }, [report]);
-  const upsert = (kind: CandidateAnnotation['kind'], index: number, next: CandidateAnnotation) => {
-    setAnnotations((current) => ({ ...current, [`${kind}:${index}`]: next }));
-  };
   const rows: Array<{ kind: CandidateAnnotation['kind']; index: number; title: string }> = [
     ...rep.candidates.map((item, index) => ({ kind: 'candidate' as const, index, title: item.title })),
     ...rep.excluded.map((item, index) => ({ kind: 'excluded' as const, index, title: item.title })),
@@ -701,7 +719,7 @@ function AnnotationsPanel({ report, scanId, runId }: { report: RunReport; scanId
                 kind={row.kind}
                 index={row.index}
                 annotation={annotation}
-                onDone={(next) => upsert(row.kind, row.index, next)}
+                onDone={(next) => onAnnotationChange(row.kind, row.index, next)}
               />
             </li>
           );

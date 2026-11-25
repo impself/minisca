@@ -94,10 +94,6 @@ class Channel:
         with self._lock:
             self._closed = True
 
-    def close_pending(self) -> None:
-        with self._lock:
-            self._closed = True
-
 
 MAX_MESSAGE_BYTES = 1 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 端一致）
 
@@ -130,9 +126,7 @@ class QueueSlot:
     """一次请求的等待槽；wait/deliver 跨线程交接。"""
 
     def __init__(self) -> None:
-        from threading import Event
-
-        self._event = Event()
+        self._event = threading.Event()
         self._response: dict | None = None
 
     def deliver(self, response: dict) -> None:

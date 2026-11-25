@@ -17,5 +17,3 @@ class LLMClient:
         return self._channel.call("model.request", timeout=360.0,
                                   purpose=purpose,
                                   instruction=instruction, materials=materials)
-
-        return bool(response.get("ok"))

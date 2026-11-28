@@ -51,6 +51,21 @@ func run(args []string) error {
 		}
 	case "serve":
 		return runServe(args[1:])
+	case "worker":
+		if len(args) == 3 && args[1] == "retry" {
+			return runWorkerRetry(args[2])
+		}
+		if len(args) == 3 && args[1] == "submit-probe" {
+			return runWorkerSubmit(args[2], nil)
+		}
+		if len(args) >= 4 && args[1] == "submit-review" {
+			targets, err := parseReviewTargets(args[3:])
+			if err != nil {
+				return err
+			}
+			return runWorkerSubmit(args[2], targets)
+		}
+		return workerCommand(args[1:])
 	case "task":
 		if len(args) >= 2 {
 			switch args[1] {
@@ -89,6 +104,14 @@ func usage() {
               启动本地 Web 服务，查询已保存的会话
   agent check [--python <path>]
               启动真实 Python Agent 并验证 JSONL 握手
+  worker [--id <Worker 编号>] [--python <path>]
+              启动处理源码读取诊断的常驻队列 Worker
+  worker submit-probe <任务编号>
+              提交固定阶段的源码读取诊断，不调用模型
+  worker submit-review <任务编号> <路径:起始行:结束行> [...]
+              对指定源码区间执行独立模型可靠性复核
+  worker retry <消息编号>
+              重新投递 work.ready 中已归档的消息
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
   db migrate  执行未应用的数据库迁移
   task create --zip <file> --goal <text>

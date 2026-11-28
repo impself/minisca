@@ -16,9 +16,10 @@
 | `cmd/minisca/` | help、serve、agent check、review run／show（含 `--mode`、`--max-calls`、`--max-tokens`、`--max-rounds`）、llm、db 和 task（含 `--symbols`、`--semgrep`）的参数与输出 |
 | `internal/app/` | 导入、快照、源码与分析工具分发、WorkerHost 执行、统一模型与报告处理（含 `verifier_refs` 与 `verification_review`）、Markdown 导出与实例锁 |
 | `internal/httpapi/` | 上传、历史（含会话置顶/筛选）、漏洞台账 `/api/findings`、用量统计 `/api/usage`、暂停恢复与终止、SSE、工具注册表（实时 Semgrep 探测）与生产静态页面 |
-| `internal/store/` | 任务、报告、事件、证据、模型调用归属及检查点；结构通过新编号迁移演进 |
+| `internal/store/` | 任务、报告、事件、证据、模型调用归属及检查点；结构通过新编号迁移演进；`FinishRunReportTx` 供调用方在自己的事务内保存运行终态与 `run.finished` |
 | `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go` `InspectSemgrep`） |
 | `internal/modelgate/` | 准入（含 `investigate`/`summarize`/`format`/`plan`/`verify`）、请求幂等关联、运行级预算守卫（`ErrBudgetExhausted`）、拒绝、完成与未知状态 |
+| `internal/scanflow/` | V3 固定阶段模板建图：`EnqueuePlan`、`ExpandPlan`、`ExpandInvestigate`、`ReleaseFinalize` 接收调用方事务；汇总项前置计数与进入 `ready` 时的唯一派发事件。Worker 入口 `New(pool).Claim`、`Renew`、`CommitEffect`、`Fail` 自行管理事务，领取以 `fencing_token` 识别；工作项最终失败时在同一事务内结束运行（`V3-S03`）。加锁顺序为先运行行、后工作项：`CommitEffect` 对运行行加 `FOR KEY SHARE`，最终失败的两个入口加 `FOR UPDATE`。`Dispatcher` 每轮按序派发至多 100 条 Outbox 事件，`Reconciler` 按工作项和领取编号为过期租约补写唯一事件（迁移 `030`）。Asynq 消息只带派发序号、工作项编号与任务代次（`V3-S04`） |
 | `internal/workerhost/` | 固定 Python 入口、双向 JSONL、握手、请求关联、身份、执行模式/上下文预算/恢复检查点参数、期限和退出 |
 | `internal/llm/` | Go 供应商客户端、回复、用量与请求错误 |
 | `agent/src/minisca_agent/` | protocol、ToolDispatcher（含 `symbols`/`semgrep`）、LLMClient、context_selector、roles（`Planner → Worker → Verifier` 盲复核与断点续查）、BaseAgent 与 ScanPipeline；测试含 `test_resume.py` |
@@ -32,9 +33,10 @@
 ## 3. 环境与检查入口
 
 - Go 工具链与依赖使用 `go.mod`、`go.sum`；PostgreSQL 使用项目配置与编号迁移，配置文件和密钥保持本地。
-- Windows CGO 与 Tree-sitter：`go build`/`go test` 依赖 `CGO_ENABLED=1` 与 MinGW-w64 `gcc`（当前开发机 `15.2.0`）；`go.mod` 必须显式锁定 `github.com/tree-sitter/go-tree-sitter v0.25.0` 及四门语言包根模块版本，避免裸跑 `go mod tidy` 误拉入旧版 `bindings/go` 子模块。
+- Windows CGO 与 Tree-sitter：`go build`/`go test` 依赖 `CGO_ENABLED=1` 与 MinGW-w64 `gcc`（当前开发机 `15.2.0`）；`go.mod` 必须显式锁定 `github.com/tree-sitter/go-tree-sitter v0.25.0` 及四门语言包根模块版本，避免裸跑 `go mod tidy` 误拉入旧版 `bindings/go` 子模块。加入新依赖时只用 `go get <模块>@<版本>`，再逐行核对 `go.mod` 的变化；Asynq 就是这样加入的，`go.mod` 中“直接依赖”的标记为手工调整。构建与检查的范围是 `./cmd/... ./internal/...`，不要用 `./...`：`rules/semgrep` 下有作为规则样例的 Go 文件，不是可编译的程序。
 - Semgrep 运行约束：`D:\conda\Scripts\semgrep.exe` (`1.171.0`) 原生运行（可选 WSL2 后备）；调用固定 `--metrics=off --no-git-ignore --json --config <rules_dir>` 并设置 `SEMGREP_SEND_METRICS=off`、`PYTHONUTF8=1`、`PYTHONIOENCODING=utf-8` 及独立 `SEMGREP_SETTINGS_FILE` 避免设置文件锁冲突。规则测试执行 `semgrep scan --metrics=off --test rules/semgrep`（Windows 下须设 `PYTHONUTF8=1`）。
-- 数据库集成测试使用 `MINISCA_TEST_PG_DSN` 指向专用测试库；未设置时相关测试会跳过，测试成功输出需要检查实际执行范围。
+- 数据库集成测试使用 `MINISCA_TEST_PG_DSN` 指向专用测试库；未设置时相关测试会跳过，测试成功输出需要检查实际执行范围。连接串须用 `key=value` 形式（如 `host=127.0.0.1 port=5432 user=minisca dbname=minisca_test`）：`internal/modelgate` 的测试会在连接串后直接拼接 ` search_path=...`，URL 形式会解析失败。
+- 依赖真实 Redis 的集成测试使用 `MINISCA_TEST_REDIS_ADDR`（如 `127.0.0.1:6390`）；未设置时相关测试会跳过。这个 Redis 必须专门用于测试，用例会清空自己使用的逻辑库。本机已有 `redis:7-alpine` 镜像，可用 `docker run -d --rm -p 127.0.0.1:6390:6379 redis:7-alpine` 启动，用完 `docker stop`。
 - `make check` 检查自有 Go 格式、静态检查和测试、编译并单测在线 Agent（`agent-check`）与独立评测（`eval-check`）、检查前端类型及计划文件。前端构建为 `web/` 中的 `npm run build`；Python 依赖分别通过 `uv sync --project agent --locked` 与 `uv sync --project eval --locked` 准备。
 - WorkerHost 使用固定解释器，Windows 为 `agent/.venv/Scripts/python.exe`，可信包入口为 `minisca_agent`。任务期间不安装依赖，环境变量按允许清单传递，中文协议使用 UTF-8。
 - JSONL 的 `request_id` 与字段名称保持协议定义；主动请求携带已绑定的执行、会话、运行和快照身份。请求登记先于发送，消息大小和期限使用实际协议限制。

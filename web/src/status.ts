@@ -1,4 +1,5 @@
-import type { ScanItem, CoverageFile } from './api';
+import type { CoverageFile, RunControlState, ScanItem, WorkItemKind, WorkItemStatus } from './api';
+import type { ScanEventMsg } from './events';
 
 // 所有状态只在这里定义中文标签、语义色和可选圆点色；组件只消费结果。
 type ChipTone = 'ok' | 'warn' | 'error' | 'info' | 'muted';
@@ -25,16 +26,48 @@ export const agentSessionView: StatusView = {
   label: '通用会话', tone: 'info', color: 'var(--ms-accent)',
 };
 
+export function runStateKey(status: string, controlState?: string): string {
+  if (controlState === 'cancelled') return 'cancelled';
+  if (controlState === 'paused' || status === 'paused') return 'paused';
+  return status;
+}
+
 export const runStatusViewMap: Record<string, StatusView> = {
   running: { label: '审查中', tone: 'warn', color: 'var(--ms-warning-text)' },
   paused: { label: '已暂停', tone: 'warn', color: 'var(--ms-warning-text)' },
+  cancelled: { label: '已取消', tone: 'muted', color: 'var(--ant-color-text-secondary)' },
   completed: { label: '已完成', tone: 'ok', color: 'var(--ms-success-text)' },
-  failed: { label: '已中止', tone: 'error', color: 'var(--ms-error-text)' },
+  failed: { label: '执行失败', tone: 'error', color: 'var(--ms-error-text)' },
 };
 
-export function runStatusView(status: string): StatusView {
-  return runStatusViewMap[status] ?? { label: status, tone: 'muted' };
+export function runStatusView(status: string, controlState?: string): StatusView {
+  const key = runStateKey(status, controlState);
+  return runStatusViewMap[key] ?? { label: key, tone: 'muted' };
 }
+
+export const controlStateViewMap: Record<RunControlState, StatusView> = {
+  active: { label: '活跃', tone: 'info' },
+  paused: { label: '已暂停', tone: 'warn' },
+  cancelled: { label: '已取消', tone: 'muted' },
+};
+
+export const workItemKindLabels: Record<WorkItemKind, string> = {
+  plan: '规划',
+  investigate: '调查',
+  verify: '独立复核',
+  finalize: '汇总',
+};
+
+export const workItemStatusView: Record<WorkItemStatus, StatusView> = {
+  waiting_deps: { label: '等待前置', tone: 'muted' },
+  ready: { label: '待领取', tone: 'info' },
+  running: { label: '执行中', tone: 'warn' },
+  succeeded: { label: '已完成', tone: 'ok' },
+  retry_wait: { label: '等待重试', tone: 'warn' },
+  failed: { label: '失败', tone: 'error' },
+  skipped: { label: '已跳过', tone: 'muted' },
+  cancelled: { label: '已取消', tone: 'muted' },
+};
 
 export const modelCallPurposeLabels: Record<string, string> = {
   plan: '规划',
@@ -65,17 +98,46 @@ export function coverageStatusView(file: CoverageFile): StatusView {
   return file.partial ? { label: '部分读取', tone: 'warn' } : { label: '已读', tone: 'ok' };
 }
 
-export const eventTone: Record<string, ChipTone> = {
-  'import.started': 'info',
-  'import.completed': 'ok',
-  'import.failed': 'error',
-  'scan.failed': 'error',
-  'run.round': 'info',
-  'run.paused': 'warn',
-  'run.resumed': 'info',
-  'run.finished': 'ok',
-  'run.failed': 'error',
-};
+export function scanEventView(event: ScanEventMsg): StatusView {
+  const payload = event.payload;
+  switch (event.type) {
+    case 'import.started':
+      return { label: '导入开始', tone: 'info' };
+    case 'import.completed':
+      return { label: '导入完成', tone: 'ok' };
+    case 'import.failed':
+      return { label: '导入失败', tone: 'error' };
+    case 'scan.failed':
+      return { label: '启动失败', tone: 'error' };
+    case 'run.round':
+      return { label: '调查轮次', tone: 'info' };
+    case 'run.paused':
+      return {
+        label: payload.reason === 'user_paused' ? '手动暂停' : '预算暂停',
+        tone: 'warn',
+      };
+    case 'run.resumed':
+      return {
+        label: typeof payload.generation === 'number' ? '恢复执行' : '预算恢复',
+        tone: 'info',
+      };
+    case 'run.finished':
+      if (payload.control_state === 'cancelled') {
+        return { label: '已取消', tone: 'muted' };
+      }
+      if (payload.status === 'failed') {
+        return { label: '执行失败', tone: 'error' };
+      }
+      if (payload.finalized_from === 'paused') {
+        return { label: '暂停后结束', tone: 'ok' };
+      }
+      return { label: '审查完成', tone: 'ok' };
+    case 'run.failed':
+      return { label: '运行中断', tone: 'error' };
+    default:
+      return { label: event.type, tone: 'muted' };
+  }
+}
 
 export function statusOf(value: Record<string, StatusView>, key: string): StatusView {
   return value[key] ?? { label: key, tone: 'muted' };

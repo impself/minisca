@@ -79,12 +79,15 @@ interface ComposerProps {
   restoreOptions?: { seq: number; budget?: RunBudgetOption; carryContext?: boolean } | null;
   /** 当前审查运行中时进入排队模式：发送改为加入待发送队列。 */
   queueMode?: boolean;
-  /** 停止当前正在运行的审查。 */
+  /** 停止或取消当前正在运行的审查。 */
   onStopRunning?: () => void;
   stoppingRunning?: boolean;
-  /** 暂停当前正在运行的审查：当前轮次结束后生效，进度保留，可继续审查。 */
+  stopLabel?: string;
+  stopTooltip?: string;
+  /** 暂停当前正在运行的审查：进度保留，之后可继续审查。 */
   onPauseRunning?: () => void;
   pausingRunning?: boolean;
+  pauseTooltip?: string;
 }
 
 export function Composer({
@@ -110,8 +113,11 @@ export function Composer({
   queueMode = false,
   onStopRunning,
   stoppingRunning = false,
+  stopLabel = '停止',
+  stopTooltip = '立即停止当前审查',
   onPauseRunning,
   pausingRunning = false,
+  pauseTooltip = '当前轮次结束后暂停并保存进度，之后可继续审查',
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [file, setFile] = useState<File | null>(null);
@@ -522,7 +528,7 @@ export function Composer({
           <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
         )}
         {onPauseRunning && (
-          <Tooltip title="当前轮次结束后暂停并保存进度，之后可继续审查" placement="top">
+          <Tooltip title={pauseTooltip} placement="top">
             <button
               type="button"
               className="ms-composer-stop ms-composer-pause"
@@ -536,16 +542,16 @@ export function Composer({
           </Tooltip>
         )}
         {onStopRunning && (
-          <Tooltip title="立即停止当前审查" placement="top">
+          <Tooltip title={stopTooltip} placement="top">
             <button
               type="button"
               className="ms-composer-stop"
-              aria-label="停止当前审查"
+              aria-label={`${stopLabel}当前审查`}
               disabled={stoppingRunning}
               onClick={onStopRunning}
             >
               <span className="ms-composer-stop-sq" aria-hidden="true" />
-              <span>{stoppingRunning ? '停止中…' : '停止'}</span>
+              <span>{stoppingRunning ? `${stopLabel}中…` : stopLabel}</span>
             </button>
           </Tooltip>
         )}

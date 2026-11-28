@@ -5,6 +5,7 @@ package workerhost
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,14 +41,16 @@ type Config struct {
 	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
 	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
 	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
+	SourceProbePath  string          // 可选：无模型复核探针读取的快照路径
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
 // request_id 分发；并发安全。
 type Host struct {
-	cmd     *exec.Cmd
-	stdin   io.WriteCloser
-	stdinMu sync.Mutex
+	cmd      *exec.Cmd
+	procTree *processTree
+	stdin    io.WriteCloser
+	stdinMu  sync.Mutex
 
 	pendMu  sync.Mutex
 	pending map[string]chan json.RawMessage
@@ -76,7 +79,10 @@ type Host struct {
 // Start 启动 Python 并完成 hello/start 握手。身份四元组由调用方给定
 // （agent check 阶段 run_id 为空是合法的）。
 // mode 是业务执行模式（"check" / "run"），随 start 下发。
-func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string, upHandler func(map[string]json.RawMessage) map[string]any) (*Host, error) {
+func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode, goal, runID string, upHandler func(map[string]json.RawMessage) map[string]any) (*Host, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if cfg.StartTimeout <= 0 || cfg.RequestTimeout <= 0 {
 		return nil, fmt.Errorf("workerhost: start/request timeout must be positive")
 	}
@@ -86,6 +92,7 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 	}
 	cmd := exec.Command(cfg.PythonPath, args...)
 	cmd.Dir = cfg.WorkDir
+	prepareCommand(cmd)
 	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
 	// 不进入子进程环境（的真实权限机制之一）。
 	cmd.Env = whitelistedEnv()
@@ -104,9 +111,19 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("workerhost: start python: %w", err)
 	}
+	procTree, err := attachProcessTree(cmd)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = stdin.Close()
+		return nil, fmt.Errorf("workerhost: attach process tree: %w", err)
+	}
 
 	h := &Host{
 		cmd:          cmd,
+		procTree:     procTree,
 		stdin:        stdin,
 		pending:      make(map[string]chan json.RawMessage),
 		exited:       make(chan error, 1),
@@ -121,18 +138,21 @@ func Start(cfg Config, executorID, scanID, snapshotID, mode, goal, runID string,
 	}
 	// Process.Wait 只等进程本身，不与 StdoutPipe 的内部复制交互；
 	// cmd.Wait 在 Windows 上会因 Scanner 占用管道而永久阻塞。
+	stop := context.AfterFunc(ctx, func() { _ = h.Kill() })
 	go func() {
+		defer stop()
 		state, err := cmd.Process.Wait()
+		h.procTree.Close()
 		h.exited <- exitAsError(state, err)
 	}()
 	go h.consumeLogs(stderr)
 	go h.dispatch(stdout)
 
-	if _, err := h.roundTrip(hello(), cfg.StartTimeout); err != nil {
+	if _, err := h.roundTrip(ctx, hello(), cfg.StartTimeout); err != nil {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: hello: %w", ErrHandshake, err)
 	}
-	accepted, err := h.roundTrip(startOf(executorID, scanID, snapshotID, mode, goal, runID, cfg), cfg.StartTimeout)
+	accepted, err := h.roundTrip(ctx, startOf(executorID, scanID, snapshotID, mode, goal, runID, cfg), cfg.StartTimeout)
 	if err != nil {
 		_ = h.Kill()
 		return nil, fmt.Errorf("%w: start: %w", ErrHandshake, err)
@@ -202,10 +222,10 @@ func (h *Host) Stderr() []string {
 	return append([]string(nil), h.stderr...)
 }
 
-// Kill 强杀 Python 进程并关闭管道。不等待进程退出：Windows 上
-// cmd.Wait / Process.Wait 会因 Scanner 占用 stdout 管道而永久阻塞；
-// 进程终止与句柄回收由操作系统完成，调用方无需等待。
+// Kill 强杀 Python 主进程及其派生的整个任务进程树并关闭管道。
+// Linux 向独立进程组投递 SIGKILL；Windows 关闭开启 KILL_ON_JOB_CLOSE 的 Job 句柄。
 func (h *Host) Kill() error {
+	h.procTree.Kill()
 	if h.cmd.Process != nil {
 		_ = h.cmd.Process.Kill()
 	}
@@ -222,7 +242,7 @@ func (h *Host) Close() error {
 }
 
 // roundTrip 发送握手消息并等待同 request_id 的应答。
-func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[string]json.RawMessage, error) {
+func (h *Host) roundTrip(ctx context.Context, request map[string]any, timeout time.Duration) (map[string]json.RawMessage, error) {
 	raw, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
@@ -234,6 +254,9 @@ func (h *Host) roundTrip(request map[string]any, timeout time.Duration) (map[str
 		return nil, fmt.Errorf("%w: send %s: %w", ErrNotRunning, request["type"], err)
 	}
 	select {
+	case <-ctx.Done():
+		h.drop(requestID)
+		return nil, ctx.Err()
 	case <-h.failDone:
 		return nil, h.FailErr()
 	case reply := <-ch:
@@ -310,7 +333,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 				_ = h.writeLine(raw)
 			}(head.RequestID, body)
 		default:
-			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" {
+			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" || head.Type == "source_probe.result" {
 				select {
 				case h.Events <- body(line):
 				default:
@@ -449,6 +472,9 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Confi
 	}
 	if cfg.PipelineMode != "" {
 		message["pipeline_mode"] = cfg.PipelineMode
+	}
+	if cfg.SourceProbePath != "" {
+		message["source_probe_path"] = cfg.SourceProbePath
 	}
 	if cfg.MaxRounds > 0 {
 		message["max_rounds"] = cfg.MaxRounds

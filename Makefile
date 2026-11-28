@@ -1,4 +1,4 @@
-.PHONY: build build-web run test test-race vet fmt fmt-check agent-check eval-check web-check doccheck check clean
+.PHONY: migrate build build-web run test test-race vet fmt fmt-check agent-check eval-check web-check doccheck check clean
 
 build:
 	go build -o main.exe ./cmd/minisca
@@ -17,6 +17,9 @@ test-race:
 
 vet:
 	go vet ./cmd/... ./internal/...
+
+migrate:
+	go run ./cmd/minisca db migrate
 
 fmt:
 	gofmt -w ./cmd ./internal

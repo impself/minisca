@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"time"
@@ -10,11 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// WorkItem 是当前代次 work_items 的只读视图，供前端任务控制与执行时间线分项展示。
+type WorkItem struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	WorkKey     string    `json:"work_key"`
+	Generation  int       `json:"generation"`
+	Status      string    `json:"status"`
+	PendingDeps int       `json:"pending_deps"`
+	Attempt     int       `json:"attempt"`
+	MaxAttempts int       `json:"max_attempts"`
+	OwnerID     *string   `json:"owner_id"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 // Run 是 review_runs 的查询视图：会话详情展示运行编号、状态、补充重点、
 // 预算进度与起止时间；ComposedGoal/SnapshotDigest/Model/Report 供检查点恢复使用。
 type Run struct {
 	ID             string
 	Status         string
+	Generation     int
+	ControlState   string
 	Focus          string
 	MaxCalls       int
 	MaxTokens      int
@@ -26,6 +43,7 @@ type Run struct {
 	SnapshotDigest string
 	Model          string
 	Report         []byte
+	WorkItems      []WorkItem
 	StartedAt      time.Time
 	FinishedAt     *time.Time
 }
@@ -42,14 +60,43 @@ const runUsedStatsLATERAL = `LEFT JOIN LATERAL (
 	FROM model_calls WHERE run_id = r.id
 ) mc ON TRUE`
 
-// TaskRuns 按启动时间倒序返回任务的全部运行。
+const runWorkItemsLATERAL = `LEFT JOIN LATERAL (
+	SELECT jsonb_agg(
+		jsonb_build_object(
+			'id', w.id::text,
+			'kind', w.kind,
+			'work_key', w.work_key,
+			'generation', w.generation,
+			'status', w.status,
+			'pending_deps', w.pending_deps,
+			'attempt', w.attempt,
+			'max_attempts', w.max_attempts,
+			'owner_id', w.owner_id,
+			'updated_at', w.updated_at
+		) ORDER BY
+			CASE w.kind
+				WHEN 'plan' THEN 1
+				WHEN 'investigate' THEN 2
+				WHEN 'verify' THEN 3
+				WHEN 'finalize' THEN 4
+				ELSE 5
+			END,
+			w.work_key
+	) AS work_items
+	FROM work_items w
+	WHERE w.run_id = r.id AND w.generation = r.generation
+) wi ON TRUE`
+
+// TaskRuns 按启动时间倒序返回任务的全部运行，并在同一语句快照中读取各运行当前代次的 work_items。
 func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
-			r.started_at, r.finished_at
+			r.started_at, r.finished_at, r.generation, r.control_state,
+			COALESCE(wi.work_items, '[]'::jsonb)
 		 FROM review_runs r
 		 `+runUsedStatsLATERAL+`
+		 `+runWorkItemsLATERAL+`
 		 WHERE r.task_id=$1::uuid
 		 ORDER BY r.started_at DESC, r.id DESC`, task)
 	if err != nil {
@@ -60,9 +107,16 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
+		var rawItems []byte
 		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
-			&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt); err != nil {
+			&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState,
+			&rawItems); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
+		}
+		if len(rawItems) > 0 && string(rawItems) != "[]" {
+			if err := json.Unmarshal(rawItems, &r.WorkItems); err != nil {
+				return nil, fmt.Errorf("decode work items of run %s: %w", r.ID, err)
+			}
 		}
 		runs = append(runs, r)
 	}
@@ -79,14 +133,14 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
 			r.composed_goal, r.prior_findings, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
-			r.started_at, r.finished_at
+			r.started_at, r.finished_at, r.generation, r.control_state
 		 FROM review_runs r
 		 `+runUsedStatsLATERAL+`
 		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`,
 		runID, scanID,
 	).Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
 		&r.ComposedGoal, &r.PriorFindings, &r.SnapshotDigest, &r.Model, &r.Report,
-		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt)
+		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}

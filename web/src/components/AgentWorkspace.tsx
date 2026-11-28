@@ -3,12 +3,12 @@ import { Alert, App as AntApp, Button, Input, Popover, Select, Spin, Tooltip } f
 import { ArrowUpOutlined, BulbOutlined, LoadingOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import {
+  ApiError,
   listModelProfiles,
   type ModelProfile,
   type Project,
 } from '../api';
 import {
-  AgentApiError,
   sendAgentMessageStream,
   setAgentSessionModel,
   setAgentSessionProject,
@@ -110,7 +110,7 @@ export function AgentWorkspace({
       await setAgentSessionProject(sessionId, value);
       onRefresh();
     } catch (err) {
-      message.error(err instanceof AgentApiError ? err.message : '项目保存失败');
+      message.error(err instanceof ApiError ? err.message : '项目保存失败');
     } finally {
       setSavingProject(false);
     }
@@ -123,7 +123,7 @@ export function AgentWorkspace({
       await setAgentSessionModel(sessionId, value);
       onRefresh();
     } catch (err) {
-      message.error(err instanceof AgentApiError ? err.message : '模型保存失败');
+      message.error(err instanceof ApiError ? err.message : '模型保存失败');
     } finally {
       setSavingModel(false);
     }
@@ -191,7 +191,7 @@ export function AgentWorkspace({
     } catch (err) {
       setStreamingReply(null);
       setDraft(content);
-      setError(err instanceof AgentApiError ? err.message : '发送失败，请重试');
+      setError(err instanceof ApiError ? err.message : '发送失败，请重试');
     } finally {
       setSending(false);
     }
@@ -205,11 +205,11 @@ export function AgentWorkspace({
     } catch (err) {
       setStopping(false);
       // 若此时刚巧生成完毕，刷新详情以恢复正常状态。
-      if (err instanceof AgentApiError && err.code === 'call_not_running') {
+      if (err instanceof ApiError && err.code === 'call_not_running') {
         refreshRef.current();
         return;
       }
-      message.error(err instanceof AgentApiError ? err.message : '停止生成失败，请重试');
+      message.error(err instanceof ApiError ? err.message : '停止生成失败，请重试');
     }
   };
 

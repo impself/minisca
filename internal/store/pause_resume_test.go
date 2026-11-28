@@ -46,7 +46,7 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != "paused" || run.FinishedAt != nil || run.MaxCalls != 4 || run.MaxTokens != 1000 || run.PauseReason != "budget_exhausted" || run.ComposedGoal != "goal+focus" {
+	if run.Status != "paused" || run.ControlState != "paused" || run.Generation != 1 || run.FinishedAt != nil || run.MaxCalls != 4 || run.MaxTokens != 1000 || run.PauseReason != "budget_exhausted" || run.ComposedGoal != "goal+focus" {
 		t.Fatalf("unexpected paused run state: %+v", run)
 	}
 
@@ -79,7 +79,7 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.Status != "running" || resumed.MaxCalls != 10 || resumed.MaxTokens != 3000 || resumed.PauseReason != "" {
+	if resumed.Status != "running" || resumed.ControlState != "active" || resumed.Generation != 2 || resumed.MaxCalls != 10 || resumed.MaxTokens != 3000 || resumed.PauseReason != "" {
 		t.Fatalf("unexpected resumed state: %+v", resumed)
 	}
 

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/impself/minisca/internal/app"
@@ -18,7 +19,11 @@ import (
 // --task 时由 ToolDispatcher 发起目录、检索、原文三个工具探针并登记 evidence。
 func runAgentCheck(args []string) error {
 	fs := flag.NewFlagSet("agent check", flag.ContinueOnError)
-	python := fs.String("python", "agent/.venv/Scripts/python.exe", "uv 环境的固定解释器")
+	defaultPython := "agent/.venv/bin/python"
+	if runtime.GOOS == "windows" {
+		defaultPython = "agent/.venv/Scripts/python.exe"
+	}
+	python := fs.String("python", defaultPython, "uv 环境的固定解释器")
 	workDir := fs.String("work-dir", "data/agent-work", "Python 工作目录")
 	taskID := fs.String("task", "", "就绪任务编号；提供时执行工具探针")
 	startTimeout := fs.Duration("start-timeout", 30*time.Second, "握手期限")

@@ -230,3 +230,18 @@ func TestResolveDSN(t *testing.T) {
 		})
 	}
 }
+func TestResolveRedisAddr(t *testing.T) {
+	t.Setenv("MINISCA_REDIS_ADDR", "")
+	cfg := Config{Redis: RedisConfig{Addr: "localhost:6379"}}
+	if got, err := cfg.ResolveRedisAddr(); err != nil || got != "localhost:6379" {
+		t.Fatalf("读取 Redis 文件配置：%q, %v", got, err)
+	}
+	t.Setenv("MINISCA_REDIS_ADDR", "[::1]:6391")
+	if got, err := cfg.ResolveRedisAddr(); err != nil || got != "[::1]:6391" {
+		t.Fatalf("读取 Redis 环境变量：%q, %v", got, err)
+	}
+	t.Setenv("MINISCA_REDIS_ADDR", "localhost:65536")
+	if _, err := cfg.ResolveRedisAddr(); err == nil {
+		t.Fatal("应拒绝无效端口")
+	}
+}

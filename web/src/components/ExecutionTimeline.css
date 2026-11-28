@@ -1,3 +1,114 @@
+.ms-timeline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ms-timeline-section-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ms-timeline-section-title {
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-timeline-section-meta {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-timeline-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-timeline-stage {
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-timeline-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.ms-timeline-stage-name {
+  color: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-timeline-stage-count {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-timeline-work-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-timeline-work-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  font-size: 12px;
+}
+
+.ms-timeline-work-key {
+  color: var(--ant-color-text);
+  font-weight: 500;
+  min-width: 84px;
+}
+
+.ms-timeline-work-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ms-timeline-work-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+.ms-timeline-work-owner {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-timeline-work-time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
 .ms-timeline-list {
   margin: 0;
   padding: 0;

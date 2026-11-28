@@ -1,10 +1,12 @@
 package workerhost
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -56,17 +58,37 @@ while True:
         sys.stdout.write("this is not json" + chr(10)); sys.stdout.flush()
     elif mode == "huge_line":
         sys.stdout.write("x" * (5 << 20) + chr(10)); sys.stdout.flush()
+    elif mode == "spawn_and_hang":
+        import os as _os, subprocess as _sp, time as _time
+        child = _sp.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        send({"protocol_version": "1", "type": "tool.result", "request_id": rid,
+              "parent_pid": _os.getpid(), "child_pid": child.pid, "ok": True})
+        _time.sleep(300)
 `
 
 func probeConfig(t *testing.T, mode string) Config {
 	t.Helper()
-	root, err := filepath.Abs("../..")
-	if err != nil {
-		t.Fatal(err)
+	pythonPath := os.Getenv("MINISCA_TEST_PYTHON")
+	workDir := os.Getenv("MINISCA_TEST_WORKDIR")
+	if pythonPath == "" || workDir == "" {
+		root, err := filepath.Abs("../..")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pythonPath == "" {
+			if runtime.GOOS == "windows" {
+				pythonPath = filepath.Join(root, "agent", ".venv", "Scripts", "python.exe")
+			} else {
+				pythonPath = filepath.Join(root, "agent", ".venv", "bin", "python")
+			}
+		}
+		if workDir == "" {
+			workDir = filepath.Join(root, "data", "agent-work")
+		}
 	}
 	return Config{
-		PythonPath:     filepath.Join(root, "agent", ".venv", "Scripts", "python.exe"),
-		WorkDir:        filepath.Join(root, "data", "agent-work"),
+		PythonPath:     pythonPath,
+		WorkDir:        workDir,
 		StartTimeout:   10 * time.Second,
 		RequestTimeout: 10 * time.Second,
 		Args:           []string{"-c", protocolProbeScript, mode},
@@ -98,7 +120,7 @@ func TestWriteErrorFormat(t *testing.T) {
 }
 
 func TestBadJSONEndsStream(t *testing.T) {
-	h, err := Start(probeConfig(t, "bad_json"), "e", "s", "sn", "handshake", "", "", nil)
+	h, err := Start(t.Context(), probeConfig(t, "bad_json"), "e", "s", "sn", "handshake", "", "", nil)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -114,7 +136,7 @@ func TestBadJSONEndsStream(t *testing.T) {
 }
 
 func TestOversizeLineEndsStream(t *testing.T) {
-	h, err := Start(probeConfig(t, "huge_line"), "e", "s", "sn", "handshake", "", "", nil)
+	h, err := Start(t.Context(), probeConfig(t, "huge_line"), "e", "s", "sn", "handshake", "", "", nil)
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -126,6 +148,54 @@ func TestOversizeLineEndsStream(t *testing.T) {
 	if !errorsIsAny(err, ErrTimeout, ErrNotRunning) {
 		t.Fatalf("失败类型不符: %v", err)
 	}
+}
+
+func TestTimeoutReapsProcessTree(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
+	defer cancel()
+	h, err := Start(ctx, probeConfig(t, "spawn_and_hang"), "e", "s", "sn", "handshake", "", "", nil)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Kill() })
+
+	reply, err := h.Request("tool.request", map[string]any{"tool": "spawn"})
+	if err != nil {
+		t.Fatalf("spawn request: %v", err)
+	}
+	var parentPID, childPID int
+	if err := json.Unmarshal(reply["parent_pid"], &parentPID); err != nil || parentPID <= 0 {
+		t.Fatalf("invalid parent_pid: %s (%v)", reply["parent_pid"], err)
+	}
+	if err := json.Unmarshal(reply["child_pid"], &childPID); err != nil || childPID <= 0 {
+		t.Fatalf("invalid child_pid: %s (%v)", reply["child_pid"], err)
+	}
+	if !processAlive(parentPID) || !processAlive(childPID) {
+		t.Fatalf("expected parent(%d) and child(%d) alive before timeout", parentPID, childPID)
+	}
+
+	// 等待任务上下文自然超时（context.DeadlineExceeded），触发 WorkerHost 自动回收整个进程树。
+	<-ctx.Done()
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", ctx.Err())
+	}
+
+	select {
+	case <-h.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timeout waiting for python main process %d exit", parentPID)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(parentPID) && !processAlive(childPID) {
+			t.Logf("reaped process tree: parent=%d child=%d", parentPID, childPID)
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("process leak after timeout: parent(%d) alive=%v, child(%d) alive=%v",
+		parentPID, processAlive(parentPID), childPID, processAlive(childPID))
 }
 
 func errorsIsAny(err error, targets ...error) bool {

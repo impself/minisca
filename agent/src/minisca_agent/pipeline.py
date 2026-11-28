@@ -4,7 +4,7 @@ import copy
 import os
 
 from . import context_selector, protocol, roles
-from .base_agent import MAX_MODEL_ROUNDS, PAUSE_REASONS, BaseAgent
+from .base_agent import MAX_MODEL_ROUNDS, PAUSE_REASONS, BaseAgent, parse_decision
 from .dispatcher import ToolDispatcher
 from .llm_client import LLMClient
 
@@ -65,6 +65,8 @@ class ScanPipeline:
                 self._run_check(message)
             elif message.get("mode") == "run":
                 self.run()
+            elif message.get("mode") in ("source_probe", "source_review"):
+                self._run_source_probe(message)
             return
         if mtype == "cancel":
             self._channel.reply(message, "cancel.ack")
@@ -83,6 +85,44 @@ class ScanPipeline:
 
     def done(self) -> bool:
         return self._finished
+
+    def _run_source_probe(self, message: dict) -> None:
+        try:
+            read = self._tools.read(message["source_probe_path"], 1, 1)
+            if not self._tools.ok(read):
+                raise protocol.ProtocolError(str(read.get("error") or "read failed"))
+            review = {}
+            if message["mode"] == "source_review":
+                reply = self._llm.call("verify", instruction="", materials="")
+                if reply.get("reason") == "duplicate":
+                    review["model_assessment"] = {
+                        "call_id": reply["call_id"],
+                        "decision": "insufficient",
+                        "category": "none",
+                        "line": 0,
+                        "reason": "prior_result_unavailable",
+                    }
+                elif not reply.get("ok"):
+                    raise protocol.ProtocolError(str(reply.get("reason") or "model request failed"))
+                else:
+                    assessment = parse_decision(str(reply.get("content") or ""))
+                    if assessment is None:
+                        raise protocol.ProtocolError("invalid model assessment")
+                    review["model_assessment"] = {
+                        "call_id": reply["call_id"],
+                        "decision": assessment.get("decision"),
+                        "category": assessment.get("category"),
+                        "line": assessment.get("line"),
+                    }
+            self._channel.reply(
+                message, "source_probe.result", ok=True,
+                path=read["path"], sha256=read["sha256"], evidence_id=read["evidence_id"],
+                **review,
+            )
+        except protocol.ProtocolError as exc:
+            self._channel.reply(message, "source_probe.result", ok=False, error=str(exc))
+        finally:
+            self._finished = True
 
     # -- run 模式：规划/调查/独立复核 → 检查点 v2 → 报告提交 → 结束申请 --
 

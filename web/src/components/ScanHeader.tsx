@@ -47,7 +47,7 @@ export function ScanHeader({
       : scan?.goal || (scan ? '默认全量审查' : '代码审查');
 
   const activeRun = scan?.runs.find((r) => r.id === selectedRunId) ?? scan?.runs[0];
-  const activeRunView = activeRun ? runStatusView(activeRun.status) : null;
+  const activeRunView = activeRun ? runStatusView(activeRun.status, activeRun.control_state) : null;
 
   return (
     <div className="ms-scan-header">
@@ -108,11 +108,12 @@ export function ScanHeader({
             popupMatchSelectWidth={260}
             options={scan.runs.map((run, idx) => {
               const num = scan.runs.length - idx;
-              const rv = runStatusView(run.status);
+              const rv = runStatusView(run.status, run.control_state);
+              const genPart = run.generation > 1 ? ` · 第 ${run.generation} 代` : '';
               const focusPart = run.focus?.trim() ? ` · ${run.focus.trim().slice(0, 18)}` : '';
               return {
                 value: run.id,
-                label: `第 ${num} 次 · ${rv.label}${focusPart}`,
+                label: `第 ${num} 次 · ${rv.label}${genPart}${focusPart}`,
               };
             })}
           />
@@ -122,6 +123,7 @@ export function ScanHeader({
               ? <MsLoader kind="ring" small label={activeRunView.label} />
               : <i className="ms-status-dot" style={activeRunView.color ? { background: activeRunView.color } : undefined} />}
             {activeRunView.label}
+            {activeRun.generation > 1 ? ` · 第 ${activeRun.generation} 代` : ''}
           </span>
         ) : null}
         {scan && scan.import_status === 'ready' && onToggleCanvas && (

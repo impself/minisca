@@ -9,7 +9,6 @@ import {
   getAgentSession,
   deleteAgentSession,
   setAgentSessionProject,
-  AgentApiError,
   type AgentDetail,
   type AgentSession,
 } from './agentApi';
@@ -141,6 +140,7 @@ export default function App() {
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [canvasOpen, setCanvasOpen] = useState(true);
   const [canvasTab, setCanvasTab] = useState<ReportTab>('list');
+  const [canvasFocusSignal, setCanvasFocusSignal] = useState(0);
   const [carriedDraft, setCarriedDraft] = useState<CarriedDraft | null>(null);
 
   const selectScan = useCallback((id: string | null, runId?: string | null) => {
@@ -237,7 +237,10 @@ export default function App() {
     let cancelled = false;
     getScan(selectedId)
       .then((data) => {
-        if (!cancelled) setDetail(data);
+        if (!cancelled) {
+          setDetail(data);
+          setDetailError(null);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -314,7 +317,7 @@ export default function App() {
       setAgentTotal(result.total);
       setAgentListError(null);
     } catch (err) {
-      setAgentListError(err instanceof AgentApiError ? err.message : '通用会话列表加载失败');
+      setAgentListError(err instanceof ApiError ? err.message : '通用会话列表加载失败');
     } finally {
       setAgentListLoading(false);
     }
@@ -345,7 +348,7 @@ export default function App() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setAgentError(err instanceof AgentApiError ? err.message : '通用会话加载失败');
+          setAgentError(err instanceof ApiError ? err.message : '通用会话加载失败');
         }
       });
     return () => {
@@ -613,6 +616,7 @@ export default function App() {
                   onOpenSnapshotFiles={() => {
                     setCanvasOpen(true);
                     setCanvasTab('code');
+                    setCanvasFocusSignal((n) => n + 1);
                   }}
                 />
               ) : <span />}
@@ -648,6 +652,7 @@ export default function App() {
                   onCanvasOpenChange={setCanvasOpen}
                   canvasTab={canvasTab}
                   onCanvasTabChange={setCanvasTab}
+                  canvasFocusSignal={canvasFocusSignal}
                   carriedDraft={carriedDraft}
                   onConsumeCarriedDraft={() => setCarriedDraft(null)}
                   onSubmitted={(scanId, carry) => {
@@ -663,6 +668,7 @@ export default function App() {
                   }}
                   onNewScan={startNewSession}
                   onRefreshDetail={refreshDetail}
+                  onRefreshScans={() => void refreshScans(0)}
                   onOpenTools={() => openSettings('tools')}
                   queuedFollowUps={selectedId ? (queuedByScan[selectedId] ?? []) : []}
                   dispatchingQueueId={selectedId ? dispatchingQueueIds[selectedId] : undefined}

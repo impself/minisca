@@ -1,3 +1,37 @@
+x-worker: &worker-base
+  build:
+    context: .
+    dockerfile: Dockerfile.worker
+  image: minisca-worker:local
+  init: true
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  mem_limit: 512m
+  memswap_limit: 512m
+  cpus: 1.0
+  pids_limit: 128
+  networks:
+    - minisca_internal
+  volumes:
+    # 只读挂载任务快照目录；禁止挂载宿主机根目录。
+    - ./data/tasks:/app/data/tasks:ro
+  tmpfs:
+    # 独立可写工作目录，仅限 agent-work 与 /tmp，禁止执行二进制。
+    - /app/data/agent-work:rw,noexec,nosuid,size=64m,uid=1000,gid=1000,mode=0755
+    - /tmp:rw,noexec,nosuid,size=64m
+  environment:
+    MINISCA_PG_DSN: "host=postgres port=5432 user=minisca password=${POSTGRES_PASSWORD:?cp .env.example to .env first} dbname=minisca sslmode=disable"
+    MINISCA_REDIS_ADDR: "redis:6379"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgres:18
@@ -11,5 +45,45 @@ services:
       # postgres:18 的 PGDATA 位于 /var/lib/postgresql/18/docker，镜像声明卷为
       # /var/lib/postgresql；挂到旧路径 /var/lib/postgresql/data 会生成匿名卷。
       - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U minisca -d minisca"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - minisca_internal
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - default
+      - minisca_internal
+
+  worker-1:
+    <<: *worker-base
+    command: ["worker", "--id", "worker-1"]
+
+  worker-2:
+    <<: *worker-base
+    command: ["worker", "--id", "worker-2"]
+
+networks:
+  default:
+    driver: bridge
+  minisca_internal:
+    driver: bridge
+    internal: true
+    driver_opts:
+      # 隔离桥接模式：宿主机侧不分配网桥网关 IP，禁止容器访问宿主机任意端口。
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+
 volumes:
   pgdata:

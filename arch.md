@@ -43,7 +43,6 @@ Go HTTP 与执行 CLI 复用应用处理和 WorkerHost。供应商密钥、数�
 | `internal/llm/` | Go 模型 HTTP 客户端，处理请求、回复和用量 |
 | `internal/workspace/` | ZIP 导入、固定源码、文件清单、路径与摘要 |
 | `internal/store/`、`internal/store/migrations/` | PostgreSQL 访问、编号迁移、任务与运行保存 |
-| `internal/review/` | 存量 Go 审查代码；当前 HTTP 与执行 CLI 调用 Python WorkerHost，引用核验由 Go 工具负责 |
 | `docs/outputs/` | 唯一完整开发计划 |
 | `docs/specs/`、`docs/reviews/` | 开发规格、任务与检查记录 |
 | `.agents/skills/minisca-frontend/` | 前端开发读取设计规范的项目 skill |
@@ -60,6 +59,7 @@ Go HTTP 与执行 CLI 复用应用处理和 WorkerHost。供应商密钥、数�
 | `internal/workerhost/` | 可信 Python 进程、JSONL、请求关联、超时、退出和权限转交 |
 | `internal/tools/` | 复用 Go 源码能力，提供目录、检索、原文、导航及分析器操作 |
 | `internal/modelgate/` | 统一模型准入与请求登记；V4 扩展共享配额、费用和发送授权 |
+| `internal/scanflow/` | V3 工作项建图与 Worker 领取：按固定阶段模板 `plan → investigate → verify → finalize` 写入工作项、依赖边与派发事件，汇总项前置数等于未完成的调查数与未完成的复核数之和；建图函数接收调用方事务，领取以递增的 `fencing_token` 识别，工作项最终失败时在同一事务内结束运行，加锁顺序为先运行行、后工作项；`Dispatcher` 与 `Reconciler` 把 Outbox 事件经 Asynq 投递，并补派未派发的事件与租约过期的工作项 |
 | `agent/` | 在线 Python 项目，使用独立 uv 环境；可信包位于 `src/minisca_agent/`，测试位于 `tests/` |
 | `eval/` | 独立 Python 评测项目，使用独立 uv 环境与身份；包名为 `minisca_eval`，通过公开入口访问平台 |
 | `web/` | MiniSCA 自有 React 前端，集中维护主题、API 访问和页面 |

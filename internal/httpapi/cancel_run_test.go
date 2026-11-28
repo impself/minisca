@@ -37,8 +37,21 @@ func TestCancelRunningRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != "failed" {
-		t.Fatalf("期望运行状态变为 failed，实际 %q", run.Status)
+	if run.Status != "failed" || run.ControlState != "cancelled" {
+		t.Fatalf("取消后的状态不符：%+v", run)
+	}
+	var finishedCount int
+	var eventStatus, eventControl string
+	if err := svc.Store.Pool().QueryRow(ctx,
+		`SELECT count(*), COALESCE(MAX(payload->>'status'), ''), COALESCE(MAX(payload->>'control_state'), '')
+		 FROM scan_events WHERE scan_id=$1::uuid AND type='run.finished' AND payload->>'run_id'=$2`,
+		imported.Task.ID, runID,
+	).Scan(&finishedCount, &eventStatus, &eventControl); err != nil {
+		t.Fatal(err)
+	}
+	if finishedCount != 1 || eventStatus != "failed" || eventControl != "cancelled" {
+		t.Fatalf("本地取消应生成唯一带 control_state=cancelled 的终态事件：count=%d status=%q control_state=%q",
+			finishedCount, eventStatus, eventControl)
 	}
 
 	// 2. 再次中止已结束的运行应返回 409 run_not_running。

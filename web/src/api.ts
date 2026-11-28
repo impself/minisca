@@ -12,17 +12,54 @@ export interface ScanItem {
   pending_verdicts?: number;
 }
 
+export type RunControlState = 'active' | 'paused' | 'cancelled';
+
+export type WorkItemKind = 'plan' | 'investigate' | 'verify' | 'finalize';
+
+export type WorkItemStatus =
+  | 'waiting_deps'
+  | 'ready'
+  | 'running'
+  | 'succeeded'
+  | 'retry_wait'
+  | 'failed'
+  | 'skipped'
+  | 'cancelled';
+
+export interface WorkItem {
+  id: string;
+  kind: WorkItemKind;
+  work_key: string;
+  generation: number;
+  status: WorkItemStatus;
+  pending_deps: number;
+  attempt: number;
+  max_attempts: number;
+  owner_id?: string;
+  updated_at: string;
+}
+
 export interface ScanRun {
   id: string;
   status: string;
+  generation: number;
+  control_state: RunControlState;
   focus?: string;
   max_calls?: number;
   max_tokens?: number;
   used_calls?: number;
   used_tokens?: number;
   pause_reason?: string;
+  work_items: WorkItem[];
   started_at: string;
   finished_at?: string;
+}
+
+export interface ScanFlowControlState {
+  run_id: string;
+  generation: number;
+  status: string;
+  control_state: RunControlState;
 }
 
 export interface RunBudgetOption {
@@ -49,7 +86,7 @@ export class ApiError extends Error {
   }
 }
 
-function responseError(resp: Response, body: unknown, failure: string): ApiError {
+export function responseError(resp: Response, body: unknown, failure = '请求失败'): ApiError {
   const err = body as { error?: { code?: string; message?: string } } | null;
   return new ApiError(
     err?.error?.code ?? 'unknown_error',
@@ -67,7 +104,7 @@ async function getJSON<T>(path: string, validate: (data: unknown) => T): Promise
   return validate(body);
 }
 
-const isObject = (data: unknown): data is Record<string, unknown> =>
+export const isObject = (data: unknown): data is Record<string, unknown> =>
   typeof data === 'object' && data !== null && !Array.isArray(data);
 
 function requireString(data: Record<string, unknown>, field: string, invalidMessage?: string): string {
@@ -114,17 +151,80 @@ export function listScans(offset = 0, query = ''): Promise<{ scans: ScanItem[]; 
   });
 }
 
+const controlStates: readonly RunControlState[] = ['active', 'paused', 'cancelled'];
+const workItemKinds: readonly WorkItemKind[] = ['plan', 'investigate', 'verify', 'finalize'];
+const workItemStatuses: readonly WorkItemStatus[] = [
+  'waiting_deps',
+  'ready',
+  'running',
+  'succeeded',
+  'retry_wait',
+  'failed',
+  'skipped',
+  'cancelled',
+];
+
+function parseControlState(value: unknown, invalidMessage?: string): RunControlState {
+  if (value === undefined) return 'active';
+  if (typeof value === 'string' && controlStates.includes(value as RunControlState)) {
+    return value as RunControlState;
+  }
+  throw new ApiError('invalid_response', invalidMessage ?? `未知控制状态 ${String(value)}`, 0);
+}
+
+function parseGeneration(value: unknown, invalidMessage?: string): number {
+  if (value === undefined) return 1;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
+    return value;
+  }
+  throw new ApiError('invalid_response', invalidMessage ?? '运行代次字段无效', 0);
+}
+
+function parseWorkItem(data: unknown, invalidMessage?: string): WorkItem {
+  if (!isObject(data)) throw new ApiError('invalid_response', invalidMessage ?? '工作项字段无效', 0);
+  const kind = requireString(data, 'kind', invalidMessage);
+  if (!workItemKinds.includes(kind as WorkItemKind)) {
+    throw new ApiError('invalid_response', invalidMessage ?? `未知工作项阶段 ${kind}`, 0);
+  }
+  const status = requireString(data, 'status', invalidMessage);
+  if (!workItemStatuses.includes(status as WorkItemStatus)) {
+    throw new ApiError('invalid_response', invalidMessage ?? `未知工作项状态 ${status}`, 0);
+  }
+  return {
+    id: requireString(data, 'id', invalidMessage),
+    kind: kind as WorkItemKind,
+    work_key: requireString(data, 'work_key', invalidMessage),
+    generation: parseGeneration(data.generation, invalidMessage),
+    status: status as WorkItemStatus,
+    pending_deps: typeof data.pending_deps === 'number' ? data.pending_deps : 0,
+    attempt: typeof data.attempt === 'number' ? data.attempt : 0,
+    max_attempts: typeof data.max_attempts === 'number' ? data.max_attempts : 0,
+    owner_id: optionalString(data, 'owner_id'),
+    updated_at: requireString(data, 'updated_at', invalidMessage),
+  };
+}
+
 function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
   if (!isObject(data)) throw new ApiError('invalid_response', invalidMessage ?? '运行字段无效', 0);
+  let workItems: WorkItem[] = [];
+  if (data.work_items !== undefined) {
+    if (!Array.isArray(data.work_items)) {
+      throw new ApiError('invalid_response', invalidMessage ?? '工作项列表响应无效', 0);
+    }
+    workItems = data.work_items.map((item) => parseWorkItem(item, invalidMessage));
+  }
   return {
     id: requireString(data, 'id', invalidMessage),
     status: requireString(data, 'status', invalidMessage),
+    generation: parseGeneration(data.generation, invalidMessage),
+    control_state: parseControlState(data.control_state, invalidMessage),
     focus: optionalString(data, 'focus'),
     max_calls: typeof data.max_calls === 'number' ? data.max_calls : undefined,
     max_tokens: typeof data.max_tokens === 'number' ? data.max_tokens : undefined,
     used_calls: typeof data.used_calls === 'number' ? data.used_calls : undefined,
     used_tokens: typeof data.used_tokens === 'number' ? data.used_tokens : undefined,
     pause_reason: optionalString(data, 'pause_reason'),
+    work_items: workItems,
     started_at: requireString(data, 'started_at', invalidMessage),
     finished_at: optionalString(data, 'finished_at'),
   };
@@ -206,16 +306,43 @@ export async function createScan(
   return { scanId: body.scan_id };
 }
 
+export interface ProbeAssessment {
+  call_id: string;
+  decision: string;
+  category: string;
+  line: number;
+  reason?: string;
+}
+
+export interface ProbeCheck {
+  path: string;
+  verification_review: {
+    status: string;
+    work_id: string;
+    evidence_id: string;
+    model_assessment?: ProbeAssessment;
+  };
+}
+
+export interface ProbeReportBody {
+  kind: 'source-probe' | 'source-review';
+  snapshot_digest: string;
+  checks: ProbeCheck[];
+}
+
 // RunReport 是一次运行的持久原始报告（run 行含 report 字段）。
 export interface RunReport {
   run: {
     id: string;
     status: string;
+    generation: number;
+    control_state: RunControlState;
     model: string;
     started_at: string;
     finished_at?: string;
     failure?: string | null;
     report: ScanReportBody | null;
+    probe_report?: ProbeReportBody | null;
   };
   model_calls: Array<{
     call_id: string;
@@ -304,6 +431,40 @@ export interface EvidenceDetail {
   lines: string[];
 }
 
+function parseProbeReport(report: Record<string, unknown>): ProbeReportBody | null {
+  if ((report.kind !== 'source-probe' && report.kind !== 'source-review') || !Array.isArray(report.checks)) {
+    return null;
+  }
+  const checks: ProbeCheck[] = [];
+  for (const item of report.checks) {
+    if (!isObject(item) || typeof item.path !== 'string' || !isObject(item.verification_review)) continue;
+    const rev = item.verification_review;
+    const rawAssess = isObject(rev.model_assessment) ? rev.model_assessment : null;
+    checks.push({
+      path: item.path,
+      verification_review: {
+        status: typeof rev.status === 'string' ? rev.status : 'unknown',
+        work_id: typeof rev.work_id === 'string' ? rev.work_id : '',
+        evidence_id: typeof rev.evidence_id === 'string' ? rev.evidence_id : '',
+        model_assessment: rawAssess
+          ? {
+            call_id: typeof rawAssess.call_id === 'string' ? rawAssess.call_id : '',
+            decision: typeof rawAssess.decision === 'string' ? rawAssess.decision : '',
+            category: typeof rawAssess.category === 'string' ? rawAssess.category : '',
+            line: typeof rawAssess.line === 'number' ? rawAssess.line : 0,
+            reason: optionalString(rawAssess, 'reason'),
+          }
+          : undefined,
+      },
+    });
+  }
+  return {
+    kind: report.kind,
+    snapshot_digest: typeof report.snapshot_digest === 'string' ? report.snapshot_digest : '',
+    checks,
+  };
+}
+
 // getReport 读取一次运行的持久报告与调用账本（与下载同一份 JSON 导出；
 // /report 端点是扁平 run 行，形状不同）。coverage.files 的 ranges 在
 // Go 端未读取时序列化为 null，这里归一化为空数组，内部组件不再判空。
@@ -315,9 +476,20 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
         || !Array.isArray(data.annotations)) {
         throw new ApiError('invalid_response', '报告响应无效', 0);
       }
+      const runMeta = {
+        ...data.run,
+        generation: parseGeneration(data.run.generation, '报告运行代次无效'),
+        control_state: parseControlState(data.run.control_state, '报告控制状态无效'),
+      };
       const report = data.run.report;
       if (report === null || (isObject(report) && Object.keys(report).length === 0)) {
-        return { ...data, run: { ...data.run, report: null } } as unknown as RunReport;
+        return { ...data, run: { ...runMeta, report: null, probe_report: null } } as unknown as RunReport;
+      }
+      if (isObject(report)) {
+        const probe = parseProbeReport(report);
+        if (probe) {
+          return { ...data, run: { ...runMeta, report: null, probe_report: probe } } as unknown as RunReport;
+        }
       }
       if (!isObject(report) || typeof report.format_version !== 'string'
         || typeof report.stop_reason !== 'string' || !Array.isArray(report.candidates)
@@ -332,7 +504,7 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
           }
         }
       }
-      return data as unknown as RunReport;
+      return { ...data, run: { ...runMeta, probe_report: null } } as unknown as RunReport;
     },
   );
 }
@@ -444,6 +616,33 @@ export function pauseRun(scanId: string, runId: string): Promise<void> {
 
 export function cancelRun(scanId: string, runId: string): Promise<void> {
   return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/cancel`, '中止审查失败', {});
+}
+
+// controlScanFlow 调用 V3 任务控制接口（pause / resume / cancel），按当前代次校验状态。
+export function controlScanFlow(
+  scanId: string,
+  input: { run_id: string; generation: number; action: 'pause' | 'resume' | 'cancel' },
+): Promise<ScanFlowControlState> {
+  const failure = input.action === 'pause'
+    ? '暂停运行失败'
+    : input.action === 'resume'
+      ? '恢复运行失败'
+      : '取消运行失败';
+  return sendJSON(
+    `/api/scans/${encodeURIComponent(scanId)}/controls`,
+    'POST',
+    input,
+    (data) => {
+      if (!isObject(data)) throw new ApiError('invalid_response', '控制响应无效', 0);
+      return {
+        run_id: requireString(data, 'run_id', '控制响应缺少运行编号'),
+        generation: parseGeneration(data.generation, '控制响应代次无效'),
+        status: requireString(data, 'status', '控制响应缺少状态'),
+        control_state: parseControlState(data.control_state, '控制响应控制状态无效'),
+      };
+    },
+    failure,
+  );
 }
 
 // ── 平台工作台：技能库、快照浏览、工具注册表 ──
@@ -695,7 +894,7 @@ async function sendJSON<T>(
   return validate(data);
 }
 
-function requireOk(data: unknown): void {
+export function requireOk(data: unknown): void {
   if (!isObject(data) || data.ok !== true) {
     throw new ApiError('invalid_response', '响应缺少 ok=true', 0);
   }

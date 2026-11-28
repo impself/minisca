@@ -23,14 +23,57 @@ type RunReportResult struct {
 // run.finished 事件。重复完成返回既有记录（幂等），内容冲突由
 // status='running' 守卫拒绝改写。
 func (s *Store) FinishRunReport(ctx context.Context, runID, status string, report []byte, failure *string) (RunReportResult, error) {
-	if status != "completed" && status != "failed" {
-		return RunReportResult{}, fmt.Errorf("invalid terminal status %q", status)
-	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return RunReportResult{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	res, err := FinishRunReportTx(ctx, tx, runID, status, report, failure)
+	if err != nil || res.Previous {
+		return res, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return RunReportResult{}, err
+	}
+	return res, nil
+}
+
+func (s *Store) CancelRunReport(ctx context.Context, scanID, runID string) (RunReportResult, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	tag, err := tx.Exec(ctx, `UPDATE review_runs SET control_state = 'cancelled'
+		WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'running'
+		  AND NOT EXISTS (SELECT 1 FROM work_items WHERE run_id = review_runs.id)`, runID, scanID)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return RunReportResult{}, ErrRunControlConflict
+	}
+	reason := "用户手动中止审查"
+	res, err := finishRunReportTx(ctx, tx, runID, "failed", "cancelled", []byte(`{}`), &reason)
+	if err != nil {
+		return RunReportResult{}, err
+	}
+	return res, tx.Commit(ctx)
+}
+
+// FinishRunReportTx 在调用方的事务内保存运行终态与唯一的 run.finished 事件，
+// 用于需要与其他写入一起提交或一起撤销的路径。运行已不在 running 时不追加事件，
+// 返回既有记录且 Previous 为 true，由调用方决定如何处理。
+func FinishRunReportTx(ctx context.Context, tx pgx.Tx, runID, status string, report []byte, failure *string) (RunReportResult, error) {
+	return finishRunReportTx(ctx, tx, runID, status, "", report, failure)
+}
+
+func finishRunReportTx(ctx context.Context, tx pgx.Tx, runID, status, controlState string, report []byte, failure *string) (RunReportResult, error) {
+	if status != "completed" && status != "failed" {
+		return RunReportResult{}, fmt.Errorf("invalid terminal status %q", status)
+	}
 
 	tag, err := tx.Exec(ctx,
 		`UPDATE review_runs SET status=$2, report=$3::jsonb, failure=$4, finished_at=now()
@@ -39,8 +82,7 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 	if err != nil {
 		return RunReportResult{}, err
 	}
-	// 重复完成：读取并返回既有记录（不追加与原终态矛盾的第二个
-	// 事件），事务以 Rollback 收尾即可。
+	// 重复完成：读取并返回既有记录（不追加与原终态矛盾的第二个事件）。
 	if tag.RowsAffected() == 0 {
 		var prev RunReportResult
 		if err := tx.QueryRow(ctx,
@@ -57,11 +99,11 @@ func (s *Store) FinishRunReport(ctx context.Context, runID, status string, repor
 		`SELECT task_id::text FROM review_runs WHERE id=$1::uuid`, runID).Scan(&runScanID); err != nil {
 		return RunReportResult{}, err
 	}
-	if err := emitEvent(ctx, tx, runScanID, "run.finished",
-		map[string]any{"run_id": runID, "status": status}); err != nil {
-		return RunReportResult{}, err
+	payload := map[string]any{"run_id": runID, "status": status}
+	if controlState != "" {
+		payload["control_state"] = controlState
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := emitEvent(ctx, tx, runScanID, "run.finished", payload); err != nil {
 		return RunReportResult{}, err
 	}
 	return RunReportResult{Status: status, Report: report}, nil
@@ -78,7 +120,7 @@ func (s *Store) PauseRunReport(ctx context.Context, runID, pauseReason string, r
 
 	tag, err := tx.Exec(ctx,
 		`UPDATE review_runs
-		 SET status='paused', report=$2::jsonb, pause_reason=$3, failure=NULL
+		 SET status='paused', control_state='paused', report=$2::jsonb, pause_reason=$3, failure=NULL
 		 WHERE id=$1::uuid AND status='running'`,
 		runID, string(report), pauseReason)
 	if err != nil {
@@ -121,19 +163,20 @@ func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCa
 	var updated Run
 	err = tx.QueryRow(ctx,
 		`UPDATE review_runs
-		 SET status = 'running',
+		 SET status = 'running', control_state = 'active', generation = generation + 1,
 		     pause_reason = '',
 		     failure = NULL,
 		     max_calls = CASE WHEN $3 THEN 0 WHEN max_calls > 0 THEN max_calls + $4 ELSE 0 END,
 		     max_tokens = CASE WHEN $3 THEN 0 WHEN max_tokens > 0 THEN max_tokens + $5 ELSE 0 END
 		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
+		   AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = review_runs.id)
 		 RETURNING id::text, status, focus, max_calls, max_tokens, pause_reason,
 		           composed_goal, prior_findings, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
-		           started_at, finished_at`,
+		           started_at, finished_at, generation, control_state`,
 		runID, scanID, unlimited, addCalls, addTokens,
 	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
 		&updated.ComposedGoal, &updated.PriorFindings, &updated.SnapshotDigest, &updated.Model, &updated.Report,
-		&updated.StartedAt, &updated.FinishedAt)
+		&updated.StartedAt, &updated.FinishedAt, &updated.Generation, &updated.ControlState)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -170,8 +213,9 @@ func (s *Store) FinalizePausedRun(ctx context.Context, scanID, runID string) (Ru
 	var report []byte
 	err = tx.QueryRow(ctx,
 		`UPDATE review_runs
-		 SET status = 'completed', pause_reason = '', failure = NULL, finished_at = now()
+		 SET status = 'completed', control_state = 'active', pause_reason = '', failure = NULL, finished_at = now()
 		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
+		   AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = review_runs.id)
 		 RETURNING COALESCE(report, '{}'::jsonb)`,
 		runID, scanID,
 	).Scan(&report)
@@ -202,7 +246,8 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text FROM review_runs WHERE status='running'`)
+		`SELECT r.id::text FROM review_runs r WHERE r.status='running'
+		 AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = r.id AND w.generation = r.generation)`)
 	if err != nil {
 		return nil, fmt.Errorf("find interrupted runs: %w", err)
 	}

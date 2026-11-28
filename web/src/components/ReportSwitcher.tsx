@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Collapse, Dropdown, Empty, Input, Skeleton, Switch, Tabs, Tooltip } from 'antd';
+import { Alert, App as AntApp, Button, Collapse, Dropdown, Empty, Input, Skeleton, Switch, Tabs, Tooltip } from 'antd';
 import {
   DownloadOutlined,
   DownOutlined,
@@ -11,16 +11,25 @@ import {
 import {
   ApiError,
   browseSnapshotFile,
+  getEvidence,
   getReport,
   listSnapshotFiles,
   type CandidateAnnotation,
   type CoverageFile,
+  type ProbeReportBody,
   type RunReport,
   type ScanRun,
   type SnapshotFile,
 } from '../api';
 import { formatTime, stopReasonLabels } from '../format';
-import { coverageRoleLabel, coverageStatusView, modelCallPurposeLabels, modelCallStatusView, runStatusView } from '../status';
+import {
+  controlStateViewMap,
+  coverageRoleLabel,
+  coverageStatusView,
+  modelCallPurposeLabels,
+  modelCallStatusView,
+  runStatusView,
+} from '../status';
 import { CopyButton } from './CopyButton';
 import { SnapshotCodeViewer } from './EvidenceCode';
 import { StatusChip } from './StatusChip';
@@ -346,13 +355,121 @@ export function ReportSwitcher({
 
   const run = report.run;
   const rep = run.report;
+  const currentRun = runs.find((item) => item.id === runId);
+  const workItems = currentRun?.work_items ?? [];
+  const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
+
   if (!rep) {
-    let description = '该运行没有已保存的报告';
-    if (run.status === 'running') description = '审查进行中，报告尚未保存';
-    else if (run.failure) description = `审查失败：${run.failure}`;
+    const runView = runStatusView(run.status, run.control_state);
+    const fallbackTab: 'calls' | 'code' = tab === 'code' ? 'code' : 'calls';
     return (
-      <div className="ms-canvas-empty">
-        <Empty description={description} />
+      <div className="ms-audit-canvas">
+        <div className="ms-report-topbar">
+          <div className="ms-report-topbar-main">
+            <span className="ms-report-goal" title={goal || undefined}>{goal || '全面安全审查'}</span>
+            <span className="ms-report-id ms-mono" title={`运行编号 ${runId}`}>
+              #{runId.slice(0, 8)}<CopyButton text={runId} label="复制运行编号" />
+            </span>
+            {(run.generation > 1 || workItems.length > 0) && (
+              <span className="ms-badge ms-mono">第 {run.generation} 代</span>
+            )}
+          </div>
+          <div className="ms-report-topbar-status">
+            <StatusChip view={runView} />
+            <Button size="small" icon={<DownloadOutlined />} href={`${downloadBase}.json`} download>
+              JSON
+            </Button>
+            {onToggleMaximize && (
+              <Tooltip title={maximized ? '恢复双栏' : '全屏查看'}>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                  onClick={onToggleMaximize}
+                  aria-label={maximized ? '恢复双栏' : '全屏查看'}
+                />
+              </Tooltip>
+            )}
+          </div>
+        </div>
+
+        <Tabs
+          className="ms-report-tabs ms-canvas-tabs"
+          activeKey={fallbackTab}
+          onChange={(key) => setTab(key as ReportTab)}
+          size="small"
+          items={[
+            {
+              key: 'calls',
+              label: workItems.length > 0 ? `执行明细 (${workItems.length} 项)` : '执行明细',
+              children: (
+                <div className="ms-canvas-scroll">
+                  {run.probe_report ? (
+                    <ProbeReportPanel
+                      probe={run.probe_report}
+                      scanId={scanId}
+                      runId={runId}
+                      onInspect={setTarget}
+                    />
+                  ) : run.control_state === 'cancelled' ? (
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="本次运行已取消"
+                      description={run.failure || '未完成的工作项已取消，已完成的结果与事件保留备查。'}
+                    />
+                  ) : run.status === 'failed' ? (
+                    <Alert
+                      type="error"
+                      showIcon
+                      message="运行以失败结束"
+                      description={run.failure || '该运行没有已保存的报告。'}
+                    />
+                  ) : run.status !== 'paused' ? (
+                    <Empty description={run.status === 'running' ? '审查进行中，报告尚未保存' : '该运行没有已保存的报告'} />
+                  ) : null}
+                  {currentTarget && (
+                    <div className="ms-triage-inspector-pane">
+                      <InlineCodeInspector
+                        scanId={scanId}
+                        target={currentTarget}
+                        onClose={() => setTarget(null)}
+                      />
+                    </div>
+                  )}
+                  <div className="ms-detail-panel">
+                    <ExecutionTimeline
+                      events={events}
+                      workItems={workItems}
+                      generation={run.generation}
+                      controlState={run.control_state}
+                    />
+                  </div>
+                  <RunPanel report={report} runs={runs} />
+                  {report.model_calls.length > 0 && <CallsPanel report={report} />}
+                </div>
+              ),
+            },
+            {
+              key: 'code',
+              label: '源码浏览',
+              children: (
+                <div className="ms-canvas-code-tab">
+                  <SnapshotBrowserPane
+                    scanId={scanId}
+                    selectedPath={currentTarget?.path}
+                    highlightRange={
+                      currentTarget?.start !== undefined && currentTarget?.end !== undefined
+                        ? { start: currentTarget.start, end: currentTarget.end }
+                        : undefined
+                    }
+                    onSelectPath={(path) => setTarget({ path })}
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
       </div>
     );
   }
@@ -369,7 +486,6 @@ export function ReportSwitcher({
   const coverageLabel = coverageFiles.length > 0
     ? `${coverageRead}/${coverageFiles.length}`
     : `${rep.coverage.files_read?.length ?? 0}`;
-  const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
 
   const candidatePaths = new Set(rep.candidates.flatMap((item) => [
     item.location.path,
@@ -510,11 +626,21 @@ export function ReportSwitcher({
           <Collapse
             size="small"
             className="ms-detail-collapse"
+            defaultActiveKey={workItems.length > 0 ? ['timeline'] : undefined}
             items={[
               {
                 key: 'timeline',
-                label: `执行时间线（${events.length} 条）`,
-                children: <ExecutionTimeline events={events} />,
+                label: workItems.length > 0
+                  ? `执行时间线（${workItems.length} 项 · ${events.length} 条事件）`
+                  : `执行时间线（${events.length} 条）`,
+                children: (
+                  <ExecutionTimeline
+                    events={events}
+                    workItems={workItems}
+                    generation={run.generation}
+                    controlState={run.control_state}
+                  />
+                ),
               },
               {
                 key: 'annotations',
@@ -611,13 +737,110 @@ function CoverageTable({ files }: { files: CoverageFile[] }) {
   );
 }
 
-function RunMeta({ run, stopReason }: { run: RunReport['run']; stopReason: string }) {
+const probeStatusLabels: Record<string, string> = {
+  source_read: '源码核对一致',
+  source_changed: '源码摘要不一致',
+};
+
+const probeDecisionLabels: Record<string, string> = {
+  needs_review: '需进一步复核',
+  no_issue_in_range: '区间内未见问题',
+  insufficient: '上下文不足',
+};
+
+function ProbeReportPanel({
+  probe,
+  scanId,
+  runId,
+  onInspect,
+}: {
+  probe: ProbeReportBody;
+  scanId: string;
+  runId: string;
+  onInspect: (target: CodeInspectionTarget) => void;
+}) {
+  const { message } = AntApp.useApp();
+  const [loadingId, setLoadingId] = useState<string | null>(null);
+
+  const openEvidence = async (evidenceId: string) => {
+    setLoadingId(evidenceId);
+    try {
+      const detail = await getEvidence(scanId, runId, evidenceId);
+      onInspect({
+        path: detail.path,
+        start: detail.start,
+        end: detail.end,
+        evidenceId,
+        evidenceDetail: detail,
+        reference: {
+          path: detail.path,
+          start: detail.start,
+          end: detail.end,
+          evidence_id: evidenceId,
+        },
+      });
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '证据读取失败');
+    } finally {
+      setLoadingId(null);
+    }
+  };
+
+  return (
+    <div className="ms-detail-panel">
+      <p className="ms-chat-meta">
+        {probe.kind === 'source-review' ? '指定区间独立复核' : '无模型源码读取诊断'}
+        {' · '}共 {probe.checks.length} 项
+      </p>
+      <table className="ms-detail-table">
+        <thead>
+          <tr><th>工作项</th><th>文件</th><th>核对状态</th><th>复核结论</th><th>证据</th></tr>
+        </thead>
+        <tbody>
+          {probe.checks.map((item) => {
+            const rev = item.verification_review;
+            const assess = rev.model_assessment;
+            const assessText = assess
+              ? assess.reason === 'prior_result_unavailable'
+                ? '原模型回复不可用'
+                : `${probeDecisionLabels[assess.decision] ?? assess.decision}${assess.line > 0 ? ` · 第 ${assess.line} 行` : ''}`
+              : '—';
+            return (
+              <tr key={`${rev.work_id}:${item.path}`}>
+                <td className="ms-mono">{rev.work_id || '—'}</td>
+                <td className="ms-mono ms-detail-ellipsis" title={item.path}>{item.path}</td>
+                <td>{probeStatusLabels[rev.status] ?? rev.status}</td>
+                <td>{assessText}</td>
+                <td>
+                  {rev.evidence_id ? (
+                    <Button
+                      type="link"
+                      size="small"
+                      loading={loadingId === rev.evidence_id}
+                      onClick={() => void openEvidence(rev.evidence_id)}
+                    >
+                      查看证据
+                    </Button>
+                  ) : '—'}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function RunMeta({ run, stopReason }: { run: RunReport['run']; stopReason?: string }) {
   return (
     <dl className="ms-meta-list">
       <div><dt>运行编号</dt><dd className="ms-mono">{run.id}<CopyButton text={run.id} label="复制运行编号" /></dd></div>
-      <div><dt>状态</dt><dd>{runStatusView(run.status).label}</dd></div>
+      <div><dt>状态</dt><dd>{runStatusView(run.status, run.control_state).label}</dd></div>
+      <div><dt>任务代次</dt><dd className="ms-mono">第 {run.generation} 代</dd></div>
+      <div><dt>控制状态</dt><dd><StatusChip view={controlStateViewMap[run.control_state]} /></dd></div>
       <div><dt>模型</dt><dd className="ms-mono">{run.model}</dd></div>
-      <div><dt>停止原因</dt><dd>{stopReasonLabels[stopReason] ?? stopReason}</dd></div>
+      {stopReason && <div><dt>停止原因</dt><dd>{stopReasonLabels[stopReason] ?? stopReason}</dd></div>}
       <div><dt>开始时间</dt><dd className="ms-mono">{formatTime(run.started_at)}</dd></div>
       {run.finished_at && <div><dt>结束时间</dt><dd className="ms-mono">{formatTime(run.finished_at)}</dd></div>}
       {run.failure && <div><dt>失败原因</dt><dd>{run.failure}</dd></div>}
@@ -629,17 +852,18 @@ function RunPanel({ report, runs }: { report: RunReport; runs: ScanRun[] }) {
   const run = report.run;
   return (
     <div className="ms-detail-panel">
-      <RunMeta run={run} stopReason={run.report!.stop_reason} />
+      <RunMeta run={run} stopReason={run.report?.stop_reason} />
       {runs.length > 0 && (
         <table className="ms-detail-table">
           <thead>
-            <tr><th>运行</th><th>状态</th><th>重点</th><th>开始时间</th></tr>
+            <tr><th>运行</th><th>状态</th><th>代次</th><th>重点</th><th>开始时间</th></tr>
           </thead>
           <tbody>
             {runs.map((item) => (
               <tr key={item.id} className={item.id === run.id ? 'is-current' : undefined}>
                 <td className="ms-mono">{item.id.slice(0, 8)}</td>
-                <td>{runStatusView(item.status).label}</td>
+                <td>{runStatusView(item.status, item.control_state).label}</td>
+                <td className="ms-mono">第 {item.generation} 代</td>
                 <td className="ms-detail-ellipsis" title={item.focus}>{item.focus || '—'}</td>
                 <td className="ms-mono">{formatTime(item.started_at)}</td>
               </tr>

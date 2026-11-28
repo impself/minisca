@@ -324,7 +324,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID, "executor-identity", false, nil, &atomic.Bool{})
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
-	host, err := workerhost.Start(workerhost.Config{
+	host, err := workerhost.Start(ctx, workerhost.Config{
 		PythonPath: python, WorkDir: service.DataDir,
 		StartTimeout: time.Second, RequestTimeout: time.Second,
 	}, executorID, imported.Task.ID, *imported.Task.SourceDigest, "run", imported.Task.Goal, runID,
@@ -391,7 +391,7 @@ func exitedWorker(t *testing.T, scanID, digest, runID string) *workerhost.Host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host, err := workerhost.Start(workerhost.Config{
+	host, err := workerhost.Start(t.Context(), workerhost.Config{
 		PythonPath: python, WorkDir: t.TempDir(),
 		StartTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
 		Args: []string{"-c", handshakeOnlyScript},

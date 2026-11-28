@@ -3,10 +3,12 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -28,9 +30,14 @@ type DatabaseConfig struct {
 	DSN string `json:"dsn"`
 }
 
+type RedisConfig struct {
+	Addr string `json:"addr"`
+}
+
 type Config struct {
 	LLM      LLMConfig      `json:"llm"`
 	Database DatabaseConfig `json:"database"`
+	Redis    RedisConfig    `json:"redis"`
 }
 
 // Path returns the config file path: env MINISCA_CONFIG (explicit override),
@@ -114,6 +121,16 @@ func (c Config) ResolveDSN() string {
 		return v
 	}
 	return c.Database.DSN
+}
+
+func (c Config) ResolveRedisAddr() (string, error) {
+	addr := cmp.Or(env("MINISCA_REDIS_ADDR"), strings.TrimSpace(c.Redis.Addr))
+	host, port, err := net.SplitHostPort(addr)
+	n, portErr := strconv.Atoi(port)
+	if err != nil || host == "" || portErr != nil || n < 1 || n > 65535 {
+		return "", errors.New("redis.addr or MINISCA_REDIS_ADDR must specify host:port")
+	}
+	return addr, nil
 }
 
 // env returns a trimmed env var; empty string means "not set".

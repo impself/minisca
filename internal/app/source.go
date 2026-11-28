@@ -17,8 +17,13 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 	if err != nil {
 		return nil, err
 	}
+	coveragePath := filepath.Join(s.DataDir, "tasks", taskID, "coverage.json")
+	return openSourceTools(details, scope, coveragePath)
+}
+
+func openSourceTools(details TaskDetails, scope tools.Scope, coveragePath string) (*tools.Service, error) {
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil {
-		return nil, fmt.Errorf("任务 %s 的源码尚未就绪", taskID)
+		return nil, fmt.Errorf("任务 %s 的源码尚未就绪", details.Task.ID)
 	}
 	if len(details.Task.AnalyzePaths) > 0 {
 		scope.Analyze = details.Task.AnalyzePaths
@@ -28,8 +33,6 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 	if err != nil {
 		return nil, err
 	}
-	// 读取记录随任务目录持久化：查询工具的覆盖跨进程累积。
-	coveragePath := filepath.Join(s.DataDir, "tasks", taskID, "coverage.json")
 	service, err := tools.NewService(root, details.Files, scope, coveragePath)
 	if err != nil {
 		_ = root.Close()

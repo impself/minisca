@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Input, Segmented, Spin, Tabs, Tooltip } from 'antd';
+import { Alert, App as AntApp, Button, Input, Segmented, Spin, Tabs, Tooltip } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -25,6 +25,7 @@ import { presetIcon } from '../presets';
 import {
   ApiError,
   cancelRun,
+  controlScanFlow,
   createSampleScan,
   listSkills,
   listTools,
@@ -34,11 +35,13 @@ import {
   stopPausedRun,
   type Project,
   type RunBudgetOption,
+  type RunControlState,
   type ScanDetail,
   type ScanItem,
   type ScanRun,
   type Skill,
   type ToolInfo,
+  type WorkItem,
 } from '../api';
 import { CopyButton } from './CopyButton';
 import type { CodeInspectionTarget } from './ReportView';
@@ -49,7 +52,7 @@ import { ReasoningBlock } from './ReasoningBlock';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type LiveThinkingMsg, type ScanEventMsg } from '../events';
 import { type QueuedFollowUp } from '../followUpQueue';
-import { eventTone, runStatusView } from '../status';
+import { runStateKey, runStatusView, scanEventView } from '../status';
 import type { SendKey } from './SettingsPanel';
 
 export interface CarriedDraft {
@@ -74,6 +77,8 @@ interface ChatWorkspaceProps {
   onCanvasOpenChange: (open: boolean) => void;
   canvasTab: ReportTab;
   onCanvasTabChange: (tab: ReportTab) => void;
+  /** 顶栏外部入口要求显示右栏画布时递增（用于窄屏从「分析过程」切至画布）。 */
+  canvasFocusSignal?: number;
   carriedDraft?: CarriedDraft | null;
   onConsumeCarriedDraft?: () => void;
   onSubmitted: (scanId: string, carry?: { prompt: string; skillIds: string[] }) => void;
@@ -81,6 +86,7 @@ interface ChatWorkspaceProps {
   onAgentSubmitted: (id: string) => void;
   onNewScan: () => void;
   onRefreshDetail: () => void;
+  onRefreshScans?: () => void;
   onOpenTools?: () => void;
   queuedFollowUps?: QueuedFollowUp[];
   dispatchingQueueId?: string;
@@ -95,17 +101,6 @@ const importStatusText = {
   ready: '代码快照',
   failed: '源码导入失败',
 } as const;
-
-const eventLabels: Record<string, string> = {
-  'import.started': '导入开始',
-  'import.completed': '导入完成',
-  'import.failed': '导入失败',
-  'scan.failed': '启动审查失败',
-  'run.paused': '已达预算上限，等待确认',
-  'run.resumed': '已恢复审查',
-  'run.finished': '审查完成',
-  'run.failed': '审查中断',
-};
 
 const roundStatusLabels: Record<string, string> = {
   ok: '进行中',
@@ -222,12 +217,14 @@ export function ChatWorkspace({
   onCanvasOpenChange,
   canvasTab,
   onCanvasTabChange,
+  canvasFocusSignal = 0,
   carriedDraft,
   onConsumeCarriedDraft,
   onSubmitted,
   onAgentSubmitted,
   onNewScan,
   onRefreshDetail,
+  onRefreshScans,
   onOpenTools,
   queuedFollowUps = [],
   dispatchingQueueId,
@@ -236,6 +233,7 @@ export function ChatWorkspace({
   onRetryQueuedFollowUp,
   onClearQueuedFollowUps,
 }: ChatWorkspaceProps) {
+  const { message } = AntApp.useApp();
   const [prompt, setPrompt] = useState('');
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
@@ -270,6 +268,14 @@ export function ChatWorkspace({
   const [inspectTarget, setInspectTarget] = useState<CodeInspectionTarget | null>(null);
   const [compactPane, setCompactPane] = useState<'stream' | 'canvas'>('stream');
   const [compactMode, setCompactMode] = useState(() => matchMedia('(max-width: 1120px)').matches);
+  const lastCanvasFocusSignal = useRef(canvasFocusSignal);
+
+  useEffect(() => {
+    if (canvasFocusSignal !== lastCanvasFocusSignal.current) {
+      lastCanvasFocusSignal.current = canvasFocusSignal;
+      setCompactPane('canvas');
+    }
+  }, [canvasFocusSignal]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -532,42 +538,81 @@ export function ChatWorkspace({
   // 范围草稿（分析对象/禁止读取）只随 ZIP 提交生效，样例入口会静默忽略它。
   const sampleDisabled = hasAttachment || sampleLoading !== null || hasScopeDraft;
   const runningRun = detail?.runs.find((run) => run.status === 'running') ?? null;
+  const runningIsScanFlow = Boolean(runningRun && runningRun.work_items.length > 0);
   const runInProgress = Boolean(runningRun);
-  const runPaused = Boolean(detail?.runs.some((run) => run.status === 'paused'));
+  const pausedRun = detail?.runs.find((run) => run.status === 'paused') ?? null;
   const composerBlocked = !detail
     ? undefined
     : detail.import_status !== 'ready'
       ? '源码尚未就绪，暂不能补充重点'
-      : runPaused
-        ? detail.runs.some((run) => run.status === 'paused' && run.pause_reason === 'user_paused')
-          ? '当前审查已暂停，请先在右侧选择继续或结束'
-          : '当前审查因预算上限暂停，请先在右侧选择继续或结束'
+      : pausedRun
+        ? pausedRun.work_items.length > 0
+          ? '当前审查已暂停，请先在右侧选择继续执行或取消运行'
+          : pausedRun.pause_reason === 'user_paused'
+            ? '当前审查已暂停，请先在右侧选择继续或结束'
+            : '当前审查因预算上限暂停，请先在右侧选择继续或结束'
         : undefined;
 
-  const handleCancelRunning = async (runId: string) => {
+  // ScanFlow 运行的工作项状态在 Worker 进程间推进，不逐项写入 SSE；仅在当前查看
+  // 进行中的 ScanFlow 运行且页面可见时做只读刷新，非 ScanFlow 或已结束运行零轮询。
+  useEffect(() => {
+    if (!runningIsScanFlow) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        refreshRef.current();
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [runningIsScanFlow, scanId]);
+
+  const handleCancelRunning = async (run: ScanRun) => {
     if (!detail || stoppingRunId) return;
-    setStoppingRunId(runId);
+    setStoppingRunId(run.id);
     try {
-      await cancelRun(detail.id, runId);
+      if (run.work_items.length > 0) {
+        await controlScanFlow(detail.id, {
+          run_id: run.id,
+          generation: run.generation,
+          action: 'cancel',
+        });
+      } else {
+        await cancelRun(detail.id, run.id);
+      }
       setLiveThinking(null);
-      await onRefreshDetail();
-    } catch {
-      // 忽略已结束等竞态错误，刷新以同步最新状态。
-      await onRefreshDetail();
+      onRefreshDetail();
+      onRefreshScans?.();
+    } catch (err) {
+      if (err instanceof ApiError && err.message) {
+        message.error(err.message);
+      }
+      onRefreshDetail();
     } finally {
       setStoppingRunId(null);
     }
   };
 
-  const handlePauseRunning = async (runId: string) => {
+  const handlePauseRunning = async (run: ScanRun) => {
     if (!detail || pausingRunId) return;
-    setPausingRunId(runId);
+    setPausingRunId(run.id);
     try {
-      await pauseRun(detail.id, runId);
-    } catch {
-      // 暂停未被受理（如运行已结束）：复位并刷新，以实际状态为准。
+      if (run.work_items.length > 0) {
+        await controlScanFlow(detail.id, {
+          run_id: run.id,
+          generation: run.generation,
+          action: 'pause',
+        });
+        setPausingRunId(null);
+        onRefreshDetail();
+        onRefreshScans?.();
+        return;
+      }
+      await pauseRun(detail.id, run.id);
+    } catch (err) {
+      if (err instanceof ApiError && err.message) {
+        message.error(err.message);
+      }
       setPausingRunId(null);
-      await onRefreshDetail();
+      onRefreshDetail();
     }
   };
 
@@ -613,7 +658,7 @@ export function ChatWorkspace({
     document.addEventListener('mouseup', onUp);
   };
 
-  if (loading || detailError) {
+  if (loading || (detailError && !detail)) {
     return (
       <div className="ms-chat-state">
         {loading ? (
@@ -791,16 +836,21 @@ export function ChatWorkspace({
     }
   }
 
+  const selectedRunEvents = selectedRun
+    ? [...scanLevelEvents, ...(eventsByRunId.get(selectedRun.id) ?? [])].sort((a, b) => a.seq - b.seq)
+    : scanLevelEvents;
+
   const renderStreamEvent = (event: ScanEventMsg) => {
     if (event.type !== 'run.round') {
+      const view = scanEventView(event);
+      const gen = typeof event.payload.generation === 'number' ? `第 ${event.payload.generation} 代` : '';
       return (
         <li key={event.seq} className="ms-milestone-event">
           <span className="ms-mono ms-event-seq">#{event.seq}</span>
-          <span className={`ms-event-chip${eventTone[event.type] ? ` ms-event-chip--${eventTone[event.type]}` : ''}`}>
-            {event.type === 'run.paused' && event.payload.reason === 'user_paused'
-              ? '已手动暂停，进度已保存'
-              : (eventLabels[event.type] ?? event.type)}
+          <span className={`ms-event-chip ms-event-chip--${view.tone}`}>
+            {view.label}
           </span>
+          {gen && <span className="ms-milestone-detail ms-mono">{gen}</span>}
           <time className="ms-mono" title={formatTime(event.createdAt)}>{formatClock(new Date(event.createdAt))}</time>
         </li>
       );
@@ -868,6 +918,16 @@ export function ChatWorkspace({
 
   return (
     <div className="ms-workbench">
+      {detailError && (
+        <Alert
+          type="warning"
+          showIcon
+          banner
+          message="状态待更新"
+          description={detailError}
+          action={<Button size="small" onClick={onRefreshDetail}>重试</Button>}
+        />
+      )}
       {compactMode && canShowCanvas && (
         <div className="ms-compact-bar">
           <Segmented
@@ -996,9 +1056,11 @@ export function ChatWorkspace({
                 ) : (
                   chronologicalRuns.map((run, idx) => {
                     const runNumber = idx + 1;
-                    const status = runStatusView(run.status);
+                    const status = runStatusView(run.status, run.control_state);
+                    const stateKey = runStateKey(run.status, run.control_state);
                     const isSelected = selectedRun?.id === run.id;
                     const isRunning = run.status === 'running';
+                    const workDone = run.work_items.filter((item) => item.status === 'succeeded').length;
                     const runEvents = eventsByRunId.get(run.id) ?? [];
                     const defaultOpen = isRunning || isSelected;
                     const isExpanded = expandedRuns[run.id] ?? defaultOpen;
@@ -1034,16 +1096,23 @@ export function ChatWorkspace({
                         >
                           <div className="ms-run-artifact-head">
                             <span className="ms-run-index">第 {runNumber} 次审查</span>
-                            <span className={`ms-run-status ms-run-status--${run.status}`}>
+                            <span className={`ms-run-status ms-run-status--${stateKey}`}>
                               {isRunning && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
                             </span>
+                            {run.generation > 1 && <span className="ms-run-gen ms-mono">第 {run.generation} 代</span>}
                             <time className="ms-mono">{formatClock(new Date(run.started_at))}</time>
                           </div>
                           <div className="ms-run-artifact-sub">
-                            <span>{run.focus?.trim() ? `重点：${run.focus.trim()}` : '全量默认审查'}</span>
+                            <span>
+                              {run.focus?.trim()
+                                ? `重点：${run.focus.trim()}`
+                                : run.work_items.length > 0
+                                  ? `工作项 ${workDone}/${run.work_items.length} 已完成`
+                                  : '全量默认审查'}
+                            </span>
                             <span className="ms-run-artifact-cta">
-                              {isRunning ? '查看进度' : '查看报告'}
+                              {isRunning ? '查看进度' : '查看详情'}
                             </span>
                           </div>
                         </button>
@@ -1189,10 +1258,15 @@ export function ChatWorkspace({
                 focusSignal={focusSignal}
                 restoreOptions={restoredComposerOptions}
                 queueMode={runInProgress}
-                onStopRunning={runningRun ? () => void handleCancelRunning(runningRun.id) : undefined}
+                onStopRunning={runningRun ? () => void handleCancelRunning(runningRun) : undefined}
                 stoppingRunning={Boolean(runningRun && stoppingRunId === runningRun.id)}
-                onPauseRunning={runningRun ? () => void handlePauseRunning(runningRun.id) : undefined}
+                stopLabel={runningIsScanFlow ? '取消' : '停止'}
+                stopTooltip={runningIsScanFlow ? '取消当前审查并终止未完成工作项' : '立即停止当前审查'}
+                onPauseRunning={runningRun ? () => void handlePauseRunning(runningRun) : undefined}
                 pausingRunning={Boolean(runningRun && pausingRunId === runningRun.id)}
+                pauseTooltip={runningIsScanFlow
+                  ? '暂停当前审查（保留已提交工作项结果，恢复时进入新代次）'
+                  : '当前轮次结束后暂停并保存进度，之后可继续审查'}
               />
             </div>
           </section>
@@ -1221,20 +1295,23 @@ export function ChatWorkspace({
           <section className="ms-workbench-right" aria-label="审查分诊与源码画布">
             {selectedRun?.status === 'paused' && (
               <PauseRunBanner
-                key={selectedRun.id}
+                key={`${selectedRun.id}:${selectedRun.generation}`}
                 scanId={detail.id}
                 run={selectedRun}
-                onUpdated={onRefreshDetail}
+                onUpdated={() => {
+                  onRefreshDetail();
+                  onRefreshScans?.();
+                }}
               />
             )}
             {selectedRun && selectedRun.status !== 'running' ? (
               <ReportSwitcher
-                key={`${selectedRun.id}:${selectedRun.status}`}
+                key={`${selectedRun.id}:${selectedRun.status}:${selectedRun.control_state}:${selectedRun.generation}`}
                 scanId={detail.id}
                 runId={selectedRun.id}
                 goal={detail.goal}
                 runs={detail.runs}
-                events={importEvents}
+                events={selectedRunEvents}
                 activeTab={canvasTab}
                 onTabChange={onCanvasTabChange}
                 inspectTarget={inspectTarget}
@@ -1249,7 +1326,12 @@ export function ChatWorkspace({
                 goal={detail.goal}
                 runNumber={activeRunNumber}
                 running={Boolean(selectedRun?.status === 'running')}
-                events={importEvents}
+                events={selectedRunEvents}
+                workItems={selectedRun?.work_items ?? []}
+                generation={selectedRun?.generation}
+                controlState={selectedRun?.control_state}
+                activeTab={canvasTab}
+                onTabChange={onCanvasTabChange}
                 inspectTarget={inspectTarget}
                 onInspectTarget={setInspectTarget}
                 maximized={canvasMaximized}
@@ -1270,6 +1352,11 @@ function LiveAuditCanvas({
   runNumber,
   running,
   events,
+  workItems,
+  generation,
+  controlState,
+  activeTab,
+  onTabChange,
   inspectTarget,
   onInspectTarget,
   maximized,
@@ -1280,12 +1367,25 @@ function LiveAuditCanvas({
   runNumber: number;
   running: boolean;
   events: ScanEventMsg[];
+  workItems: WorkItem[];
+  generation?: number;
+  controlState?: RunControlState;
+  activeTab: ReportTab;
+  onTabChange: (tab: ReportTab) => void;
   inspectTarget: CodeInspectionTarget | null;
   onInspectTarget: (target: CodeInspectionTarget | null) => void;
   maximized: boolean;
   onToggleMaximize: () => void;
 }) {
-  const [tab, setTab] = useState<'code' | 'timeline'>('code');
+  // 顶栏「查看代码包源码」和流内 read 动作通过上层 activeTab='code' 切到源码页；
+  // 初始默认态（list）下 ScanFlow 显示时间线、本地运行显示代码浏览。
+  const tab: 'code' | 'timeline' = activeTab === 'code'
+    ? 'code'
+    : activeTab === 'calls'
+      ? 'timeline'
+      : workItems.length > 0
+        ? 'timeline'
+        : 'code';
   const recentReadPaths = useMemo(() => {
     const set = new Set<string>();
     for (const ev of events) {
@@ -1296,6 +1396,10 @@ function LiveAuditCanvas({
     }
     return set;
   }, [events]);
+  const workDone = workItems.filter((item) => item.status === 'succeeded').length;
+  const timelineLabel = workItems.length > 0
+    ? `执行时间线 (${workDone}/${workItems.length} 项)`
+    : `执行记录 (${events.length})`;
 
   return (
     <div className="ms-audit-canvas">
@@ -1305,12 +1409,19 @@ function LiveAuditCanvas({
           {runNumber > 0 && (
             <span className="ms-badge">第 {runNumber} 次</span>
           )}
+          {generation !== undefined && (generation > 1 || workItems.length > 0) && (
+            <span className="ms-badge ms-mono">第 {generation} 代</span>
+          )}
         </div>
         <div className="ms-report-topbar-status">
           {running ? (
             <span className="ms-live-pill">
               <MsLoader kind="wave" label="分析中" />
-              <span>分析中（已读 {recentReadPaths.size} 文件）</span>
+              <span>
+                {workItems.length > 0
+                  ? `执行中（已完成 ${workDone}/${workItems.length} 项）`
+                  : `分析中（已读 ${recentReadPaths.size} 文件）`}
+              </span>
             </span>
           ) : (
             <span className="ms-badge">代码已就绪 · 等待开始</span>
@@ -1330,7 +1441,7 @@ function LiveAuditCanvas({
       <Tabs
         className="ms-report-tabs ms-canvas-tabs"
         activeKey={tab}
-        onChange={(k) => setTab(k as 'code' | 'timeline')}
+        onChange={(k) => onTabChange(k === 'code' ? 'code' : 'calls')}
         size="small"
         items={[
           {
@@ -1353,10 +1464,15 @@ function LiveAuditCanvas({
           },
           {
             key: 'timeline',
-            label: `执行记录 (${events.length})`,
+            label: timelineLabel,
             children: (
               <div className="ms-canvas-scroll">
-                <ExecutionTimeline events={events} />
+                <ExecutionTimeline
+                  events={events}
+                  workItems={workItems}
+                  generation={generation}
+                  controlState={controlState}
+                />
               </div>
             ),
           },
@@ -1366,7 +1482,8 @@ function LiveAuditCanvas({
   );
 }
 
-// PauseRunBanner 是暂停运行的确认条：预算耗尽时须追加额度，手动暂停时可直接继续。
+// PauseRunBanner 是暂停运行的确认条：ScanFlow 运行经控制接口按代次恢复或取消，
+// 本地运行按预算或检查点继续或结束。
 function PauseRunBanner({
   scanId,
   run,
@@ -1376,14 +1493,74 @@ function PauseRunBanner({
   run: ScanRun;
   onUpdated: () => void;
 }) {
+  const isScanFlow = run.work_items.length > 0;
   const showCallsInput = (run.max_calls ?? 0) > 0 || (run.max_tokens ?? 0) === 0;
   const showTokensInput = (run.max_tokens ?? 0) > 0 || (run.max_calls ?? 0) === 0;
   // 手动暂停时预算未必用尽，可以不追加额度直接继续。
   const userPaused = run.pause_reason === 'user_paused';
   const [addCalls, setAddCalls] = useState((run.max_calls ?? 0) > 0 ? '10' : '');
   const [addTokens, setAddTokens] = useState((run.max_tokens ?? 0) > 0 ? '100000' : '');
-  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'continue' | 'stop' | null>(null);
+  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'continue' | 'stop' | 'cancel' | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  const handleScanFlowAction = async (action: 'resume' | 'cancel') => {
+    setErr(null);
+    setBusy(action === 'resume' ? 'continue' : 'cancel');
+    try {
+      await controlScanFlow(scanId, {
+        run_id: run.id,
+        generation: run.generation,
+        action,
+      });
+      onUpdated();
+    } catch (error) {
+      setErr(error instanceof ApiError ? error.message : '操作失败，请刷新后重试');
+      onUpdated();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (isScanFlow) {
+    const doneCount = run.work_items.filter((item) => item.status === 'succeeded').length;
+    return (
+      <div className="ms-pause-banner" role="region" aria-label="任务暂停控制">
+        <div className="ms-pause-banner-head">
+          <span className="ms-pause-banner-title">
+            <PauseCircleOutlined />
+            已暂停（第 {run.generation} 代），已提交的工作项结果已保留
+          </span>
+          <span className="ms-pause-banner-meta ms-mono">
+            已完成 {doneCount}/{run.work_items.length} 项
+            {(run.used_calls ?? 0) > 0 ? ` · 调用 ${run.used_calls} 次` : ''}
+          </span>
+        </div>
+        <div className="ms-pause-banner-controls">
+          <div className="ms-pause-banner-actions">
+            <Button
+              type="primary"
+              size="small"
+              loading={busy === 'continue'}
+              disabled={busy !== null && busy !== 'continue'}
+              onClick={() => void handleScanFlowAction('resume')}
+            >
+              继续执行（第 {run.generation + 1} 代）
+            </Button>
+            <Button
+              size="small"
+              danger
+              loading={busy === 'cancel'}
+              disabled={busy !== null && busy !== 'cancel'}
+              onClick={() => void handleScanFlowAction('cancel')}
+            >
+              取消运行
+            </Button>
+          </div>
+        </div>
+        {err && <Alert type="error" showIcon message={err} />}
+      </div>
+    );
+  }
 
   const parseNonNeg = (raw: string, max: number) => {
     const n = Number.parseInt(raw.trim(), 10);

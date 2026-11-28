@@ -26,7 +26,7 @@ def main() -> int:
         pipeline_holder.append(pipeline)
         # 探针与调查循环都会阻塞等待应答；必须在 serve 线程之外执行，
         # 否则应答分派与执行体互相等待（死锁）。
-        if message.get("mode") in ("check", "run"):
+        if message.get("mode") in ("check", "run", "source_probe", "source_review"):
             threading.Thread(target=pipeline.handle_message,
                              args=(message,), daemon=True).start()
 

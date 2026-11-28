@@ -397,7 +397,7 @@ func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
 		30*time.Second, requestTimeout, runID, opts)
 }
 
-// CancelRun 手动中止正在运行的审查：先在数据库落为 failed 终态并写入 run.failed 事件，
+// CancelRun 手动中止正在运行的审查：先保存 failed 终态并写入 run.finished 事件，
 // 再清除实时思考状态并取消本进程在途的模型请求与 Python 子进程。
 func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.RunReportResult, error) {
 	if _, err := s.TaskDetails(ctx, taskID); err != nil {
@@ -410,8 +410,10 @@ func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.Ru
 	if run.Status != "running" {
 		return store.RunReportResult{}, ErrRunNotRunning
 	}
-	reason := "用户手动中止审查"
-	res, err := s.Store.FinishRunReport(ctx, runID, "failed", []byte("{}"), &reason)
+	res, err := s.Store.CancelRunReport(ctx, taskID, runID)
+	if errors.Is(err, store.ErrRunControlConflict) {
+		return store.RunReportResult{}, ErrRunNotRunning
+	}
 	if err != nil {
 		return store.RunReportResult{}, err
 	}

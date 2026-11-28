@@ -1,0 +1,21 @@
+# 仅保留构建 Go Worker 二进制与 Python Agent 环境所需的最小上下文，
+# 严禁将本地密钥、运行数据或前端依赖打入镜像。
+.git
+.env
+.env.*
+!.env.example
+config.json
+data
+web
+eval
+samples
+docs
+rules
+benchmarks
+audit
+openCode
+*.exe
+*.zip
+agent/.venv
+agent/**/__pycache__
+agent/**/*.pyc

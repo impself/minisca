@@ -3,7 +3,7 @@ import json
 from . import context_selector, protocol
 
 REPORT_FORMAT_VERSION = "2"
-MAX_MODEL_ROUNDS = 4  # 单会话调查轮次上限；调用登记与预算控制由 Go modelgate 管理
+MAX_MODEL_ROUNDS = 10  # 单会话调查轮次上限；调用登记与预算控制由 Go modelgate 管理
 # 两种暂停原因走同一条检查点续跑路径：预算耗尽由 Go 准入拒绝，用户暂停由 Go
 # 在登记暂停后拒绝下一次模型请求。
 PAUSE_REASONS = ("budget_exhausted", "user_paused")

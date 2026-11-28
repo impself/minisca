@@ -52,6 +52,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/scans/:id/runs/:run_id/stop", limitBody(), a.stopPausedRun)
 	r.POST("/api/scans/:id/runs/:run_id/pause", limitBody(), a.pauseRunningRun)
 	r.POST("/api/scans/:id/runs/:run_id/cancel", limitBody(), a.cancelRunningRun)
+	r.POST("/api/scans/:id/controls", limitSmallBody(), a.controlScanFlow)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id/files", a.listSnapshotFiles)
 	r.GET("/api/scans/:id/file", a.browseSnapshotFile)
@@ -90,6 +91,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/scans/:id/project", limitSmallBody(), a.setTaskProject)
 	r.GET("/api/findings", a.listFindings)
 	r.GET("/api/usage", a.usageSummary)
+	r.GET("/metrics", a.scanFlowMetrics)
 	serveStatic(r)
 	return r
 }
@@ -199,17 +201,33 @@ func (a api) runReport(c *gin.Context) {
 	c.Data(http.StatusOK, "application/json; charset=utf-8", data)
 }
 
+type workItemView struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	WorkKey     string    `json:"work_key"`
+	Generation  int       `json:"generation"`
+	Status      string    `json:"status"`
+	PendingDeps int       `json:"pending_deps"`
+	Attempt     int       `json:"attempt"`
+	MaxAttempts int       `json:"max_attempts"`
+	OwnerID     *string   `json:"owner_id,omitzero"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type runItem struct {
-	ID          string     `json:"id"`
-	Status      string     `json:"status"`
-	Focus       string     `json:"focus,omitzero"`
-	MaxCalls    int        `json:"max_calls,omitzero"`
-	MaxTokens   int        `json:"max_tokens,omitzero"`
-	UsedCalls   int        `json:"used_calls,omitzero"`
-	UsedTokens  int        `json:"used_tokens,omitzero"`
-	PauseReason string     `json:"pause_reason,omitzero"`
-	StartedAt   time.Time  `json:"started_at"`
-	FinishedAt  *time.Time `json:"finished_at,omitzero"`
+	ID           string         `json:"id"`
+	Status       string         `json:"status"`
+	Generation   int            `json:"generation"`
+	ControlState string         `json:"control_state"`
+	Focus        string         `json:"focus,omitzero"`
+	MaxCalls     int            `json:"max_calls,omitzero"`
+	MaxTokens    int            `json:"max_tokens,omitzero"`
+	UsedCalls    int            `json:"used_calls,omitzero"`
+	UsedTokens   int            `json:"used_tokens,omitzero"`
+	PauseReason  string         `json:"pause_reason,omitzero"`
+	WorkItems    []workItemView `json:"work_items,omitempty"`
+	StartedAt    time.Time      `json:"started_at"`
+	FinishedAt   *time.Time     `json:"finished_at,omitzero"`
 }
 
 type scanDetail struct {
@@ -264,11 +282,25 @@ func (a api) scanDetails(c *gin.Context) {
 		body.FileCount = len(details.Files)
 	}
 	for _, r := range runs {
+		var workItems []workItemView
+		if len(r.WorkItems) > 0 {
+			workItems = make([]workItemView, 0, len(r.WorkItems))
+			for _, w := range r.WorkItems {
+				workItems = append(workItems, workItemView{
+					ID: w.ID, Kind: w.Kind, WorkKey: w.WorkKey,
+					Generation: w.Generation, Status: w.Status,
+					PendingDeps: w.PendingDeps, Attempt: w.Attempt, MaxAttempts: w.MaxAttempts,
+					OwnerID: w.OwnerID, UpdatedAt: w.UpdatedAt,
+				})
+			}
+		}
 		body.Runs = append(body.Runs, runItem{
 			ID: r.ID, Status: r.Status, Focus: r.Focus,
+			Generation: r.Generation, ControlState: r.ControlState,
 			MaxCalls: r.MaxCalls, MaxTokens: r.MaxTokens,
 			UsedCalls: r.UsedCalls, UsedTokens: r.UsedTokens,
 			PauseReason: r.PauseReason,
+			WorkItems:   workItems,
 			StartedAt:   r.StartedAt, FinishedAt: r.FinishedAt,
 		})
 	}
@@ -374,6 +406,7 @@ func (a api) resumeScanRun(c *gin.Context) {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, runItem{
 			ID: updated.ID, Status: updated.Status, Focus: updated.Focus,
+			Generation: updated.Generation, ControlState: updated.ControlState,
 			MaxCalls: updated.MaxCalls, MaxTokens: updated.MaxTokens,
 			UsedCalls: updated.UsedCalls, UsedTokens: updated.UsedTokens,
 			PauseReason: updated.PauseReason,

@@ -75,11 +75,24 @@ func EstimateTokens(s string) int {
 // 实际使用的模型与配置编号，随调用落库供用量按实际归属汇总。同一
 // (scan, request_id) 幂等返回原 call_id；唯一索引兜底并发插入。
 func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
+	return s.authorize(ctx, s.pool, scanID, runID, requestID, purpose, inputTokens, modelName, modelProfileID)
+}
+
+// AuthorizeTx 将调用登记放在已经锁定执行资格的事务内。
+func (s *Service) AuthorizeTx(ctx context.Context, tx pgx.Tx, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
+	return s.authorize(ctx, tx, scanID, runID, requestID, purpose, inputTokens, modelName, modelProfileID)
+}
+
+type modelQuery interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (s *Service) authorize(ctx context.Context, db modelQuery, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
 	if !purposes[purpose] {
 		return Decision{}, fmt.Errorf("unknown purpose %q", purpose)
 	}
 	var prevID string
-	err := s.pool.QueryRow(ctx,
+	err := db.QueryRow(ctx,
 		`SELECT call_id::text FROM model_calls
 		 WHERE scan_id = $1::uuid AND request_id = $2`, scanID, requestID,
 	).Scan(&prevID)
@@ -96,7 +109,7 @@ func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpo
 		// usedTokens = 已确认用量 + 未确认调用的预留。回复完成但供应商未
 		// 返回 usage（Complete(nil,nil)）的调用同样按预留继续占用，只有
 		// 用量落库才释放。
-		if err := s.pool.QueryRow(ctx,
+		if err := db.QueryRow(ctx,
 			`SELECT count(*) FILTER (WHERE status IN ('authorized','sent','completed','unknown')),
 			        COALESCE(SUM(CASE
 			          WHEN status IN ('authorized','sent','unknown') THEN reserved_tokens
@@ -122,13 +135,13 @@ func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpo
 		}
 	}
 	var callID string
-	if err := s.pool.QueryRow(ctx,
+	if err := db.QueryRow(ctx,
 		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, reserved_tokens, model_name, model_profile_id)
 		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4, 'authorized', $5, $6, NULLIF($7, '')::uuid) RETURNING call_id::text`,
 		scanID, runID, requestID, purpose, reserved, modelName, modelProfileID).Scan(&callID); err != nil {
 		// 并发同编号由唯一索引兜底：插入冲突即回查已有记录，映射同一编号。
 		var prevID string
-		if qerr := s.pool.QueryRow(ctx,
+		if qerr := db.QueryRow(ctx,
 			`SELECT call_id::text FROM model_calls
 			 WHERE scan_id = $1::uuid AND request_id = $2`, scanID, requestID,
 		).Scan(&prevID); qerr == nil {

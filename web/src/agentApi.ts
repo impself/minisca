@@ -1,3 +1,5 @@
+import { ApiError, isObject, requireOk, responseError } from './api';
+
 export interface AgentSession {
   id: string;
   title: string;
@@ -45,42 +47,24 @@ interface AgentChatResult {
   replayed: boolean;
 }
 
-export class AgentApiError extends Error {
-  constructor(
-    public code: string,
-    message: string,
-    public status: number,
-  ) {
-    super(message);
-  }
-}
-
 async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(path, init);
   const body: unknown = await resp.json().catch(() => null);
   if (!resp.ok) {
-    const err = body as { error?: { code?: string; message?: string } } | null;
-    throw new AgentApiError(
-      err?.error?.code ?? 'unknown_error',
-      err?.error?.message ?? `请求失败（HTTP ${resp.status}）`,
-      resp.status,
-    );
+    throw responseError(resp, body, '请求失败');
   }
-  if (body === null || typeof body !== 'object') {
-    throw new AgentApiError('invalid_response', '响应格式无效', 0);
+  if (!isObject(body)) {
+    throw new ApiError('invalid_response', '响应格式无效', 0);
   }
   return body as T;
 }
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 function parseMessage(value: unknown): AgentMessage {
   if (!isObject(value) || typeof value.id !== 'string' || typeof value.session_id !== 'string'
     || typeof value.role !== 'string' || typeof value.content !== 'string'
     || typeof value.status !== 'string' || typeof value.created_at !== 'string'
     || typeof value.seq !== 'number') {
-    throw new AgentApiError('invalid_response', '消息字段无效', 0);
+    throw new ApiError('invalid_response', '消息字段无效', 0);
   }
   return {
     id: value.id,
@@ -103,7 +87,7 @@ export function createAgentSession(projectId?: string): Promise<AgentSession> {
     headers: { 'Content-Type': 'application/json' },
   }).then((body) => {
     if (typeof body.id !== 'string' || typeof body.title !== 'string') {
-      throw new AgentApiError('invalid_response', '会话响应无效', 0);
+      throw new ApiError('invalid_response', '会话响应无效', 0);
     }
     return body;
   });
@@ -114,7 +98,7 @@ export async function listAgentSessions(offset = 0, query = ''): Promise<{ sessi
   if (query) params.set('q', query);
   const body = await requestJSON<{ sessions?: unknown; total?: unknown }>(`/api/agent/sessions?${params}`);
   if (!Array.isArray(body.sessions) || typeof body.total !== 'number') {
-    throw new AgentApiError('invalid_response', '会话列表响应无效', 0);
+    throw new ApiError('invalid_response', '会话列表响应无效', 0);
   }
   return { sessions: body.sessions as AgentSession[], total: body.total };
 }
@@ -127,7 +111,7 @@ export async function getAgentSession(id: string): Promise<AgentDetail> {
   if (!isObject(session) || typeof session.id !== 'string' || typeof session.title !== 'string'
     || typeof session.created_at !== 'string' || typeof session.updated_at !== 'string'
     || !Array.isArray(body.messages) || !Array.isArray(body.model_calls)) {
-    throw new AgentApiError('invalid_response', '会话详情响应无效', 0);
+    throw new ApiError('invalid_response', '会话详情响应无效', 0);
   }
   const calls = body.model_calls as AgentModelCall[];
   const generating = body.generating === true || calls.some((call) => call.status === 'authorized');
@@ -156,7 +140,7 @@ export async function sendAgentMessage(id: string, content: string, requestId: s
     },
   );
   if (!isObject(body.message)) {
-    throw new AgentApiError('invalid_response', '消息响应无效', 0);
+    throw new ApiError('invalid_response', '消息响应无效', 0);
   }
   return { message: parseMessage(body.message), replayed: body.replayed === true };
 }
@@ -182,21 +166,16 @@ export async function sendAgentMessageStream(
   if (!resp.ok || contentType.includes('application/json')) {
     const body: unknown = await resp.json().catch(() => null);
     if (!resp.ok) {
-      const err = body as { error?: { code?: string; message?: string } } | null;
-      throw new AgentApiError(
-        err?.error?.code ?? 'unknown_error',
-        err?.error?.message ?? `请求失败（HTTP ${resp.status}）`,
-        resp.status,
-      );
+      throw responseError(resp, body, '请求失败');
     }
     if (!isObject(body) || !isObject(body.message)) {
-      throw new AgentApiError('invalid_response', '消息响应无效', 0);
+      throw new ApiError('invalid_response', '消息响应无效', 0);
     }
     return { message: parseMessage(body.message), replayed: body.replayed === true };
   }
 
   if (!resp.body) {
-    throw new AgentApiError('invalid_response', '浏览器不支持流式响应读取', 0);
+    throw new ApiError('invalid_response', '浏览器不支持流式响应读取', 0);
   }
 
   const reader = resp.body.getReader();
@@ -231,7 +210,7 @@ export async function sendAgentMessageStream(
         content: typeof parsed.content === 'string' ? parsed.content : undefined,
       });
     } else if (eventName === 'error') {
-      throw new AgentApiError(
+      throw new ApiError(
         typeof parsed.code === 'string' ? parsed.code : 'stream_error',
         typeof parsed.message === 'string' ? parsed.message : '流式请求失败',
         0,
@@ -261,15 +240,9 @@ export async function sendAgentMessageStream(
   }
 
   if (!finalResult) {
-    throw new AgentApiError('invalid_response', '流式响应提前结束，未收到完整结果', 0);
+    throw new ApiError('invalid_response', '流式响应提前结束，未收到完整结果', 0);
   }
   return finalResult;
-}
-
-function requireOk(body: unknown): void {
-  if (!isObject(body) || body.ok !== true) {
-    throw new AgentApiError('invalid_response', '响应缺少 ok=true', 0);
-  }
 }
 
 // stopAgentCall 停止会话在途的模型调用；已接收的部分回复照常保存。

@@ -51,6 +51,8 @@ func run(args []string) error {
 		}
 	case "serve":
 		return runServe(args[1:])
+	case "model-gateway":
+		return runModelGateway(args[1:])
 	case "worker":
 		if len(args) == 3 && args[1] == "retry" {
 			return runWorkerRetry(args[2])
@@ -102,6 +104,8 @@ func usage() {
   review show <runID>  导出报告、读取记录和调用用量
   serve [--addr 127.0.0.1:8080]
               启动本地 Web 服务，查询已保存的会话
+  model-gateway [--addr :8081]
+              启动供隔离 Worker 使用的受控内网模型转发网关
   agent check [--python <path>]
               启动真实 Python Agent 并验证 JSONL 握手
   worker [--id <Worker 编号>] [--python <path>]

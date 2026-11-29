@@ -23,8 +23,12 @@ x-worker: &worker-base
     - /app/data/agent-work:rw,noexec,nosuid,size=64m,uid=1000,gid=1000,mode=0755
     - /tmp:rw,noexec,nosuid,size=64m
   environment:
-    MINISCA_PG_DSN: "host=postgres port=5432 user=minisca password=${POSTGRES_PASSWORD:?cp .env.example to .env first} dbname=minisca sslmode=disable"
+    # Worker 使用最小权限数据库角色 minisca_worker（迁移 032 禁止读取 model_profiles 表）；
+    # 强制独立密码 WORKER_DB_PASSWORD，严禁回退使用管理员 POSTGRES_PASSWORD。
+    MINISCA_PG_DSN: "host=postgres port=5432 user=minisca_worker password=${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env (must differ from POSTGRES_PASSWORD)} dbname=minisca sslmode=disable"
     MINISCA_REDIS_ADDR: "redis:6379"
+    # 默认无模型容器模式：显式拒绝一切模型调用，绝不读取数据库模型配置。
+    MINISCA_LLM_MODE: "disabled"
   depends_on:
     postgres:
       condition: service_healthy
@@ -35,24 +39,34 @@ x-worker: &worker-base
 services:
   postgres:
     image: postgres:18
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'if [ -z "$${WORKER_DB_PASSWORD:-}" ] || [ "$${WORKER_DB_PASSWORD}" = "$${POSTGRES_PASSWORD:-}" ]; then echo "ERROR: WORKER_DB_PASSWORD must be set and differ from POSTGRES_PASSWORD" >&2; exit 1; fi; exec docker-entrypoint.sh "$$@"'
+      - --
+    command: ["postgres"]
     environment:
       POSTGRES_USER: minisca
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?cp .env.example to .env first}
       POSTGRES_DB: minisca
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env (must differ from POSTGRES_PASSWORD)}
     ports:
       - "5432:5432"
     volumes:
       # postgres:18 的 PGDATA 位于 /var/lib/postgresql/18/docker，镜像声明卷为
       # /var/lib/postgresql；挂到旧路径 /var/lib/postgresql/data 会生成匿名卷。
       - pgdata:/var/lib/postgresql
+      - ./deploy/postgres/init-worker-role.sh:/docker-entrypoint-initdb.d/10-init-worker-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U minisca -d minisca"]
       interval: 5s
       timeout: 5s
       retries: 10
     networks:
-      - default
-      - minisca_internal
+      default:
+        gw_priority: 1000
+      minisca_internal:
+        gw_priority: 100
 
   redis:
     image: redis:7-alpine
@@ -64,8 +78,10 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - default
-      - minisca_internal
+      default:
+        gw_priority: 1000
+      minisca_internal:
+        gw_priority: 100
 
   worker-1:
     <<: *worker-base

@@ -79,8 +79,8 @@ func workerCommand(args []string) error {
 		ownerID = uuid.NewV7().String()
 	}
 	svc := &app.Service{Store: st, DataDir: "data"}
-	if cfg, err := cfg.ResolveLLM(); err == nil {
-		svc.LLMConfig, svc.LLM, svc.ModelName = cfg, llm.New(cfg), cfg.Model
+	if err := configureWorkerLLM(svc, cfg); err != nil {
+		return err
 	}
 	hostConfig := workerhost.Config{
 		PythonPath: interpreter, WorkDir: workDir,
@@ -90,6 +90,56 @@ func workerCommand(args []string) error {
 		func(ctx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
 			return svc.ExecuteSourceCheck(ctx, lease, hostConfig)
 		})
+}
+
+func configureWorkerLLM(svc *app.Service, cfg config.Config) error {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("MINISCA_LLM_MODE")))
+	gatewayURL := strings.TrimSpace(os.Getenv("MINISCA_MODEL_GATEWAY_URL"))
+	if mode == "" && gatewayURL != "" {
+		mode = "gateway"
+	}
+	switch mode {
+	case "disabled":
+		// 默认容器隔离模式：严禁读取数据库 model_profiles，显式拒绝一切模型调用。
+		svc.ForceGatewayLLM = true
+		svc.LLM = nil
+		svc.ModelName = ""
+		return nil
+	case "gateway":
+		if gatewayURL == "" {
+			return errors.New("MINISCA_LLM_MODE=gateway 时必须设置 MINISCA_MODEL_GATEWAY_URL")
+		}
+		token := strings.TrimSpace(os.Getenv("MINISCA_GATEWAY_TOKEN"))
+		if token == "" {
+			return errors.New("设置 MINISCA_MODEL_GATEWAY_URL 时必须同时提供 MINISCA_GATEWAY_TOKEN")
+		}
+		timeout := 180
+		if raw := strings.TrimSpace(os.Getenv("MINISCA_TIMEOUT_SECONDS")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n <= 0 {
+				return fmt.Errorf("MINISCA_TIMEOUT_SECONDS 必须为正整数，收到 %q", raw)
+			}
+			timeout = n
+		}
+		gwCfg := config.LLMConfig{
+			BaseURL: gatewayURL,
+			APIKey:  token,
+			Model:   "gateway",
+			Timeout: timeout,
+		}
+		svc.LLMConfig = gwCfg
+		svc.LLM = llm.New(gwCfg)
+		svc.ModelName = ""
+		svc.ForceGatewayLLM = true
+		return nil
+	case "":
+		if llmCfg, err := cfg.ResolveLLM(); err == nil {
+			svc.LLMConfig, svc.LLM, svc.ModelName = llmCfg, llm.New(llmCfg), llmCfg.Model
+		}
+		return nil
+	default:
+		return fmt.Errorf("不支持的 MINISCA_LLM_MODE=%q（仅支持 disabled 或 gateway）", mode)
+	}
 }
 
 func parseReviewTargets(args []string) ([]app.SourceReviewTarget, error) {

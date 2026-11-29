@@ -105,6 +105,16 @@ func (s *Service) ValidateActiveProfile(profile store.ModelProfile) error {
 // 客户端。第二、三个返回值是实际使用的模型名与配置编号，供调用登记归属；
 // 若生效配置无法建立客户端，返回错误且 client 为 nil，绝不静默改发默认服务。
 func (s *Service) resolveScanLLM(ctx context.Context) (*llm.Client, string, string, error) {
+	if s.ForceGatewayLLM {
+		if s.LLM == nil {
+			return nil, "", "", errors.New("worker is running in isolated no-llm mode")
+		}
+		meta, err := s.LLM.FetchGatewayActiveModel(ctx)
+		if err != nil {
+			return nil, "", "", err
+		}
+		return s.LLM.WithGatewayModel(meta), meta.Model, meta.ProfileID, nil
+	}
 	if s.Store == nil {
 		return s.LLM, s.ModelName, "", nil
 	}

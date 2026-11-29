@@ -93,6 +93,9 @@ func (s *Service) ExecuteSourceCheck(ctx context.Context, lease scanflow.Lease, 
 	if run.Model != probeModel && run.Model != sourceReviewModel {
 		return scanflow.Execution{Failure: errors.New("worker does not support this run type")}, nil
 	}
+	if run.Model == sourceReviewModel && s.ForceGatewayLLM && s.LLM == nil {
+		return scanflow.Execution{Failure: errors.New("worker is running in isolated no-llm mode and rejects model review runs")}, nil
+	}
 
 	switch lease.Kind {
 	case "plan":

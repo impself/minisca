@@ -1,0 +1,61 @@
+# 受控内网模型网关叠加编排：
+#   docker compose -f docker-compose.yml -f docker-compose.llm.yml up -d
+#
+# 只有 model-gateway 使用可读取 model_profiles 的数据库身份（minisca）并接入外部 default 网络；
+# worker-1 / worker-2 继续使用最小权限数据库角色 minisca_worker（物理禁止读取 model_profiles）
+# 并留在 minisca_internal 隔离网内，仅经内网受控网关获取非敏感模型元信息并发送请求。
+x-worker-llm: &worker-llm
+  environment:
+    MINISCA_LLM_MODE: "gateway"
+    MINISCA_MODEL_GATEWAY_URL: "http://model-gateway:8081/v1"
+    MINISCA_GATEWAY_TOKEN: "${MINISCA_GATEWAY_TOKEN:?set MINISCA_GATEWAY_TOKEN}"
+    MINISCA_TIMEOUT_SECONDS: "${MINISCA_TIMEOUT_SECONDS:-180}"
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+    model-gateway:
+      condition: service_healthy
+
+services:
+  model-gateway:
+    image: minisca-worker:local
+    command: ["model-gateway", "--addr", ":8081"]
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    networks:
+      default:
+        gw_priority: 1000
+      minisca_internal:
+        gw_priority: 100
+    environment:
+      MINISCA_PG_DSN: "host=postgres port=5432 user=minisca password=${POSTGRES_PASSWORD:?cp .env.example to .env first} dbname=minisca sslmode=disable"
+      MINISCA_BASE_URL: "${MINISCA_BASE_URL:-}"
+      MINISCA_API_KEY: "${MINISCA_API_KEY:-}"
+      MINISCA_MODEL: "${MINISCA_MODEL:-}"
+      MINISCA_TIMEOUT_SECONDS: "${MINISCA_TIMEOUT_SECONDS:-180}"
+      MINISCA_GATEWAY_TOKEN: "${MINISCA_GATEWAY_TOKEN:?set MINISCA_GATEWAY_TOKEN}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  worker-1:
+    <<: *worker-llm
+
+  worker-2:
+    <<: *worker-llm

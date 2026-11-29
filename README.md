@@ -18,8 +18,9 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
   - **V1 独立计分与发布核对：** S35 独立身份初评已于外部标签目录产出（三语言必报命中 8/10、明确事实误报 0、跨文件核心关联 3/3）；S36 发布核对材料已整理至 `data/doc-updates/20261121-v1-s36-release/S36-RELEASE-CHECK.md`。
   - **V2 第 1–3 组无模型验收（`V2-S01`–`V2-S17`，模型请求 = 0）：** 完成研究 03 CWE 选型表、`semgrep --metrics=off --test` 11/11 全通、四语言公开快照实测、`agent check` 六项探针与 `/api/tools` 五工具核对、`make check`（含 Go/Agent/Eval/Frontend/DocCheck）与 `web` 生产构建，以及对 V1 封存报告的 `minisca-eval` 离线计分验证（记录见 `data/doc-updates/V2/`）。
   - **V2 第 4 组同预算三组对照与发布前置核对（`V2-S18`–`V2-S24`）：** 在冻结四语言公开样例、`glm-5.3-flash` 模型、五工具集与 `--max-calls 12 --max-tokens 100000` 共享预算下，完成 `rules`（`0` 调用、`21.4s`）与 `single_agent` / `multi_agent_verify`（8/8 正式运行 `model_concluded`）对照归档及独立子代理离线计分（见 `data/doc-updates/V2/S23-20261121/COMPARISON.md`）：全集 **`rules`** 查准率 `70.6% (12/17)` / 召回率 `61.5% (8/13)` / 跨文件 `0/4`；**`single_agent`** `70.8% (17/24)` / `92.3% (12/13)` / `3/4`（`20` 调用、`129,723` tok）；**`multi_agent_verify`** `77.8% (14/18)` / `100.0% (13/13)` / `4/4`（`48` 调用、`177,799` tok，`Verifier` 独立确认 `7` TP、`0` 新增错，真实触发 `budget_exhausted` 平稳降级）。`V2-S19` 浏览器级页面验收通过（`127.0.0.1:8080` 验证五工具、`dropnote`/`logdigest` 角色签名、一致性徽标、标注隔离、源码跳转、下载及刷新零新增调用，见 `data/doc-updates/V2/S19-20261121/BROWSER-ACCEPTANCE.md`）；`V2-S24` 构建、锁文件、`semgrep --test` `11/11` 与 `make check` 全通过（见 `data/doc-updates/V2/S24-20261121/V2-RELEASE-CHECK.md`）。
-- **实测边界（S16 已收口）：** 凭据环境白名单与快照完整性已于 V1 实测通过；V3-S10 新增 `Dockerfile.worker`、`docker-compose.yml` 双沙箱 Worker（`worker-1`/`worker-2`）及 `WorkerHost` 按任务进程树超时回收，已完成只读快照（`EROFS`）、`internal: true` + `gateway_mode_ipv4: isolated` 宿主机测试端口与公网双阻断、512 MiB OOMKill（`137` / `OOMKilled=true`）、128 PIDs 限额（`EAGAIN`）、持续运行容器内任务超时进程树回收（零残留/零僵尸）及容器内 `agent check`（`env.leaked=[]`）的真实 OS 级全硬断言实测，正式关闭 `S16` 隔离缺口（记录见 `data/doc-updates/20261128-v3-s10-sandbox/RESULTS.md`）。宿主机直接运行非容器进程时仍按本地受信任开发模式使用。
-- **待验收：** 使用当前构建执行 `db migrate` 应用待处理的迁移（当前至 `031`），完成 V2.5 联调；补齐 V1 `S35` 人工签认及 V2 `S23` 人工用时与语义复核。各项状态见[进度记录](docs/PROGRESS.md)。
+  - **V3 精简版可靠执行与并行复核（`V3-S01`–`V3-S14`）：** 固定 3 级 DAG（`029`–`031`）、Outbox+Asynq、租约/`fencing_token`/`effect_id` 幂等、控制面与 Prometheus 执行指标、前端时间线与控制闭环、Docker 沙箱 `S16` 隔离收口、三类杀进程/挂起故障注入（A 派发前崩溃、B 提交后确认前崩溃、C 租约过期脑裂冲突），以及双隔离容器经受控内网网关 `model-gateway` 的真实模型（`glm-5.3`）跨文件并行 `verify`（`dropnote` Go `79.5s`、`logdigest` Python `54.7s`，同口径单容器串行 `272.3s`，并发在途 `2`、重复生效 = `0`、唯一 `run.finished`）均已实测通过并归档发布核对（见 `data/doc-updates/20261129-v3-s14-release/V3-RELEASE-CHECK.md`）。
+- **实测边界（S16 已收口）：** 凭据环境白名单与快照完整性已于 V1 实测通过；V3-S10 新增 `Dockerfile.worker`、`docker-compose.yml` 双沙箱 Worker（`worker-1`/`worker-2`）及 `WorkerHost` 按任务进程树超时回收，已完成只读快照（`EROFS`）、`internal: true` + `gateway_mode_ipv4: isolated` 宿主机测试端口与公网双阻断、512 MiB OOMKill（`137` / `OOMKilled=true`）、128 PIDs 限额（`EAGAIN`）、持续运行容器内任务超时进程树回收（零残留/零僵尸）及容器内 `agent check`（`env.leaked=[]`）的真实 OS 级全硬断言实测，正式关闭 `S16` 隔离缺口（记录见 `data/doc-updates/20261128-v3-s10-sandbox/RESULTS.md`）。启用真实模型并行复核时叠加 [docker-compose.llm.yml](docker-compose.llm.yml)，仅 `model-gateway` 连接外部网络并读取上游密钥/数据库生效模型配置，Worker 容器继续留在 `minisca_internal` 隔离网并固定使用内网网关。宿主机直接运行非容器进程时仍按本地受信任开发模式使用。
+- **待验收：** 使用当前构建执行 `db migrate` 应用待处理的迁移（当前至 `032`），完成 V2.5 联调；补齐 V1 `S35` 人工签认及 V2 `S23` 人工用时与语义复核。各项状态见[进度记录](docs/PROGRESS.md)。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -81,7 +82,7 @@ go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与
 go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
-V3 源码读取诊断使用固定阶段工作流。启动 Worker 前应用全部数据库迁移（当前至 `031`）、准备项目的 uv 环境并启动 Redis，然后在仓库根目录分别启动两个 Worker，再给已导入的就绪任务提交诊断：
+V3 源码读取诊断使用固定阶段工作流。启动 Worker 前应用全部数据库迁移（当前至 `032`）、准备项目的 uv 环境并启动 Redis，然后在仓库根目录分别启动两个 Worker，再给已导入的就绪任务提交诊断：
 
 ~~~sh
 minisca worker --id worker-1
@@ -99,7 +100,26 @@ minisca worker submit-review <任务编号> <路径:起始行:结束行> [...]
 minisca review show <命令返回的运行编号>
 ~~~
 
-每个复核项只读取指定区间，并经 Go 网关独立调用模型。结果含引用行号、判断类别、证据编号和模型调用编号；只评估源码可靠性，不执行目标程序。普通审查仍使用 `review run`。
+每个复核项只读取指定区间，并经 Go 网关独立调用模型。容器沙箱形态下，默认无模型启动与启用受控模型网关启动分别如下：
+
+~~~sh
+# 1. 默认无模型沙箱启动（Worker 以最小权限角色 minisca_worker 连库、MINISCA_LLM_MODE=disabled 拒绝一切模型调用）
+# 必填环境变量（放入 .env，示例见 .env.example）：
+#   POSTGRES_PASSWORD=<数据库管理员密码>
+#   WORKER_DB_PASSWORD=<必填，Worker 独立数据库密码，必须与 POSTGRES_PASSWORD 不同；缺失或相同均拒绝启动>
+docker compose up -d postgres redis worker-1 worker-2
+
+# 2. 启用受控内网模型网关（仅 model-gateway 使用 minisca 身份读取 model_profiles/上游密钥并接入 default 外网）
+# 在上述两个数据库密码外，额外配置（切勿提交到仓库）：
+#   MINISCA_GATEWAY_TOKEN=<自定义随机内网网关令牌，仅用于 Worker 与 model-gateway 互认>
+#   MINISCA_BASE_URL=<上游兼容接口地址，例如 https://open.bigmodel.cn/api/coding/paas/v4>   # 数据库已有生效 model_profiles 时可留空
+#   MINISCA_API_KEY=<上游真实 API Key>                                                       # 仅注入 model-gateway，不进入 Worker 容器
+#   MINISCA_MODEL=<模型标识，例如 glm-5.3>                                                   # 可选，数据库生效配置优先
+#   MINISCA_TIMEOUT_SECONDS=180                                                              # 可选，默认 180
+docker compose -f docker-compose.yml -f docker-compose.llm.yml up -d
+~~~
+
+`docker-compose.yml` 中的 `worker-1`/`worker-2` 始终使用最小权限数据库角色 `minisca_worker` 与独立密码 `WORKER_DB_PASSWORD`（严禁复用 `POSTGRES_PASSWORD`，迁移 `032` 物理禁止该角色读取 `model_profiles` 表；升级已有旧数据卷时可执行 `CREATE ROLE minisca_worker LOGIN PASSWORD '<独立密码>'; GRANT minisca_worker_role TO minisca_worker;`）。默认模式下 `MINISCA_LLM_MODE=disabled` 显式拒绝模型调用；叠加 `docker-compose.llm.yml` 后 `MINISCA_LLM_MODE=gateway` 固定走 `http://model-gateway:8081/v1`，Worker 仅从网关 `/v1/active-model` 获取非敏感 `(model, profile_id, config_version)` 登记账本并在请求头 `X-Minisca-Profile-Id` 与 `X-Minisca-Config-Version` 绑定同一份配置版本发送（若同编号配置内容已更新导致版本不一致，网关直接返回 `409` 停止转发）。`postgres`/`redis`/`model-gateway` 对双网卡显式配置 `default: gw_priority 1000` 与 `minisca_internal: gw_priority 100` 以固定默认网关。结果含引用行号、判断类别、证据编号和模型调用编号；只评估源码可靠性，不执行目标程序。普通审查仍使用 `review run`。
 
 ### 启动桌面 Web
 

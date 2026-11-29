@@ -33,6 +33,10 @@ type Service struct {
 	// LLMConfig 是解析后的基础配置；APIKey 只在内存中，按 profile 构造
 	// 客户端时仍取自这里，不写入数据库或日志。
 	LLMConfig config.LLMConfig
+	// ForceGatewayLLM 为 true 时（隔离 Worker 容器模式），固定使用预设内网
+	// 模型网关客户端，不查询数据库 model_profiles，避免读入真实供应商密钥或
+	// 尝试直连被隔离网阻断的外部地址。
+	ForceGatewayLLM bool
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
 	// Python Agent。
 	autoRun bool

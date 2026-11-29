@@ -286,7 +286,8 @@ func probeSemgrepVersion(ctx context.Context, opts SemgrepOptions, driver string
 		return cached, nil
 	}
 
-	tctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Windows 并发冷启动 Python 包装的 semgrep --version 可能超过 5s，放宽至 15s（成功后走内存缓存）。
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd, err := buildCmd(tctx)
 	if err != nil {

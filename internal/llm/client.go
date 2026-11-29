@@ -17,6 +17,20 @@ import (
 type Client struct { /* cfg + http.Client */
 	llmConfig config.LLMConfig
 	client    http.Client
+	// gatewayBound、profileID 与 configVersion 仅在隔离 Worker 经受控内网网关
+	// 调用时设置：让授权、实际发送与账本记录绑定到同一份模型配置内容版本。
+	gatewayBound  bool
+	profileID     string
+	configVersion string
+}
+
+// GatewayModelMeta 是受控内网模型网关向隔离 Worker 提供的非敏感模型元信息。
+// 绝不包含上游供应商地址或真实 API Key。
+type GatewayModelMeta struct {
+	Model          string `json:"model"`
+	ProfileID      string `json:"profile_id"`
+	ConfigVersion  string `json:"config_version"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
 func New(cfg config.LLMConfig) *Client {
@@ -29,6 +43,61 @@ func New(cfg config.LLMConfig) *Client {
 			},
 		},
 	}
+}
+
+// WithGatewayModel 返回绑定到具体模型与配置编号（空串表示网关静态上游）的派生客户端。
+func (c *Client) WithGatewayModel(meta GatewayModelMeta) *Client {
+	nextCfg := c.llmConfig
+	if strings.TrimSpace(meta.Model) != "" {
+		nextCfg.Model = strings.TrimSpace(meta.Model)
+	}
+	if meta.TimeoutSeconds > 0 {
+		nextCfg.Timeout = meta.TimeoutSeconds
+	}
+	return &Client{
+		llmConfig:     nextCfg,
+		gatewayBound:  true,
+		profileID:     strings.TrimSpace(meta.ProfileID),
+		configVersion: strings.TrimSpace(meta.ConfigVersion),
+		client: http.Client{
+			Timeout: time.Duration(nextCfg.Timeout) * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}
+}
+
+// FetchGatewayActiveModel 向受控内网网关查询当前生效的非敏感模型名与配置编号。
+func (c *Client) FetchGatewayActiveModel(ctx context.Context) (GatewayModelMeta, error) {
+	endpoint := strings.TrimRight(c.llmConfig.BaseURL, "/") + "/active-model"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return GatewayModelMeta{}, fmt.Errorf("build gateway meta request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return GatewayModelMeta{}, fmt.Errorf("fetch gateway active model failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return GatewayModelMeta{}, fmt.Errorf("read gateway active model response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return GatewayModelMeta{}, parseAPIError(resp.StatusCode, body)
+	}
+	var meta GatewayModelMeta
+	if err := json.Unmarshal(body, &meta); err != nil {
+		return GatewayModelMeta{}, fmt.Errorf("parse gateway active model response: %w", err)
+	}
+	if strings.TrimSpace(meta.Model) == "" || strings.TrimSpace(meta.ConfigVersion) == "" {
+		return GatewayModelMeta{}, fmt.Errorf("gateway active model response missing model or config_version")
+	}
+	return meta, nil
 }
 
 // Usage 是服务端报告的一次调用 token 用量，字段语义见 Reply.Usage。
@@ -176,6 +245,7 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutput
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+	c.applyGatewayHeaders(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -213,6 +283,7 @@ func (c *Client) completeStream(ctx context.Context, messages []chatMessage, max
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+	c.applyGatewayHeaders(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
@@ -337,6 +408,22 @@ func parseJSONReply(body []byte) (Reply, error) {
 		Reasoning: reasoning,
 		Usage:     cr.Usage,
 	}, nil
+}
+
+// applyGatewayHeaders 将本次授权绑定的配置身份传递给受控内网网关，避免
+// 授权与发送间隙发生配置切换导致账本与实际模型不一致。
+func (c *Client) applyGatewayHeaders(req *http.Request) {
+	if !c.gatewayBound {
+		return
+	}
+	if c.configVersion != "" {
+		req.Header.Set("X-Minisca-Config-Version", c.configVersion)
+	}
+	if c.profileID != "" {
+		req.Header.Set("X-Minisca-Profile-Id", c.profileID)
+		return
+	}
+	req.Header.Set("X-Minisca-Static-Upstream", "1")
 }
 
 // truncate 截断非 JSON 的错误响应体（如 502 的 HTML 错误页），别灌满日志。

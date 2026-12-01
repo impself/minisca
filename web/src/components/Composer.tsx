@@ -16,7 +16,7 @@ import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
 const budgetCallsStorageKey = 'ms-budget-max-calls';
-const budgetTokensStorageKey = 'ms-budget-max-tokens';
+const budgetTokensStorageKey = 'ms-budget-max-tokens-v2';
 
 function readSavedBudget(key: string, fallback: string): string {
   try {
@@ -128,7 +128,7 @@ export function Composer({
   const [analyzePaths, setAnalyzePaths] = useState('');
   const [denyReadPaths, setDenyReadPaths] = useState('');
   const [maxCallsRaw, setMaxCallsRaw] = useState(() => readSavedBudget(budgetCallsStorageKey, '12'));
-  const [maxTokensRaw, setMaxTokensRaw] = useState(() => readSavedBudget(budgetTokensStorageKey, '100000'));
+  const [maxTokensRaw, setMaxTokensRaw] = useState(() => readSavedBudget(budgetTokensStorageKey, ''));
   const [carryContext, setCarryContext] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
@@ -336,7 +336,10 @@ export function Composer({
       {selectedSkills.length > 0 && (
         <div className="ms-composer-skills" aria-label="已选用的审查技能">
           {selectedSkills.map((skill) => (
-            <Tooltip key={skill.id} title={skill.instructions}>
+            <Tooltip
+              key={skill.id}
+              title={skill.description || `${skill.title}${skill.file_count > 0 ? `（含 ${skill.file_count} 个附属文件）` : ''}`}
+            >
               <span className="ms-composer-skill-pill">
                 {presetIcon(skill.icon_key)}
                 <span>{skill.title}</span>

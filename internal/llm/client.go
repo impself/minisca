@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/impself/minisca/internal/config"
 )
@@ -37,7 +36,8 @@ func New(cfg config.LLMConfig) *Client {
 	return &Client{
 		llmConfig: cfg,
 		client: http.Client{
-			Timeout: time.Duration(cfg.Timeout) * time.Second,
+			// 不设置单次 HTTP 总超时，避免长思维链流式输出中途被截断；
+			// 取消完全由调用方 ctx 控制。
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -51,7 +51,7 @@ func (c *Client) WithGatewayModel(meta GatewayModelMeta) *Client {
 	if strings.TrimSpace(meta.Model) != "" {
 		nextCfg.Model = strings.TrimSpace(meta.Model)
 	}
-	if meta.TimeoutSeconds > 0 {
+	if meta.TimeoutSeconds >= 0 {
 		nextCfg.Timeout = meta.TimeoutSeconds
 	}
 	return &Client{
@@ -60,7 +60,6 @@ func (c *Client) WithGatewayModel(meta GatewayModelMeta) *Client {
 		profileID:     strings.TrimSpace(meta.ProfileID),
 		configVersion: strings.TrimSpace(meta.ConfigVersion),
 		client: http.Client{
-			Timeout: time.Duration(nextCfg.Timeout) * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -193,15 +192,15 @@ func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
 	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}}, 0)
 }
 
-// Review 将工具说明与不受信任的源码材料分开提交。maxOutputTokens > 0 时
-// 作为本次输出的 max_tokens 上限（运行预算守卫的一环），0 表示不设限。
-func (c *Client) Review(ctx context.Context, instruction, materials string, maxOutputTokens int) (Reply, error) {
-	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, maxOutputTokens)
+// Review 将工具说明与不受信任的源码材料分开提交；不向模型发送 max_tokens 截断限制。
+func (c *Client) Review(ctx context.Context, instruction, materials string, _ int) (Reply, error) {
+	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, 0)
 }
 
-// ReviewStream 以流式发送源码审查请求，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
-func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
-	return c.completeStream(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, maxOutputTokens, onDelta)
+// ReviewStream 以流式发送源码审查请求，实时回调思考与正文增量，结束返回聚合后的完整 Reply；
+// 不向模型发送 max_tokens 截断限制。
+func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, _ int, onDelta func(StreamDelta)) (Reply, error) {
+	return c.completeStream(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, 0, onDelta)
 }
 
 // Turn 是通用会话发给模型的一轮文本，role 只取 system/user/assistant。

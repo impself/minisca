@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/impself/minisca/internal/app"
@@ -40,6 +42,7 @@ func reviewRun(args []string) error {
 	fs := flag.NewFlagSet("review run", flag.ContinueOnError)
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
+	businessFile := fs.String("business-context", "", "业务规则 JSON 文件（包含 rules 字符串数组）")
 	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）或 single（单 Agent 对照）")
 	maxCalls := fs.Int("max-calls", 0, "运行最大模型调用次数（0 表示不限）")
 	maxTokens := fs.Int("max-tokens", 0, "运行最大总 Token 预算（0 表示不限）")
@@ -53,20 +56,36 @@ func reviewRun(args []string) error {
 		return fmt.Errorf("%w: 需要 --task <任务编号> 且参数合法", errUsage)
 	}
 
+	var businessContext *store.BusinessContext
+	if *businessFile != "" {
+		raw, err := os.ReadFile(*businessFile)
+		if err != nil {
+			return fmt.Errorf("读取业务规则文件：%w", err)
+		}
+		businessContext, err = app.ParseBusinessContext(raw)
+		if err != nil {
+			return fmt.Errorf("%w: %w", errUsage, err)
+		}
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	// 配置了模型按最坏情况（每轮 300s 上行等待）放宽会话超时。
-	sessionTimeout := 10 * time.Minute
+	// 配置了模型时不设固定单次或会话超时，仅响应中断信号；无模型时保留 10 分钟保护。
 	var llmClient *llm.Client
 	var modelName string
 	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
-		sessionTimeout = 20 * time.Minute
 		llmClient = llm.New(llmCfg)
 		modelName = llmCfg.Model
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if llmClient != nil {
+		ctx, cancel = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
+	}
 	defer cancel()
 	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
@@ -91,45 +110,35 @@ func reviewRun(args []string) error {
 		fmt.Printf("中断运行已登记为失败: %s\n", runID)
 	}
 
-	details, err := service.TaskDetails(ctx, *id)
-	if err != nil {
-		return err
-	}
-	if details.Task.ImportStatus != "ready" {
-		return fmt.Errorf("任务 %s 尚未就绪", *id)
-	}
-	digest := ""
-	if details.Task.SourceDigest != nil {
-		digest = *details.Task.SourceDigest
-	}
-	// 与 HTTP 补充运行同一关联口径：存在历史运行时把它登记为父运行。
-	parent := ""
-	if runs, rerr := st.TaskRuns(ctx, *id); rerr == nil && len(runs) > 0 {
-		parent = runs[0].ID
-	}
-	runID, err := st.StartReview(ctx, *id, digest, cfg.LLM.Model, *prompt, parent, store.RunIdempotency{})
-	if err != nil {
-		return err
+	var runID, goal string
+	if businessContext != nil {
+		run, err := service.CreateFollowUpRun(ctx, *id, app.FollowUpInput{
+			Focus: *prompt, MaxCalls: *maxCalls, MaxTokens: *maxTokens, BusinessContext: businessContext,
+		})
+		if err != nil {
+			return err
+		}
+		runID, goal = run.ID, run.Goal
+	} else {
+		runID, goal, err = createTechnicalRun(ctx, service, *id, *prompt, cfg.LLM.Model, *maxCalls, *maxTokens)
+		if err != nil {
+			return err
+		}
 	}
 	fmt.Println("run_id:", runID)
 
-	// 配置了模型时回复可能较慢，上行等待期限随之放宽。
 	requestTimeout := 60 * time.Second
 	if service.LLM != nil {
-		requestTimeout = 300 * time.Second
-	}
-	// 执行目标组合任务原文与 --prompt 重点，与 HTTP 路径同语义。
-	goal := details.Task.Goal
-	if *prompt != "" {
-		goal += "\n本次重点：" + *prompt
+		requestTimeout = 0
 	}
 	result, err := service.RunAgentRunWithOptions(ctx, "agent/.venv/Scripts/python.exe",
 		"data/agent-work", *id, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID, app.RunOptions{
-			PipelineMode: *mode,
-			MaxCalls:     *maxCalls,
-			MaxTokens:    *maxTokens,
-			MaxRounds:    *maxRounds,
+			PipelineMode:    *mode,
+			MaxCalls:        *maxCalls,
+			MaxTokens:       *maxTokens,
+			MaxRounds:       *maxRounds,
+			BusinessContext: businessContext,
 		})
 	if result != nil {
 		for _, line := range result.Stderr {
@@ -141,6 +150,34 @@ func reviewRun(args []string) error {
 	}
 	fmt.Println("运行终态已保存；用 review show 查询报告")
 	return nil
+}
+
+func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus, model string, maxCalls, maxTokens int) (runID, goal string, err error) {
+	details, err := service.TaskDetails(ctx, taskID)
+	if err != nil {
+		return "", "", err
+	}
+	if details.Task.ImportStatus != "ready" {
+		return "", "", fmt.Errorf("任务 %s 尚未就绪", taskID)
+	}
+	digest := ""
+	if details.Task.SourceDigest != nil {
+		digest = *details.Task.SourceDigest
+	}
+	// 与 HTTP 补充运行同一关联口径：存在历史运行时把它登记为父运行。
+	parent := ""
+	if runs, rerr := service.Store.TaskRuns(ctx, taskID); rerr == nil && len(runs) > 0 {
+		parent = runs[0].ID
+	}
+	goal = details.Task.Goal
+	if focus != "" {
+		goal += "\n本次重点：" + focus
+	}
+	runID, err = service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{
+		TaskID: taskID, SnapshotDigest: digest, Model: model, Focus: focus, ParentRunID: parent,
+		ComposedGoal: goal, MaxCalls: maxCalls, MaxTokens: maxTokens,
+	})
+	return runID, goal, err
 }
 
 func reviewShow(runID string) error {

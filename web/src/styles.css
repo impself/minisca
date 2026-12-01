@@ -3166,21 +3166,6 @@ button.ms-ft-row--dir {
   gap: 2px;
 }
 
-.ms-skill-form-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 8px;
-}
-
-.ms-skill-form {
-  max-width: 560px;
-  padding: 16px;
-  border: 1px solid var(--ms-border);
-  border-radius: 10px;
-  background: var(--ms-surface);
-}
-
 .ms-skill-form-row {
   display: flex;
   gap: 12px;
@@ -3191,12 +3176,21 @@ button.ms-ft-row--dir {
   min-width: 104px;
 }
 
-.ms-skill-form-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
+.ms-package-panel {
+  padding: 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 14px;
+  background: var(--ms-surface);
 }
-
+.ms-package-layout {
+  display: grid;
+  grid-template-columns: minmax(150px, 26%) minmax(0, 1fr);
+  gap: 18px;
+}
+.ms-package-layout aside, .ms-package-editor pre { overflow: auto; }
+.ms-package-editor { display: grid; min-width: 0; gap: 12px; align-content: start; }
+.ms-package-editor .ant-segmented { justify-self: start; }
+.ms-package-editor textarea, .ms-package-editor pre { font-family: monospace; }
 /* 工具管理 */
 .ms-tools-list {
   display: flex;
@@ -4466,6 +4460,50 @@ button.ms-ft-row--dir {
 
 .ms-cand-section .ms-candidate-text {
   margin-top: 4px;
+}
+
+.ms-business-rules {
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ant-border-radius);
+  background: var(--ms-surface);
+}
+
+.ms-business-rules summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ms-business-rules dl {
+  margin: 8px 0 0;
+}
+
+.ms-business-rules dl > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 4px;
+}
+
+.ms-business-rules dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ms-business-steps {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+}
+
+.ms-business-steps > li {
+  display: list-item;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-business-steps > li > span {
+  margin-inline-end: 8px;
 }
 
 .ms-cand-poc {

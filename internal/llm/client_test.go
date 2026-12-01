@@ -151,3 +151,30 @@ func TestChatTurnsStreamReasoningAndContent(t *testing.T) {
 		t.Fatalf("usage mismatch: %+v", reply.Usage)
 	}
 }
+
+func TestReviewOmitsMaxTokensAndPerRequestTimeout(t *testing.T) {
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(raw))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+
+	client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 1})
+	if _, err := client.Review(t.Context(), "sys", "src", 256); err != nil {
+		t.Fatalf("Review error: %v", err)
+	}
+	if _, err := client.ReviewStream(t.Context(), "sys", "src", 256, nil); err != nil {
+		t.Fatalf("ReviewStream error: %v", err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("期望 2 次请求，实际 %d", len(bodies))
+	}
+	for i, b := range bodies {
+		if strings.Contains(b, "max_tokens") {
+			t.Fatalf("第 %d 次审查请求不应携带 max_tokens: %s", i+1, b)
+		}
+	}
+}

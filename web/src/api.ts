@@ -50,9 +50,19 @@ export interface ScanRun {
   used_calls?: number;
   used_tokens?: number;
   pause_reason?: string;
+  business_context?: BusinessContext;
   work_items: WorkItem[];
   started_at: string;
   finished_at?: string;
+}
+
+export interface BusinessRule {
+  id: string;
+  text: string;
+}
+
+interface BusinessContext {
+  rules: BusinessRule[];
 }
 
 export interface ScanFlowControlState {
@@ -116,6 +126,19 @@ function requireString(data: Record<string, unknown>, field: string, invalidMess
 function optionalString(data: Record<string, unknown>, field: string): string | undefined {
   const value = data[field];
   return typeof value === 'string' ? value : undefined;
+}
+
+function parseBusinessContext(data: unknown): BusinessContext | undefined {
+  if (data == null) return undefined;
+  if (!isObject(data) || !Array.isArray(data.rules)) {
+    throw new ApiError('invalid_response', '业务规则响应无效', 0);
+  }
+  return {
+    rules: data.rules.map((rule: unknown) => {
+      if (!isObject(rule)) throw new ApiError('invalid_response', '业务规则条目无效', 0);
+      return { id: requireString(rule, 'id'), text: requireString(rule, 'text') };
+    }),
+  };
 }
 
 const importStatuses = ['importing', 'ready', 'failed'];
@@ -224,6 +247,7 @@ function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
     used_calls: typeof data.used_calls === 'number' ? data.used_calls : undefined,
     used_tokens: typeof data.used_tokens === 'number' ? data.used_tokens : undefined,
     pause_reason: optionalString(data, 'pause_reason'),
+    business_context: parseBusinessContext(data.business_context),
     work_items: workItems,
     started_at: requireString(data, 'started_at', invalidMessage),
     finished_at: optionalString(data, 'finished_at'),
@@ -341,6 +365,7 @@ export interface RunReport {
     started_at: string;
     finished_at?: string;
     failure?: string | null;
+    business_context?: BusinessContext;
     report: ScanReportBody | null;
     probe_report?: ProbeReportBody | null;
   };
@@ -371,7 +396,7 @@ interface ScanReportBody {
   format_version: string;
   stop_reason: string;
   candidates: ReportCandidate[];
-  excluded: Array<{ title: string; reason: string; refs?: ReportRef[] }>;
+  excluded: Array<ReportFindingEvidence & { title: string; reason: string }>;
   open_items: Array<{ kind: string; detail: string }>;
   coverage: CoverageBody;
 }
@@ -394,7 +419,7 @@ interface CoverageBody {
   note?: string;
 }
 
-interface VerificationReview {
+export interface VerificationReview {
   status: 'confirmed_both' | 'disputed' | 'unverified';
   worker_verdict?: string;
   verifier_verdict?: string;
@@ -402,7 +427,13 @@ interface VerificationReview {
   verifier_refs?: ReportRef[];
 }
 
-export interface ReportCandidate {
+interface ReportFindingEvidence {
+  refs?: ReportRef[];
+  rule_ids?: string[];
+  trace_steps?: ReportTraceStep[];
+}
+
+export interface ReportCandidate extends ReportFindingEvidence {
   title: string;
   location: { path: string; start: number; end: number };
   description?: string;
@@ -410,7 +441,6 @@ export interface ReportCandidate {
   verification?: string;
   impact?: string;
   trace?: string;
-  refs?: ReportRef[];
   verification_review?: VerificationReview;
 }
 
@@ -419,6 +449,11 @@ export interface ReportRef {
   start: number;
   end: number;
   evidence_id?: string;
+}
+
+export interface ReportTraceStep extends ReportRef {
+  description: string;
+  evidence_id: string;
 }
 
 export interface EvidenceDetail {
@@ -480,6 +515,7 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
         ...data.run,
         generation: parseGeneration(data.run.generation, '报告运行代次无效'),
         control_state: parseControlState(data.run.control_state, '报告控制状态无效'),
+        business_context: parseBusinessContext(data.run.business_context),
       };
       const report = data.run.report;
       if (report === null || (isObject(report) && Object.keys(report).length === 0)) {
@@ -504,9 +540,22 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
           }
         }
       }
+      for (const item of [...report.candidates, ...report.excluded]) {
+        if (!isObject(item)
+          || (item.rule_ids != null && (!Array.isArray(item.rule_ids) || !item.rule_ids.every((id) => typeof id === 'string')))
+          || (item.trace_steps != null && (!Array.isArray(item.trace_steps) || !item.trace_steps.every(isTraceStep)))) {
+          throw new ApiError('invalid_response', '报告证据字段无效', 0);
+        }
+      }
       return { ...data, run: { ...runMeta, probe_report: null } } as unknown as RunReport;
     },
   );
+}
+
+function isTraceStep(data: unknown): data is ReportTraceStep {
+  return isObject(data) && typeof data.path === 'string' && typeof data.description === 'string'
+    && typeof data.evidence_id === 'string' && typeof data.start === 'number' && typeof data.end === 'number'
+    && Number.isInteger(data.start) && Number.isInteger(data.end) && data.start >= 1 && data.end >= data.start;
 }
 
 // getEvidence 按证据编号回查授权原文与行号。
@@ -566,11 +615,13 @@ export async function startRun(
   skillIds: string[] = [],
   budget?: RunBudgetOption,
   carryContext = false,
+  businessRules?: string[],
 ): Promise<string> {
   const payload: Record<string, unknown> = { focus, skill_ids: skillIds };
   if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
   if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
   if (carryContext) payload.carry_context = true;
+  if (businessRules) payload.business_context = { rules: businessRules };
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
@@ -649,10 +700,38 @@ export function controlScanFlow(
 
 export interface Skill {
   id: string;
+  slug: string;
   title: string;
   description: string;
   instructions: string;
+  skill_md: string;
   icon_key: string;
+  file_count: number;
+  has_scripts: boolean;
+}
+
+export interface SkillFileMeta {
+  path: string;
+  size_bytes: number;
+  updated_at: string;
+}
+
+export interface SkillFile extends SkillFileMeta {
+  content: string;
+  binary: boolean;
+}
+
+export interface SkillDetail extends Skill {
+  files: SkillFileMeta[];
+}
+
+export interface SkillWriteInput {
+  slug?: string;
+  title?: string;
+  description?: string;
+  instructions?: string;
+  skill_md?: string;
+  icon_key?: string;
 }
 
 export interface SnapshotFile {
@@ -708,25 +787,50 @@ export function parseSemgrepDetails(tool: ToolInfo): SemgrepToolDetails | null {
   };
 }
 
+function parseSkill(item: unknown): Skill {
+  if (!isObject(item) || typeof item.id !== 'string' || typeof item.title !== 'string'
+    || typeof item.instructions !== 'string') {
+    throw new ApiError('invalid_response', '技能字段无效', 0);
+  }
+  return {
+    id: item.id,
+    slug: typeof item.slug === 'string' ? item.slug : '',
+    title: item.title,
+    description: typeof item.description === 'string' ? item.description : '',
+    instructions: item.instructions,
+    skill_md: typeof item.skill_md === 'string' ? item.skill_md : '',
+    icon_key: typeof item.icon_key === 'string' ? item.icon_key : 'custom',
+    file_count: typeof item.file_count === 'number' ? item.file_count : 0,
+    has_scripts: Boolean(item.has_scripts),
+  };
+}
+
+function parseSkillDetail(data: unknown): SkillDetail {
+  const base = parseSkill(data);
+  const rawFiles = isObject(data) && Array.isArray(data.files) ? data.files : [];
+  const files: SkillFileMeta[] = [];
+  for (const f of rawFiles) {
+    if (!isObject(f) || typeof f.path !== 'string') continue;
+    files.push({
+      path: f.path,
+      size_bytes: typeof f.size_bytes === 'number' ? f.size_bytes : 0,
+      updated_at: typeof f.updated_at === 'string' ? f.updated_at : '',
+    });
+  }
+  return { ...base, files };
+}
+
 export async function listSkills(): Promise<Skill[]> {
   return getJSON('/api/skills', (data) => {
     if (!isObject(data) || !Array.isArray(data.skills)) {
       throw new ApiError('invalid_response', '技能响应无效', 0);
     }
-    return data.skills.map((item: unknown) => {
-      if (!isObject(item) || typeof item.id !== 'string' || typeof item.title !== 'string'
-        || typeof item.instructions !== 'string') {
-        throw new ApiError('invalid_response', '技能字段无效', 0);
-      }
-      return {
-        id: item.id,
-        title: item.title,
-        description: typeof item.description === 'string' ? item.description : '',
-        instructions: item.instructions,
-        icon_key: typeof item.icon_key === 'string' ? item.icon_key : 'custom',
-      };
-    });
+    return data.skills.map(parseSkill);
   });
+}
+
+export async function getSkill(id: string): Promise<SkillDetail> {
+  return getJSON(`/api/skills/${encodeURIComponent(id)}`, parseSkillDetail);
 }
 
 async function mutateJSON(method: 'POST' | 'PUT' | 'DELETE', path: string, failure: string, body?: unknown): Promise<void> {
@@ -741,16 +845,73 @@ async function mutateJSON(method: 'POST' | 'PUT' | 'DELETE', path: string, failu
   }
 }
 
-export function createSkill(skill: Omit<Skill, 'id'>): Promise<void> {
-  return mutateJSON('POST', '/api/skills', '操作失败', skill);
+export async function createSkill(skill: SkillWriteInput): Promise<string> {
+  return sendJSON('/api/skills', 'POST', skill, (data) => {
+    if (!isObject(data) || typeof data.id !== 'string') {
+      throw new ApiError('invalid_response', '新增技能响应无效', 0);
+    }
+    return data.id;
+  }, '新增技能失败');
 }
 
-export function updateSkill(id: string, skill: Omit<Skill, 'id'>): Promise<void> {
-  return mutateJSON('PUT', `/api/skills/${encodeURIComponent(id)}`, '操作失败', skill);
+export async function updateSkill(id: string, skill: SkillWriteInput): Promise<SkillDetail> {
+  return sendJSON(`/api/skills/${encodeURIComponent(id)}`, 'PUT', skill, parseSkillDetail, '保存技能失败');
 }
 
 export function deleteSkill(id: string): Promise<void> {
-  return mutateJSON('DELETE', `/api/skills/${encodeURIComponent(id)}`, '操作失败');
+  return mutateJSON('DELETE', `/api/skills/${encodeURIComponent(id)}`, '删除技能失败');
+}
+
+export async function importSkillPackage(file: File, targetSkillId?: string): Promise<SkillDetail> {
+  const form = new FormData();
+  form.append('file', file);
+  if (targetSkillId) {
+    form.append('skill_id', targetSkillId);
+  }
+  const resp = await fetch('/api/skills/import', { method: 'POST', body: form });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw responseError(resp, data, '导入技能包失败');
+  }
+  return parseSkillDetail(data);
+}
+
+export function skillExportUrl(id: string): string {
+  return `/api/skills/${encodeURIComponent(id)}/export.zip`;
+}
+
+export async function getSkillFile(id: string, path: string): Promise<SkillFile> {
+  return getJSON(`/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, (data) => {
+    if (!isObject(data) || typeof data.path !== 'string' || typeof data.content !== 'string') {
+      throw new ApiError('invalid_response', '技能文件响应无效', 0);
+    }
+    return {
+      path: data.path,
+      content: data.content,
+      binary: data.binary === true,
+      size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : data.content.length,
+      updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
+    };
+  });
+}
+
+export async function upsertSkillFile(id: string, path: string, content: string, binary: boolean): Promise<SkillFile> {
+  return sendJSON(`/api/skills/${encodeURIComponent(id)}/file`, 'PUT', { path, content, binary }, (data) => {
+    if (!isObject(data) || typeof data.path !== 'string' || typeof data.content !== 'string') {
+      throw new ApiError('invalid_response', '保存技能文件响应无效', 0);
+    }
+    return {
+      path: data.path,
+      content: data.content,
+      binary: data.binary === true,
+      size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : data.content.length,
+      updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
+    };
+  }, '保存技能文件失败');
+}
+
+export function deleteSkillFile(id: string, path: string): Promise<void> {
+  return mutateJSON('DELETE', `/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, '删除技能文件失败');
 }
 
 export function listSnapshotFiles(scanId: string): Promise<SnapshotFile[]> {

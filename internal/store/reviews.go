@@ -28,24 +28,25 @@ type WorkItem struct {
 // Run 是 review_runs 的查询视图：会话详情展示运行编号、状态、补充重点、
 // 预算进度与起止时间；ComposedGoal/SnapshotDigest/Model/Report 供检查点恢复使用。
 type Run struct {
-	ID             string
-	Status         string
-	Generation     int
-	ControlState   string
-	Focus          string
-	MaxCalls       int
-	MaxTokens      int
-	UsedCalls      int
-	UsedTokens     int
-	PauseReason    string
-	ComposedGoal   string
-	PriorFindings  string
-	SnapshotDigest string
-	Model          string
-	Report         []byte
-	WorkItems      []WorkItem
-	StartedAt      time.Time
-	FinishedAt     *time.Time
+	ID              string
+	Status          string
+	Generation      int
+	ControlState    string
+	Focus           string
+	MaxCalls        int
+	MaxTokens       int
+	UsedCalls       int
+	UsedTokens      int
+	PauseReason     string
+	ComposedGoal    string
+	PriorFindings   string
+	BusinessContext *BusinessContext
+	SnapshotDigest  string
+	Model           string
+	Report          []byte
+	WorkItems       []WorkItem
+	StartedAt       time.Time
+	FinishedAt      *time.Time
 }
 
 const runUsedStatsLATERAL = `LEFT JOIN LATERAL (
@@ -90,7 +91,7 @@ const runWorkItemsLATERAL = `LEFT JOIN LATERAL (
 // TaskRuns 按启动时间倒序返回任务的全部运行，并在同一语句快照中读取各运行当前代次的 work_items。
 func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
+		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason, r.business_context,
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
 			r.started_at, r.finished_at, r.generation, r.control_state,
 			COALESCE(wi.work_items, '[]'::jsonb)
@@ -108,7 +109,7 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	for rows.Next() {
 		var r Run
 		var rawItems []byte
-		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
+		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason, &r.BusinessContext,
 			&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState,
 			&rawItems); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
@@ -131,7 +132,7 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 	var r Run
 	err := s.pool.QueryRow(ctx,
 		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason,
-			r.composed_goal, r.prior_findings, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
+			r.composed_goal, r.prior_findings, r.business_context, r.snapshot_digest, r.model, COALESCE(r.report, '{}'::jsonb),
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
 			r.started_at, r.finished_at, r.generation, r.control_state
 		 FROM review_runs r
@@ -139,7 +140,7 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`,
 		runID, scanID,
 	).Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
-		&r.ComposedGoal, &r.PriorFindings, &r.SnapshotDigest, &r.Model, &r.Report,
+		&r.ComposedGoal, &r.PriorFindings, &r.BusinessContext, &r.SnapshotDigest, &r.Model, &r.Report,
 		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
@@ -168,27 +169,45 @@ type RunIdempotency struct {
 
 // StartReview 创建一条无固定预算上限的 running 运行；任务已有进行中运行时返回 ErrRunAlreadyRunning。
 func (s *Store) StartReview(ctx context.Context, task, digest, model, focus, parentRunID string, idem RunIdempotency) (string, error) {
-	return s.StartReviewWithBudget(ctx, task, digest, model, focus, parentRunID, "", "", 0, 0, idem)
+	return s.StartReviewWithBudget(ctx, ReviewRunInput{TaskID: task, SnapshotDigest: digest,
+		Model: model, Focus: focus, ParentRunID: parentRunID, Idempotency: idem})
+}
+
+type ReviewRunInput struct {
+	TaskID, SnapshotDigest, Model                   string
+	Focus, ParentRunID, ComposedGoal, PriorFindings string
+	MaxCalls, MaxTokens                             int
+	Idempotency                                     RunIdempotency
+	SkillVersionIDs                                 []int64
+	BusinessContext                                 *BusinessContext
+}
+
+type BusinessContext struct {
+	Rules  []BusinessRule `json:"rules"`
+	SHA256 string         `json:"sha256"`
+}
+
+type BusinessRule struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
 }
 
 // StartReviewWithBudget 创建一条附带预算上限与完整执行目标的 running 运行。
 // priorFindings 是续审带入的上一轮线索，与执行目标分开保存：恢复时独立
 // 复核输入只取 composedGoal，线索只提供给规划与调查。
-func (s *Store) StartReviewWithBudget(ctx context.Context, task, digest, model, focus, parentRunID, composedGoal, priorFindings string, maxCalls, maxTokens int, idem RunIdempotency) (string, error) {
-	if maxCalls < 0 {
-		maxCalls = 0
-	}
-	if maxTokens < 0 {
-		maxTokens = 0
-	}
+func (s *Store) StartReviewWithBudget(ctx context.Context, input ReviewRunInput) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `WITH task AS (
 			UPDATE tasks SET start_pending=false
 			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
 		)
-		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,composed_goal,prior_findings,max_calls,max_tokens,idempotency_key,content_digest)
-		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,'') FROM task RETURNING id`,
-		task, digest, model, focus, parentRunID, composedGoal, priorFindings, maxCalls, maxTokens, idem.Key, idem.ContentDigest).Scan(&id)
+		INSERT INTO review_runs(task_id,snapshot_digest,model,status,focus,parent_run_id,composed_goal,prior_findings,max_calls,max_tokens,idempotency_key,content_digest,skill_version_ids,skill_ids,business_context)
+		SELECT id,source_digest,$3,'running',$4,NULLIF($5,'')::uuid,$6,$7,$8,$9,NULLIF($10,''),NULLIF($11,''),
+			COALESCE($12::bigint[],'{}'),ARRAY(SELECT skill_id FROM skill_versions
+			WHERE version_id=ANY($12) ORDER BY array_position($12,version_id)), $13::jsonb FROM task RETURNING id`,
+		input.TaskID, input.SnapshotDigest, input.Model, input.Focus, input.ParentRunID, input.ComposedGoal,
+		input.PriorFindings, max(0, input.MaxCalls), max(0, input.MaxTokens), input.Idempotency.Key,
+		input.Idempotency.ContentDigest, input.SkillVersionIDs, input.BusinessContext).Scan(&id)
 	if err != nil {
 		// 两个唯一索引是并发提交的最终防线（23505）：任务已有 running
 		// 运行、或幂等键已被另一次提交占用。
@@ -230,6 +249,10 @@ func (s *Store) ReviewExportJSON(ctx context.Context, id string) (string, error)
 	err := s.pool.QueryRow(ctx, `
 		SELECT jsonb_pretty(jsonb_build_object(
 			'run', to_jsonb(r),
+			'evidence', COALESCE((SELECT jsonb_object_agg(e.evidence_id,
+				jsonb_build_object('path',e.path,'start',e.start_line,'end',e.end_line))
+				FROM evidence_reads e WHERE e.snapshot_digest=r.snapshot_digest AND EXISTS
+				(SELECT 1 FROM run_evidence re WHERE re.run_id=r.id AND re.evidence_id=e.evidence_id)), '{}'),
 			'model_calls', COALESCE(
 				(SELECT jsonb_agg(m ORDER BY m.created_at, m.call_id)
 				 FROM model_calls m WHERE m.run_id = r.id),

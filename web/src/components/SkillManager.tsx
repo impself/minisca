@@ -1,159 +1,185 @@
-import { useEffect, useState } from 'react';
-import { Alert, App as AntApp, Button, Empty, Form, Input, Popconfirm, Select, Skeleton } from 'antd';
-import { DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
-import { ApiError, createSkill, deleteSkill, listSkills, updateSkill, type Skill } from '../api';
+import { useEffect, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Empty, Input, Popconfirm, Segmented, Skeleton, Space, Tree } from 'antd';
+import type { TreeDataNode } from 'antd';
+import { DeleteOutlined, DownloadOutlined, FolderOpenOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons';
+import {
+  createSkill, deleteSkill, deleteSkillFile, getSkill, getSkillFile, importSkillPackage,
+  listSkills, skillExportUrl, updateSkill, upsertSkillFile, type Skill, type SkillDetail,
+} from '../api';
 import { presetIcon } from '../presets';
+import { AgentMarkdown } from './AgentMarkdown';
 
-const iconOptions = [
-  { value: 'audit', label: '全面' },
-  { value: 'auth', label: '鉴权' },
-  { value: 'inject', label: '注入' },
-  { value: 'secret', label: '敏感' },
-  { value: 'custom', label: '自定义' },
-];
+const mainFile = 'SKILL.md';
+const template = '---\nname: my-skill\ndescription: 请填写技能的用途\n---\n\n# 审查步骤\n\n';
 
-interface FormValues {
-  iconKey: string;
-  title: string;
-  description?: string;
-  instructions: string;
+function fileTree(paths: string[]): TreeDataNode[] {
+  const root: TreeDataNode[] = [];
+  for (const path of paths) {
+    let level = root;
+    let key = '';
+    for (const part of path.split('/')) {
+      key = key ? key + '/' + part : part;
+      const leaf = key === path;
+      const nodeKey = leaf ? key : key + '/';
+      let node = level.find(item => item.key === nodeKey);
+      if (!node) {
+        node = { key: nodeKey, title: part, isLeaf: leaf, selectable: leaf };
+        level.push(node);
+      }
+      if (!leaf) level = node.children ??= [];
+    }
+  }
+  return root;
 }
 
 export function SkillManager() {
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const [skills, setSkills] = useState<Skill[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [form] = Form.useForm<FormValues>();
-  const [editing, setEditing] = useState<Skill | null>(null);
-  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [detail, setDetail] = useState<SkillDetail | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [path, setPath] = useState(mainFile);
+  const [adding, setAdding] = useState(false);
+  const [binary, setBinary] = useState(false);
+  const [content, setContent] = useState('');
+  const [original, setOriginal] = useState('');
+  const [preview, setPreview] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const assetPicker = useRef<HTMLInputElement>(null);
 
-  const reload = () => {
-    listSkills()
-      .then(setSkills)
-      .catch((err: Error) => setError(err instanceof ApiError ? err.message : '技能库加载失败'));
-  };
-  useEffect(reload, []);
+  useEffect(() => {
+    listSkills().then(setSkills).catch((err: Error) => setError(err.message));
+  }, []);
 
-  const startEdit = (skill: Skill) => {
-    setEditing(skill);
-    form.setFieldsValue({
-      iconKey: skill.icon_key,
-      title: skill.title,
-      description: skill.description,
-      instructions: skill.instructions,
-    });
-  };
+  function showFile(name: string, value: string, isBinary = false) {
+    setPath(name);
+    setContent(value);
+    setOriginal(value);
+    setBinary(isBinary);
+    setAdding(false);
+    setPreview(false);
+  }
 
-  const startCreate = () => {
-    setEditing(null);
-    form.resetFields();
-    form.setFieldsValue({ iconKey: 'custom', title: '', description: '', instructions: '' });
-  };
+  function openPackage(value: SkillDetail | null) {
+    setOpened(true);
+    setDetail(value);
+    showFile(mainFile, value?.skill_md ?? template);
+  }
 
-  const save = async () => {
-    const values = await form.validateFields();
-    const body = { ...values, icon_key: values.iconKey, description: values.description ?? '' };
-    setSaving(true);
-    try {
-      if (editing) {
-        await updateSkill(editing.id, body);
-        message.success('技能已更新');
-      } else {
-        await createSkill(body);
-        message.success('技能已新增');
+  async function perform(action: () => Promise<void>) {
+    setBusy(true);
+    setError('');
+    try { await action(); }
+    catch (err) { setError(err instanceof Error ? err.message : '操作失败'); }
+    finally { setBusy(false); }
+  }
+
+  function navigate(action: () => void) {
+    if (opened && (content !== original || (adding && path))) {
+      modal.confirm({ title: '放弃当前文件未保存的修改？', okText: '放弃修改', cancelText: '继续编辑', onOk: action });
+    } else action();
+  }
+
+  function remember(value: SkillDetail) {
+    setSkills(items => [...(items ?? []).filter(item => item.id !== value.id), value]);
+    setDetail(value);
+  }
+
+  async function save() {
+    if (!detail || (!adding && path === mainFile)) {
+      const value = detail ? await updateSkill(detail.id, { skill_md: content })
+        : await getSkill(await createSkill({ skill_md: content }));
+      remember(value);
+      openPackage(value);
+    } else {
+      if (adding && [mainFile, ...detail.files.map(file => file.path)].some(name => name.toLowerCase() === path.trim().toLowerCase())) {
+        throw new Error('此路径已有文件，请选择文件后编辑。');
       }
-      setEditing(null);
-      form.resetFields();
-      reload();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '保存失败，请重试');
-    } finally {
-      setSaving(false);
+      const file = await upsertSkillFile(detail.id, path, content, binary);
+      remember(await getSkill(detail.id));
+      showFile(file.path, file.content, file.binary);
     }
-  };
+    message.success('文件已保存');
+  }
 
-  const remove = async (skill: Skill) => {
-    try {
-      await deleteSkill(skill.id);
-      if (editing?.id === skill.id) {
-        setEditing(null);
-        form.resetFields();
-      }
-      reload();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '删除失败，请重试');
-    }
-  };
-
-  return (
-    <div className="ms-workpage">
-      <header className="ms-workpage-head">
-        <h2>审查技能</h2>
-        <p>创建并管理可复用的审查重点模板。</p>
-      </header>
-      {error && <Alert type="error" showIcon message="技能库加载失败" description={error} />}
-      {!skills && !error && <Skeleton active paragraph={{ rows: 6 }} />}
-      {skills && skills.length === 0 && <Empty description="技能库为空，可在下方新增" />}
-      <ul className="ms-skill-list">
-        {skills?.map((skill) => (
-          <li key={skill.id} className="ms-skill-row">
-            <span className="ms-skill-icon">{presetIcon(skill.icon_key)}</span>
-            <span className="ms-skill-main">
-              <span className="ms-skill-title">{skill.title}</span>
-              <span className="ms-skill-desc">{skill.description || '（无说明）'}</span>
-            </span>
-            <span className="ms-skill-actions">
-              <Button type="text" size="small" icon={<EditOutlined />} aria-label={`编辑 ${skill.title}`} onClick={() => startEdit(skill)} />
-              <Popconfirm title={`删除技能「${skill.title}」？`} okText="删除" cancelText="取消" onConfirm={() => void remove(skill)}>
-                <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`删除 ${skill.title}`} />
-              </Popconfirm>
-            </span>
-          </li>
-        ))}
-      </ul>
-      <div className="ms-skill-form-head">
-        <strong>{editing ? `编辑：${editing.title}` : '新增技能'}</strong>
-        {!editing && (
-          <Button size="small" type="text" onClick={startCreate}>
-            <PlusOutlined />新增
-          </Button>
-        )}
+  return <div className="ms-workpage">
+    <header className="ms-workpage-head"><h2>审查技能</h2>
+      <p>使用 SKILL.md 编写审查步骤。脚本和参考资料可随 ZIP 一起导入，审查时只读查阅。</p>
+    </header>
+    {error && <Alert type="error" showIcon message={error} />}
+    <Space>
+      <Button type="primary" disabled={busy} icon={<UploadOutlined />} onClick={() => picker.current?.click()}>导入 Markdown 或 ZIP</Button>
+      <input ref={picker} hidden type="file" accept=".md,.markdown,.zip" onChange={event => {
+        const file = event.target.files?.[0]; event.target.value = '';
+        if (file) navigate(() => void perform(async () => {
+          const value = await importSkillPackage(file); remember(value); openPackage(value); message.success('技能已导入');
+        }));
+      }} />
+      <Button disabled={busy} icon={<PlusOutlined />} onClick={() => navigate(() => openPackage(null))}>新建技能</Button>
+    </Space>
+    {!skills && !error && <Skeleton active />}
+    {skills?.length === 0 && <Empty description="还没有技能，可以导入 SKILL.md 或技能压缩包。" />}
+    <ul className="ms-skill-list">{skills?.map(skill =>
+      <li key={skill.id} className="ms-skill-row">
+        <span className="ms-skill-icon">{presetIcon(skill.icon_key)}</span>
+        <span className="ms-skill-main"><strong>{skill.title}</strong><span className="ms-skill-desc">{skill.description}</span></span>
+        <span>{skill.file_count + 1} 个文件</span>
+        <Button disabled={busy} icon={<FolderOpenOutlined />} onClick={() => navigate(() => void perform(async () => openPackage(await getSkill(skill.id))))}>打开</Button>
+        <Button href={skillExportUrl(skill.id)} download icon={<DownloadOutlined />}>导出 ZIP</Button>
+        <Popconfirm title={'删除技能「' + skill.title + '」及其全部文件？'} okText="删除" cancelText="取消" onConfirm={() => perform(async () => {
+          await deleteSkill(skill.id);
+          setSkills(items => items!.filter(item => item.id !== skill.id));
+          if (detail?.id === skill.id) { setDetail(null); setOpened(false); }
+        })}><Button disabled={busy} danger type="text" icon={<DeleteOutlined />} aria-label={'删除技能 ' + skill.title} /></Popconfirm>
+      </li>)}</ul>
+    {opened && <section className="ms-package-panel">
+      <h3>{detail?.title ?? '新建技能'}</h3>
+      <div className="ms-package-layout">
+        <aside><Tree.DirectoryTree key={detail?.id + ':' + (detail?.files.length ?? 0)} defaultExpandAll disabled={busy}
+          treeData={fileTree([mainFile, ...(detail?.files.map(f => f.path) ?? [])])} selectedKeys={adding ? [] : [path]}
+          onSelect={(_, { node }) => {
+            if (!node.isLeaf || (!adding && node.key === path)) return;
+            navigate(() => void perform(async () => {
+              if (node.key === mainFile) showFile(mainFile, detail?.skill_md ?? template);
+              else if (detail) { const f = await getSkillFile(detail.id, String(node.key)); showFile(f.path, f.content, f.binary); }
+            }));
+          }} />
+          {detail && <Button disabled={busy} type="text" icon={<PlusOutlined />} onClick={() => navigate(() => { showFile('', ''); setAdding(true); })}>新增文件</Button>}
+        </aside>
+        <div className="ms-package-editor">
+          {adding ? <Input aria-label="文件路径" value={path} disabled={busy} placeholder="如 scripts/check.py 或 references/guide.md" onChange={e => setPath(e.target.value)} />
+            : <strong>{path}</strong>}
+          {binary ? <p>二进制资源 · {Math.floor(content.length * 3 / 4) - (content.match(/=*$/)?.[0].length ?? 0)} 字节，可替换文件或导出 ZIP 查看。</p> :
+            <><Segmented options={['编辑', '预览']} value={preview ? '预览' : '编辑'} onChange={v => setPreview(v === '预览')} />
+              {preview ? (/\.(md|markdown)$/i.test(path) ? <AgentMarkdown content={content} /> : <pre>{content}</pre>)
+                : <Input.TextArea aria-label="文件内容" spellCheck={false} rows={15} disabled={busy} value={content} onChange={e => setContent(e.target.value)} />}</>}
+          <Space wrap>
+            <Button type="primary" disabled={!path.trim() || (path === mainFile && !content.trim())} loading={busy} onClick={() => void perform(save)}>保存文件</Button>
+            {detail && path !== mainFile && <Button disabled={busy} onClick={() => assetPicker.current?.click()}>从本机选择文件</Button>}
+            {!adding && detail && path !== mainFile && <Popconfirm title={'删除 ' + path + '？'} okText="删除" cancelText="取消" onConfirm={() => perform(async () => {
+              await deleteSkillFile(detail.id, path); const value = await getSkill(detail.id); remember(value); openPackage(value);
+            })}><Button danger disabled={busy}>删除文件</Button></Popconfirm>}
+          </Space>
+          <input type="file" ref={assetPicker} hidden onChange={e => {
+            const file = e.target.files?.[0]; e.target.value = ''; if (!file) return;
+            void perform(async () => {
+              if (file.size > 2 * 1024 * 1024) throw new Error('附属文件不能超过 2 MiB');
+              const dest = path || 'assets/' + file.name;
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              let value: string;
+              let isBinary = false;
+              try { value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); isBinary = value.includes('\0'); }
+              catch { isBinary = true; value = ''; }
+              if (isBinary) {
+                if (!dest.startsWith('assets/')) throw new Error('二进制资源请保存在 assets/ 目录');
+                value = btoa(Array.from(bytes, b => String.fromCharCode(b)).join(''));
+              }
+              setPath(dest); setContent(value); setBinary(isBinary); setPreview(false);
+            });
+          }} />
+        </div>
       </div>
-      <Form form={form} layout="vertical" className="ms-skill-form" onFinish={() => void save()}>
-        <div className="ms-skill-form-row">
-          <Form.Item name="iconKey" label="图标" initialValue="custom" className="ms-skill-form-icon">
-            <Select options={iconOptions} />
-          </Form.Item>
-          <Form.Item
-            name="title" label="名称"
-            rules={[{ required: true, message: '请输入技能名称' }, { max: 20, message: '名称不超过 20 字' }]}
-          >
-            <Input placeholder="如：配置文件专项" maxLength={20} />
-          </Form.Item>
-        </div>
-        <Form.Item name="description" label="说明" rules={[{ max: 40, message: '说明不超过 40 字' }]}>
-          <Input placeholder="一句话说明审查重点（可选）" maxLength={40} />
-        </Form.Item>
-        <Form.Item
-          name="instructions" label="审查指令"
-          rules={[{ required: true, message: '请输入审查指令' }, { max: 2000, message: '审查指令不超过 2000 字' }]}
-        >
-          <Input.TextArea placeholder="输入审查步骤、关注点与判定标准" rows={5} maxLength={2000} showCount />
-        </Form.Item>
-        <div className="ms-skill-form-actions">
-          {editing && (
-            <Button onClick={() => {
-              setEditing(null);
-              form.resetFields();
-            }}>
-              取消编辑
-            </Button>
-          )}
-          <Button type="primary" htmlType="submit" loading={saving}>
-            {editing ? '保存修改' : '新增技能'}
-          </Button>
-        </div>
-      </Form>
-    </div>
-  );
+    </section>}
+  </div>;
 }

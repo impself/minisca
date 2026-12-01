@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/impself/minisca/internal/store"
 )
 
 // ReportDownload 返回一次运行的原始记录下载：format 为 json 时
@@ -44,10 +46,11 @@ func (s *Service) ReportDownload(ctx context.Context, scanID, runID, format stri
 func renderReportMarkdown(export []byte) ([]byte, error) {
 	var doc struct {
 		Run struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-			Model  string `json:"model"`
-			Report struct {
+			ID              string                 `json:"id"`
+			Status          string                 `json:"status"`
+			Model           string                 `json:"model"`
+			BusinessContext *store.BusinessContext `json:"business_context"`
+			Report          struct {
 				StopReason string `json:"stop_reason"`
 				Candidates []struct {
 					Title    string `json:"title"`
@@ -56,32 +59,32 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 						Start int    `json:"start"`
 						End   int    `json:"end"`
 					} `json:"location"`
-					Start        int    `json:"start"`
-					End          int    `json:"end"`
-					Description  string `json:"description"`
-					PoC          string `json:"poc"`
-					Verification string `json:"verification"`
-					Impact       string `json:"impact"`
-					Trace        string `json:"trace"`
+					Start        int               `json:"start"`
+					End          int               `json:"end"`
+					Description  string            `json:"description"`
+					PoC          string            `json:"poc"`
+					Verification string            `json:"verification"`
+					Impact       string            `json:"impact"`
+					Trace        string            `json:"trace"`
+					RuleIDs      []string          `json:"rule_ids"`
+					TraceSteps   []reportTraceStep `json:"trace_steps"`
 					Refs         []struct {
 						Path  string `json:"path"`
 						Start int    `json:"start"`
 						End   int    `json:"end"`
 					} `json:"refs"`
 					VerificationReview *struct {
-						Status          string `json:"status"`
-						VerifierVerdict string `json:"verifier_verdict"`
-						Reason          string `json:"reason"`
-						VerifierRefs    []struct {
-							Path  string `json:"path"`
-							Start int    `json:"start"`
-							End   int    `json:"end"`
-						} `json:"verifier_refs"`
+						Status          string      `json:"status"`
+						VerifierVerdict string      `json:"verifier_verdict"`
+						Reason          string      `json:"reason"`
+						VerifierRefs    []reportRef `json:"verifier_refs"`
 					} `json:"verification_review"`
 				} `json:"candidates"`
 				Excluded []struct {
-					Title  string `json:"title"`
-					Reason string `json:"reason"`
+					Title      string            `json:"title"`
+					Reason     string            `json:"reason"`
+					RuleIDs    []string          `json:"rule_ids"`
+					TraceSteps []reportTraceStep `json:"trace_steps"`
 				} `json:"excluded"`
 				OpenItems []struct {
 					Kind   string `json:"kind"`
@@ -113,6 +116,17 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	fmt.Fprintf(&b, "- 运行编号：`%s`\n- 状态：%s\n- 模型：%s\n- 停止原因：`%s`\n\n",
 		doc.Run.ID, doc.Run.Status, doc.Run.Model, rep.StopReason)
 
+	if business := doc.Run.BusinessContext; business != nil {
+		b.WriteString("## 用户业务规则\n\n")
+		for _, rule := range business.Rules {
+			fmt.Fprintf(&b, "### %s\n\n", rule.ID)
+			for line := range strings.SplitSeq(rule.Text, "\n") {
+				fmt.Fprintf(&b, "    %s\n", line)
+			}
+			b.WriteByte('\n')
+		}
+	}
+
 	fmt.Fprintf(&b, "## 候选（%d）\n\n", len(rep.Candidates))
 	for i, cand := range rep.Candidates {
 		fmt.Fprintf(&b, "### %d. %s\n\n", i+1, cand.Title)
@@ -124,11 +138,19 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 				label = "双方独立确认"
 			case "disputed":
 				label = "存在分歧"
+				if cand.VerificationReview.VerifierVerdict == "insufficient" {
+					label = "复核证据不足"
+				}
 			}
 			if cand.VerificationReview.Reason != "" {
 				fmt.Fprintf(&b, "- 独立复核：%s（%s）\n", label, cand.VerificationReview.Reason)
 			} else {
 				fmt.Fprintf(&b, "- 独立复核：%s\n", label)
+			}
+			if doc.Run.BusinessContext != nil {
+				for _, ref := range cand.VerificationReview.VerifierRefs {
+					fmt.Fprintf(&b, "  - `%s:%d-%d`（证据编号：`%s`）\n", ref.Path, ref.Start, ref.End, ref.EvidenceID)
+				}
 			}
 		}
 		if cand.Description != "" {
@@ -141,15 +163,22 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 		if cand.Impact != "" {
 			fmt.Fprintf(&b, "- 影响范围：%s\n", cand.Impact)
 		}
-		if cand.Trace != "" {
+		if cand.Trace != "" && len(cand.TraceSteps) == 0 {
 			fmt.Fprintf(&b, "- 链路 Trace：%s\n", cand.Trace)
 		}
+		writeBusinessEvidence(&b, cand.RuleIDs, cand.TraceSteps)
 		b.WriteString("\n")
 	}
 
 	fmt.Fprintf(&b, "## 已排除（%d）\n\n", len(rep.Excluded))
-	for _, item := range rep.Excluded {
-		fmt.Fprintf(&b, "- %s：%s\n", item.Title, item.Reason)
+	for i, item := range rep.Excluded {
+		if doc.Run.BusinessContext == nil {
+			fmt.Fprintf(&b, "- %s：%s\n", item.Title, item.Reason)
+			continue
+		}
+		fmt.Fprintf(&b, "### %d. %s\n\n- 排除依据：%s\n", i+1, item.Title, item.Reason)
+		writeBusinessEvidence(&b, item.RuleIDs, item.TraceSteps)
+		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "\n## 未决（%d）\n\n", len(rep.OpenItems))
 	for _, item := range rep.OpenItems {
@@ -185,6 +214,19 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	fmt.Fprintf(&b, "\n## 模型调用（本运行）\n\n共 %d 次；已知用量 prompt %d / completion %d；未知用量 %d 条。\n",
 		calls, prompt, completion, unknown)
 	return []byte(b.String()), nil
+}
+
+func writeBusinessEvidence(b *strings.Builder, ruleIDs []string, steps []reportTraceStep) {
+	if len(ruleIDs) > 0 {
+		fmt.Fprintf(b, "- 适用业务规则：%s\n", strings.Join(ruleIDs, "、"))
+	}
+	if len(steps) > 0 {
+		b.WriteString("- 源码步骤：\n")
+		for i, step := range steps {
+			fmt.Fprintf(b, "  %d. %s · `%s:%d-%d`（证据编号：`%s`）\n",
+				i+1, step.Description, step.Path, step.Start, step.End, step.EvidenceID)
+		}
+	}
 }
 
 // CoverageFile 是逐文件覆盖状态：已读区间、行数与未读原因。

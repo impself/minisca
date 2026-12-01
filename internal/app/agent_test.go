@@ -419,8 +419,8 @@ func TestPausedWorkerExitAfterResumeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := *imported.Task.SourceDigest
-	runID, err := service.Store.StartReviewWithBudget(ctx, imported.Task.ID, digest,
-		"pause-exit", "", "", "", "", 4, 1000, store.RunIdempotency{})
+	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
+		Model: "pause-exit", MaxCalls: 4, MaxTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,8 +497,8 @@ func TestUserPauseRunIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := *imported.Task.SourceDigest
-	runID, err := service.Store.StartReviewWithBudget(ctx, imported.Task.ID, digest,
-		"user-pause", "", "", "", "", 4, 0, store.RunIdempotency{})
+	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
+		Model: "user-pause", MaxCalls: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -574,8 +574,8 @@ func TestResumeKeepBudgetTokenOnlyIntegration(t *testing.T) {
 	}
 	digest := *imported.Task.SourceDigest
 	// 只设 Token 上限且完全未使用。
-	runID, err := service.Store.StartReviewWithBudget(ctx, imported.Task.ID, digest,
-		"token-only", "", "", "", "", 0, 100000, store.RunIdempotency{})
+	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
+		Model: "token-only", MaxTokens: 100000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,8 +627,8 @@ func TestResumeKeepBudgetBothCapsIntegration(t *testing.T) {
 	}
 	digest := *imported.Task.SourceDigest
 	const maxCalls, maxTokens = 10, 1000
-	runID, err := service.Store.StartReviewWithBudget(ctx, imported.Task.ID, digest,
-		"both-caps", "", "", "", "", maxCalls, maxTokens, store.RunIdempotency{})
+	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
+		Model: "both-caps", MaxCalls: maxCalls, MaxTokens: maxTokens})
 	if err != nil {
 		t.Fatal(err)
 	}

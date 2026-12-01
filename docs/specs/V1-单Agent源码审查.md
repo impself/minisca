@@ -2,9 +2,9 @@
 
 **目标：** 用户从桌面页面提交 ZIP，Python 单 Agent 阅读源码，Go 保存执行记录、逐条报告和源码引用。
 
-**实施与验收：** 本规格定义 S01–S36 必交步骤、E01–E07 增强步骤及 T、W、P 共 73 个能力编号。开发安排见[完整开发计划](../outputs/CodeScan-Distributed-完整开发计划.md)第 10、11 节；各项实现、验收与待完成事项见[进度记录](../PROGRESS.md)。
+**实施与验收：** 本规格定义 S01–S36 必交步骤、E01–E07 增强步骤及 T、W、P 共 73 个能力编号。各项实现与验收见[进度记录](../PROGRESS.md)。
 
-**技术安排：** Go 使用 Gin 提供 HTTP、SSE 和生产静态页面，由 WorkerHost 管理 Python 进程；两端通过 JSONL 双向通信，一行传递一个 JSON 消息。Python 自行实现 BaseAgent、ScanPipeline、ToolDispatcher 和 LLMClient，分别负责调查循环、阶段输入输出、工具转交和模型转交。桌面前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，界面要求见 [DESIGN.md](../../DESIGN.md)。具体依赖版本和锁文件随 P01、W01、W02 固定。V2 接入 Semgrep 与 Tree-sitter 官方 Go 绑定，V6 接入 CodeQL。
+**技术安排：** Go 使用 Gin 提供 HTTP、SSE 和生产静态页面，由 WorkerHost 管理 Python 进程；两端通过 JSONL 双向通信。Python 自行实现 BaseAgent、ScanPipeline、ToolDispatcher 和 LLMClient，分别负责调查循环、阶段输入输出、工具转交和模型转交。桌面前端要求见 [DESIGN.md](../../DESIGN.md)。依赖版本和锁文件随 P01、W01、W02 固定。
 
 Python 环境与依赖统一由 uv 管理，在线项目按 [arch.md](../../arch.md)固定目录、解释器和锁文件。产品目标与验收要求见 [prd.md](../../prd.md)。
 
@@ -33,7 +33,7 @@ Python 选择调查问题和阅读位置，经 Go 调用工具与模型，再按
 
 **本阶段交付。** 聊天式 Web、Go HTTP 与 WorkerHost、Python 单 Agent、双向 JSONL、PostgreSQL 会话与运行记录、带版本的 JSON／Markdown 报告、覆盖清单和单 Agent 基准。WorkerHost 是管理 Python 进程的 Go 模块。HTTP 与 CLI 调用同一组 Go 业务代码，再由同一个 Python Agent 实现调查。
 
-Python 运行环境属于 V1 必交项。后续按版本加入能力：V2 提供独立 Verifier、Semgrep、Tree-sitter 和独立 Python 评测；V3 提供 Redis、Asynq 和检查点恢复；V5 提供业务背景续审；V6 提供 CodeQL。V1 按本阶段组件独立运行。
+Python 运行环境属于 V1 必交项。V1 按本阶段组件独立运行。
 
 ### 源码工具和静态分析器在哪个阶段接入
 
@@ -41,13 +41,8 @@ Python 运行环境属于 V1 必交项。后续按版本加入能力：V2 提供
 | --- | --- | --- |
 | V1 · 当前阶段 | 目录浏览、文本检索、分段阅读、快照和行号核验；Web 显示真实证据 | Agent 直接调查源码中的问题，形成可供人工核对的单 Agent 基准 |
 | V2 · 第 3–4 周 | 统一分析器适配；Semgrep 固定本地规则；Tree-sitter（官方 Go 绑定）定义与引用导航；增加独立 Verifier | 分析器提供候选位置和已有路径，Agent 回读源码、检查上下文与保护措施；Verifier 独立取证 |
-| V3–V4 | 分析器任务纳入 ScanFlow 的持久执行、超时和恢复；模型调用纳入统一额度与费用治理 | 相同快照上的工具产物和 Agent 请求可分别追踪、重试和计量 |
-| V5 | 技术审查后通过聊天页面补充业务背景，开展业务审查 | 源码证据、分析器线索和用户确认的业务规则共同支持后续调查 |
-| V6 · 第 15–16 周 | CodeQL 数据库分析与 SARIF 结果（独立验收项，受控环境不可得时记"未支持"） | 数据流类线索的补充来源；结果同样须经 Agent 回读源码 |
 
 **V2 的分析器验收要求。** Semgrep 必须有实际扫描与源码核对记录；固定本地规则版本，规则样例按[官方正反例测试方式](https://docs.semgrep.dev/writing-rules/testing-rules)核对。Tree-sitter 使用[官方 Go 绑定](https://github.com/tree-sitter/go-tree-sitter)提供定义与引用导航，由 Go 工具服务向 Python Agent 返回结果。工具版本、规则或查询包版本、快照摘要、实际覆盖和排除项一并保存。编译型项目需要执行构建时，必须通过另行验收的受控分析环境；未具备条件的组合标记"未支持"。用户仍只上传源码包和可选需求，工具由服务端按语言、权限和已验收能力选择；执行服务只接受固定工具及校验过的参数，返回给 Agent 的产物同样遵守读取限制。分析器结果不直接进入有效漏洞清单，未完成运行也不能标记"未发现问题"。
-
-**V6 的 CodeQL 验收要求。** 在一个获准公开、无需执行项目构建脚本的受支持语言样例上完成：建库、查询、SARIF（记录扫描结果及位置的标准格式）读取和 Agent 回读源码。语言及依赖条件按[官方建库说明](https://docs.github.com/en/code-security/tutorials/customize-code-scanning/prepare-code-for-analysis)验证；需要执行构建的组合须另行验收受控环境。受控环境不可得时记"未支持"，不阻塞 V6 发布。
 
 ## 2. 现有入口和需要补足的行为
 
@@ -86,7 +81,7 @@ Python 运行环境属于 V1 必交项。后续按版本加入能力：V2 提供
 - **查找与读取：** 目录浏览、文本检索和片段读取共用同一读取范围。模型根据分页目录及搜索结果选择路径和起始行，说明要核对的事实；ToolDispatcher 转交请求，Go 检查文件摘要和范围后返回真实原文。结果包含快照、相对路径、起止行、文件总行数、内容摘要、是否截断与继续读取位置。每个读取动作最多四处、每处最多 80 行、每处文本最多 12,000 字节；单回合材料转成传输格式后最多 150,000 字节。大文件分段读取，超过 1 MiB 仍可继续；无法读取的内容、未展示的搜索结果和过长内容，注明原因或继续读取的位置。
 - **跨文件判断：** 例如入口函数把校验交给另一个模块。先记录待确认的调用关系，再读实际实现；若实现已检查该条件，保留保护代码的引用。只看到同名函数时维持未决。记录简短问题、动作和事实依据，不要求模型提供内部推理过程。
 - **结束：** Python 提交证据、结果和停止原因，Go 检查后与运行结束状态一起保存，数据库提交成功后确认完成。证据不足或模型不可用时保留已有材料和未决项。禁止使用 Shell、任意网络工具，以及执行目标项目的测试或构建脚本。
-- **计数：** 单次调查轮次约束请求次数。所有 Python 模型请求交给 Go，发送前在 PostgreSQL 登记并结算 token 用量；结果未知时保留原编号。重复 request_id 关联同一 call_id，不自动重发。调查、摘要、格式修订、SDK 自动请求和重试全部记账；V1 关闭自动重试，费用调度按 V4 验收。
+- **计数：** 单次调查轮次约束请求次数。所有 Python 模型请求交给 Go，发送前在 PostgreSQL 登记并结算 Token 用量；结果未知时保留原编号。重复 request_id 关联同一 call_id，不自动重发。调查、摘要、格式修订及重试全部记账；V1 关闭自动重试。
 
 ### Python Agent 的内部职责
 
@@ -135,7 +130,7 @@ Python 运行环境属于 V1 必交项。后续按版本加入能力：V2 提供
 | 源码详情 | 点击文件与行号，打开同一快照的只读原文；查看内容摘要、行范围和引用作用 | 服务端按运行权限核对的证据接口 |
 | 下载区域 | 下载 JSON 或 Markdown 报告，查看实际覆盖和调用记录 | 同一份持久报告；下载不调用模型 |
 
-文件选择后等待用户点击“发送”。一个会话保存一个固定源码快照，换用源码包时新建会话。技术续审关联前一次运行，保存完整需求并继承读取限制。带规则版本和业务问答的续审在 V5 交付。
+文件选择后等待用户点击“发送”。一个会话保存一个固定源码快照，换用源码包时新建会话。技术续审关联前一次运行，保存完整需求并继承读取限制。
 
 ### 4.2 HTTP 接口与事件
 
@@ -214,7 +209,7 @@ HTTP／CLI 和 JSONL 分别校验各自收到的外部输入；入口完成字�
 
 S25 的真实调查保存工具请求与结果、模型准入与调用、报告保存和结束操作的关联编号、时间、耗时与结果。S34 汇总这些记录，核对同一 run_id 下的 trace_id、operation_id、parent_operation_id、request_id、call_id、evidence_id 和 event_id。字段与计时约束见 arch.md 第 11 节。
 
-V1 的运行记录和调用账本属于必交材料，集中用量展示继续按 E02 验收。Prometheus 执行指标按 V3 验收，完整运行详情、整体统计及正常、模型超时、Python 退出、数据库保存失败和 SSE 重连诊断按 V4 验收。页面只读取实际接口与持久数据，后续页面功能不增加 V1 的独立增强步骤。
+V1 的运行记录和调用账本属于必交材料，集中用量展示继续按 E02 验收。页面只读取实际接口与持久数据。
 
 ## 5. 按真实功能增量实施
 
@@ -420,7 +415,7 @@ R01–R13、S01–S36 与第 5.4 节的 71 个必交能力项全部有证据且�
 
 正式 V1 从浏览器提交并执行 Python Agent，再用 CLI 查询同一份数据。各步保存实际命令、输入、输出和退出状态，S36 统一核对发布材料，去除密钥与连接串。检查范围限于 MiniSCA 自有程序，禁止执行被审项目或参考仓库的程序。环境或历史请求无法核实时，对应项目记为未执行。
 
-**当前执行。** 已有平台、工具、Python 环境、WorkerHost、准入和停止材料按现有记录复用。当前完成 S25 的发送前置、调查循环、统一期限及真实验收；S26–S36 使用实际报告继续核对，V3、V4 按版本交付恢复、指标和完整诊断。状态见文档开头，开发与运行验收分别登记。
+**执行记录。** 平台、工具、Python 环境、WorkerHost、准入和停止材料见[进度记录](../PROGRESS.md)。开发与运行验收分别登记。
 
 ## 7. 接入依据
 
@@ -429,4 +424,3 @@ R01–R13、S01–S36 与第 5.4 节的 71 个必交能力项全部有证据且�
 - SSE 支持服务端事件推送、事件编号及重连；用于显示已保存的操作进度。消息提交由独立 HTTP 请求完成。见[MDN：Using server-sent events](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events)。
 - Tree-sitter 官方 Go 绑定（V2）：[tree-sitter/go-tree-sitter](https://github.com/tree-sitter/go-tree-sitter)，依赖 CGO，由 Go 工具服务向 Python 返回导航结果。
 - Semgrep 可以读取本地规则扫描源码（V2）；固定本地规则版本并记录实际排除范围。见[Semgrep：Run rules](https://docs.semgrep.dev/running-rules)。
-- CodeQL 分析需要先提取数据库，再执行查询生成结果（V6）；支持语言、依赖和构建条件按固定版本核对。见[GitHub：准备 CodeQL 分析](https://docs.github.com/en/code-security/tutorials/customize-code-scanning/prepare-code-for-analysis)。许可条件见[CodeQL CLI 说明](https://docs.github.com/en/code-security/concepts/code-scanning/codeql/codeql-cli)。

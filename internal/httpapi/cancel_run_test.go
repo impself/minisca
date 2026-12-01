@@ -19,8 +19,8 @@ func TestCancelRunningRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runID, err := svc.Store.StartReviewWithBudget(ctx, imported.Task.ID, *imported.Task.SourceDigest,
-		"test-model", "", "", "中止测试", "", 0, 0, store.RunIdempotency{})
+	runID, err := svc.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: *imported.Task.SourceDigest,
+		Model: "test-model", ComposedGoal: "中止测试"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -217,7 +217,7 @@ def _item_covers_cross_file(
     """核对跨文件条目的证据位置及链条描述是否覆盖标签中的多文件端点。"""
     ref_paths = sorted({r["path"] for r in lb.get("references") or [] if r.get("path")})
     if len(ref_paths) <= 1:
-        return True
+        return False
 
     text_fields = ("trace", "description") if is_candidate else ("reason",)
     combined = "\n".join(str(item.get(k) or "") for k in text_fields).replace("\\", "/")
@@ -240,6 +240,27 @@ def _item_covers_cross_file(
         if base and base_counts.get(base) == 1 and re.search(rf"(?<![\w/.-]){re.escape(base)}(?![\w.-])", combined):
             covered += 1
     return covered >= 2
+
+
+def _has_cross_file_evidence(item: dict, label: dict, evidence: dict) -> bool:
+    endpoints = label["references"]
+    required = {endpoint["path"] for endpoint in endpoints}
+    if len(required) < 2:
+        return False
+    covered = set()
+    for ref in item.get("refs") or []:
+        if not isinstance(ref, dict):
+            continue
+        record = evidence.get(ref.get("evidence_id"))
+        if not record or ref.get("path") != record["path"]:
+            continue
+        start, end = ref.get("start"), ref.get("end")
+        if not (type(start) is int and type(end) is int and record["start"] <= start <= end <= record["end"]):
+            continue
+        for endpoint in endpoints:
+            if (endpoint["path"] == record["path"] and start <= endpoint["end"] and end >= endpoint["start"]):
+                covered.add(endpoint["path"])
+    return required == covered
 
 
 def score_report(
@@ -272,6 +293,8 @@ def score_report(
 
     hit_must_ids: set[str] = set()
     hit_cross_ids: set[str] = set()
+    mentioned_cross_ids: set[str] = set()
+    evidence = report_doc.get("evidence", {})
     confirmed_label_ids: set[str] = set()
     matched_candidates = 0
     false_positives = 0
@@ -311,6 +334,8 @@ def score_report(
         for lb in matched_must:
             hit_must_ids.add(lb["id"])
             if lb["cross_file"] and _item_covers_cross_file(cand, locs, lb, is_candidate=True):
+                mentioned_cross_ids.add(lb["id"])
+            if lb["cross_file"] and _has_cross_file_evidence(cand, lb, evidence):
                 hit_cross_ids.add(lb["id"])
         if matched_must:
             matched_candidates += 1
@@ -351,6 +376,8 @@ def score_report(
             if dist is not None and dist <= tolerance:
                 hit_protected_ids.add(lb["id"])
                 if lb["cross_file"] and _item_covers_cross_file(ex, locs, lb, is_candidate=False):
+                    mentioned_cross_ids.add(lb["id"])
+                if lb["cross_file"] and _has_cross_file_evidence(ex, lb, evidence):
                     hit_cross_ids.add(lb["id"])
 
     confirmed_tp = len(hit_must_ids)
@@ -421,6 +448,8 @@ def score_report(
         "open_items_count": len(open_items),
         "ambiguous_hits": ambiguous_hits,
         "cross_file_hit": len(hit_cross_ids),
+        "cross_file_mentioned": len(mentioned_cross_ids),
+        "evidence_available": "evidence" in report_doc,
         "cross_file_total": cross_total,
         "precision": precision,
         "precision_ratio": precision_ratio,
@@ -456,4 +485,9 @@ def render_comparison_markdown(scores: list[dict]) -> str:
             f"{s['verifier_corrected_fp']} | {s['verifier_introduced_fn']} | "
             f"{s['effective_calls']} | {s['total_tokens']} | {s['unknown_usage_calls']} | {human} |"
         )
+    lines.extend(["", "| 实验组 | 用例 | 跨文件提及 | 各文件均有读取凭证 |", "| --- | --- | ---: | ---: |"])
+    for s in scores:
+        total = s["cross_file_total"]
+        supported = f"{s['cross_file_hit']}/{total}" if s["evidence_available"] else "无凭证清单"
+        lines.append(f"| {s['group']} | {s['case_id']} | {s['cross_file_mentioned']}/{total} | {supported} |")
     return "\n".join(lines) + "\n"

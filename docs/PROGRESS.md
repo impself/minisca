@@ -6,13 +6,13 @@
 
 | 范围 | 已有实现与记录 | 待完成的验收 |
 | --- | --- | --- |
-| Go 与桌面入口 | 配置、ZIP 导入、幂等提交、历史查询与会话管理、漏洞台账 `/api/findings`、用量统计 `/api/usage`、运行暂停／恢复／停止接口及 SSE | 迁移 `001`–`022` 已有开发库记录；`023`–`029` 待本机执行 `db migrate` 并完成 V2.5 页面联调 |
+| Go 与桌面入口 | 配置、ZIP 导入、幂等提交、历史查询与会话管理、漏洞台账 `/api/findings`、用量统计 `/api/usage`、运行暂停／恢复／停止接口及 SSE | 本机开发库已登记至 `036`；技能包与跨文件引用已通过[浏览器和真实模型验收](../data/doc-updates/20261201-skill-e2e/verification.md) |
 | 源码工具 | 目录、检索、分段读取、范围、引用、覆盖、`go-tree-sitter v0.25.0` 四语言结构导航（`--symbols`）及 Semgrep `1.171.0` 本地规则扫描（`--semgrep --json`，`rules/semgrep/` 11/11 `--test`，支持子目录递归加载与 `InspectSemgrep` 实时探测 `/api/tools`） | 已完成 `V2-S01`–`V2-S07` 与 `V2-S20` 四语言基线、`V2-S18`/`S21`/`S22` 核对及 `InspectSemgrep` 单测；第 4 周将扩充 50–100 条社区离线规则跑高噪降误报对照 |
 | Python 与 WorkerHost | uv 环境（`--locked --check` 通过）、固定入口、双向 JSONL、身份、工具转交（含 `symbols`/`semgrep`）、检查点（v1/v2）、流式思考、停止报告、跨平台任务进程树超时回收（Linux 独立进程组 / Windows Job Object）及 `pipeline_mode`/`max_calls`/`max_tokens` 透传；Docker 沙箱 Worker（`Dockerfile.worker` + `docker-compose.yml`）已具备只读快照、只读根文件系统、`noexec` 工作目录、`internal: true` + `gateway_mode_ipv4: isolated` 宿主机及外网双隔离、512 MiB 内存 / 1 CPU / 128 PIDs 与 `init: true` 进程回收 | **`S16` 隔离缺口已在 Docker 沙箱形态下完成全项硬断言 OS 级实测并关闭**（见 `V3-S10`）；宿主机直接运行非容器进程时仍按本地受信任开发模式边界使用 |
 | 模型准入与发送 | 共享计数、请求幂等、拒绝、流式发送、未知账本及 `plan`/`verify` 用途与运行级总预算守卫（`ErrBudgetExhausted`） | V1 结算与 V2 四语言对照（`single` 20 调用 129,723 tok、`verify` 48 调用 177,799 tok，真实触发 `budget_exhausted` 与 `unknown` 记账）均已实测通过 |
 | Python 调查 | `BaseAgent`、`context_selector`（Token 估算、区间合并、分组裁剪与 `omitted_refs`）、`Planner → Worker → Verifier` 角色交接与物理盲复核隔离（`roles.py`） | V1 与 V2 四语言真实调查及独立盲复核均已通过（8/8 正式运行 `model_concluded`，每样例前 2 候选均获 `confirmed_both`）；超 16k 窗口 `omitted_refs` 裁剪由单测覆盖 |
 | 报告与页面 | 双栏工作台、源码引用、覆盖、报告一致性徽标和轮次角色标记；V1 和 V2 浏览器验收见第 3 节 | V2 的真实报告未出现 `disputed`，该状态有代码与构建核对；待 S35 人工签认 |
-| 系统可观测性 | 已有事件、`run.round` 角色事件、调用、证据、运行编号与关联矩阵作为基础 | V3 Prometheus；V4 运行详情、整体统计及五类诊断场景 |
+| 系统可观测性 | 已有持久事件、`run.round`、调用账本、证据与运行编号，V3 提供 Prometheus 指标 | W4 复用现有事件和账本核对业务运行 |
 | 独立评测 | `eval/` 的独立 uv 环境、仓外标签隔离、多引用与两类跨文件计分；V2 完成四语言三组对照 | V2 `S23` 待登记人工用时与语义复核签认 |
 
 实现依据：[应用处理](../internal/app/agent.go)、[审查命令](../cmd/minisca/review.go)、[Python 调查](../agent/src/minisca_agent/base_agent.py)、[上下文与角色](../agent/src/minisca_agent/roles.py)、[模型准入](../internal/modelgate/modelgate.go)、[源码工具](../internal/tools/tools.go)、[独立评测](../eval/src/minisca_eval/scorer.py)。代码存在与模型效果分别登记。
@@ -25,9 +25,9 @@
 | V2 第 1–3 组（静态工具 / 上下文 / 盲复核 / 独立评测） | 全部已完成并验收（模型请求 = 0）：含 `go-tree-sitter`、Semgrep 11/11 `--test`、`context_selector`、`Planner → Worker → Verifier`、`modelgate` 预算守卫与 `eval/` | `V2-S01`–`V2-S17` 已归档至 `data/doc-updates/V2/` |
 | V2 第 4 组：`S20` 规则基线与 `S18/S21/S22` 真实对照 | 已完成四语言全集对照（`rules` 4 组 `21.4s`；`single` 4 组 `20` 调用/`129,723` tok；`verify` 4 组 `48` 调用/`177,799` tok，另留档前置超时失败 run `01a1fe42`） | 已归档至 `data/doc-updates/V2/S20-20261121/` 与 `S18-S22-20261121/` |
 | V2 第 4 组：`S19` 浏览器验收、`S23` 计分与 `S24` 核对 | `S19` 双语言页面验收通过（0 写请求/0 新增模型调用）；`S23` 全集 `rules` `70.6%`/`61.5%`/`0/4`、`single` `70.8%`/`92.3%`/`3/4`、`verify` `77.8%`/`100.0%`/`4/4`；`S24` 自动构建、`semgrep --test` 与 `make check` 全绿 | **待人类补齐 `V2-S23` 人工用时（`human_seconds`）与语义复核签认**；归档见 `S19-20261121/`、`S23-20261121/`、`S24-20261121/` |
-| V2.5 增强 | 迁移 `023`–`028`、漏洞台账、集中用量、模型配置与切换、暂停及检查点恢复、工具和正文实时进度、续审队列、可选带入上一轮发现、通用对话停止后保留部分回复、导出已确认漏洞、Semgrep 版本与规则列表 | 用当前构建执行 `db migrate` 后核对页面、数据库和获准的模型调用；数据库集成测试使用 `MINISCA_TEST_PG_DSN` |
-| **V3 精简版（8 周冲刺第 1–2 周）** | [V3 开发规格](specs/V3-可靠执行与并行复核.md)（`V3-S01`–`V3-S14`）：**已全部完成并归档发布核对**——固定 3 级 DAG、Outbox+Asynq、租约/`fencing_token`/`effect_id`、控制接口、Prometheus 执行指标、前端控制与时间线、Docker 沙箱（收口 `S16`）、三类故障注入各 3 轮（A 派发前崩溃、B 提交后确认前崩溃、C 租约过期脑裂冲突）、迁移 `032` 最小权限角色 `minisca_worker` 与受控内网网关 `model-gateway`（单次调用配置绑定）及双隔离容器真实模型（`glm-5.3`）跨文件并行 `verify` 均已实测通过 | 开发库待执行 `db migrate` 至 `032`；待人类签收 `V3-S14` 后转入 V4 / W4 |
-| **W4 业务安全与真假验证规划（第 4 周）** | 已定稿 [W4 开发规格](specs/W4-业务安全与真假验证.md)（`W4-S01`–`W4-S12`）：`BusinessContext` 业务规则契约、Python/Go/Java `call_chain` 调用骨架、四类真假验证模板与确定性增强盲复核、前后置物理事实与 `trace_steps` 校验、业务配对真假反转与社区规则高噪 `B0–B3` 双基准评测 | 承接 V3 并行 `verify` 与 V4 网关治理，按 `W4-S01` 推进 |
+| V2.5 增强 | 迁移 `023`–`028`、漏洞台账、集中用量、模型配置与切换、暂停及检查点恢复、工具和正文实时进度、续审队列、可选带入上一轮发现、通用对话停止后保留部分回复、导出已确认漏洞、Semgrep 版本与规则列表 | W4 复用续审、暂停恢复和调用账本，仅验收业务流程实际经过的入口 |
+| **V3 可靠执行与并行复核** | [V3 开发规格](specs/V3-可靠执行与并行复核.md)（`V3-S01`–`V3-S14`）已有工程验收记录。固定阶段、Outbox、租约与结果幂等、执行指标、隔离容器和双 Worker 真实模型并行复核均已取得运行证据。 | 继续使用已有执行能力；`V3-S14` 人工签收单独登记。 |
+| **W4 业务规则审查与证据复核** | `W4-S01` 至 `W4-S03` 专项检查通过；`W4-S04` 已在浏览器完成业务提交、两处源码回查、复核展示和下载；`W4-S05` 两组真实模型运行已完成，已核对独立复核的数据库记录。[S01–S02](../data/doc-updates/20261201-w4-start/verification.md) · [S03](../data/doc-updates/20261201-w4-evidence/verification.md) · [浏览器与真实模型运行](../data/doc-updates/20261201-w4-release/verification.md) | `W4-S05` 待独立标签离线评分和发布签认。 |
 
 本轮 V2 真实模型对照严格共享冻结四语言公开样例、`glm-5.3-flash` 模型、五工具集与 `--max-calls 12 --max-tokens 100000` 预算上限。CloudBuy 仍留作独立评测，人工标签与答案保持独立身份和目录。
 

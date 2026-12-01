@@ -29,19 +29,20 @@ var (
 	ErrProtocol   = errors.New("protocol violation")
 )
 
-// Config 固定解释器与等待期限；期限必须为正。
+// Config 固定解释器与等待期限；StartTimeout 必须为正，RequestTimeout <= 0 表示不设单次请求超时。
 type Config struct {
 	PythonPath       string          // uv 预备环境的固定解释器
 	WorkDir          string          // Python 工作目录（与受审源码分开）
 	StartTimeout     time.Duration   // 握手期限
-	RequestTimeout   time.Duration   // 单次请求期限
+	RequestTimeout   time.Duration   // 单次请求期限（<= 0 表示不限制）
 	Args             []string        // 固定为 -m minisca_agent；测试注入脚本覆盖
 	PipelineMode     string          // 可选："verify" | "single"
 	MaxRounds        int             // 可选：单会话轮次上限覆盖
 	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
 	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
 	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
-	SourceProbePath  string          // 可选：无模型复核探针读取的快照路径
+	BusinessContext  json.RawMessage
+	SourceProbePath  string // 可选：无模型复核探针读取的快照路径
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
@@ -83,8 +84,8 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if cfg.StartTimeout <= 0 || cfg.RequestTimeout <= 0 {
-		return nil, fmt.Errorf("workerhost: start/request timeout must be positive")
+	if cfg.StartTimeout <= 0 {
+		return nil, fmt.Errorf("workerhost: start timeout must be positive")
 	}
 	args := cfg.Args
 	if args == nil {
@@ -184,6 +185,12 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 		h.drop(body["request_id"].(string))
 		return nil, fmt.Errorf("%w: send %s: %w", ErrNotRunning, type_, err)
 	}
+	var timeoutCh <-chan time.Time
+	if h.cfg.RequestTimeout > 0 {
+		timer := time.NewTimer(h.cfg.RequestTimeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
 	select {
 	case reply := <-ch:
 		var out map[string]json.RawMessage
@@ -191,7 +198,7 @@ func (h *Host) Request(type_ string, payload map[string]any) (map[string]json.Ra
 			return nil, fmt.Errorf("decode %s reply: %w", type_, err)
 		}
 		return out, nil
-	case <-time.After(h.cfg.RequestTimeout):
+	case <-timeoutCh:
 		h.drop(body["request_id"].(string))
 		return nil, fmt.Errorf("%w: %s after %s", ErrTimeout, type_, h.cfg.RequestTimeout)
 	case err := <-h.exited:
@@ -487,6 +494,9 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Confi
 	}
 	if cfg.PriorFindings != "" {
 		message["prior_findings"] = cfg.PriorFindings
+	}
+	if len(cfg.BusinessContext) > 0 {
+		message["business_context"] = cfg.BusinessContext
 	}
 	return message
 }

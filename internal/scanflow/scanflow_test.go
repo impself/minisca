@@ -78,7 +78,8 @@ func (f fixture) startRun(t *testing.T) scanflow.Run {
 	if err := f.st.MarkTaskReady(ctx, task.ID, "/tmp/src-scanflow", digest, 1); err != nil {
 		t.Fatal(err)
 	}
-	runID, err := f.st.StartReviewWithBudget(ctx, task.ID, digest, "glm-test", "查注入", "", "goal+focus", "", 4, 1000, store.RunIdempotency{})
+	runID, err := f.st.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: task.ID, SnapshotDigest: digest,
+		Model: "glm-test", Focus: "查注入", ComposedGoal: "goal+focus", MaxCalls: 4, MaxTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}

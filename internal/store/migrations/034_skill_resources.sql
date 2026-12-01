@@ -1,0 +1,2 @@
+ALTER TABLE skill_files ADD COLUMN is_binary BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE review_runs ADD COLUMN skill_ids UUID[] NOT NULL DEFAULT '{}';

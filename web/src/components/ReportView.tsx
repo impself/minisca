@@ -19,6 +19,7 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
+import { BusinessRuleList } from './BusinessRuleList';
 import { EvidenceCode, SnapshotCodeViewer } from './EvidenceCode';
 import { triggerDownload } from '../download';
 import { traceNodes } from '../format';
@@ -495,10 +496,12 @@ function CandidateCard({
   const isConfirmed = annotation?.verdict === 'confirmed';
   const review = item.verification_review;
   const reviewBadge = review?.status === 'confirmed_both'
-    ? { label: '独立复核确认', cls: 'ms-chip--ok', tip: review.reason || '经独立会话交叉核对确认成立' }
-    : review?.status === 'disputed'
-      ? { label: '复核有分歧', cls: 'ms-chip--warn', tip: review.reason || '初判与独立复核结论不一致，请核对依据' }
-      : { label: '待复核', cls: 'ms-chip--muted', tip: review?.reason || '未完成独立复核' };
+    ? { label: '双方独立确认', cls: 'ms-chip--ok' }
+    : review?.verifier_verdict === 'insufficient'
+      ? { label: '复核证据不足', cls: 'ms-chip--warn' }
+      : review?.status === 'disputed'
+        ? { label: '复核有分歧', cls: 'ms-chip--warn' }
+        : { label: '未经独立复核', cls: 'ms-chip--muted' };
 
   return (
     <li
@@ -515,7 +518,7 @@ function CandidateCard({
         <span className="ms-cand-code ms-mono">#{String(index + 1).padStart(2, '0')}</span>
         <ExclamationCircleOutlined className="ms-cand-icon" />
         <strong>{item.title}</strong>
-        <Tooltip title={reviewBadge.tip}>
+        <Tooltip title={review?.reason || reviewBadge.label}>
           <span className={`ms-chip ${reviewBadge.cls}`}>{reviewBadge.label}</span>
         </Tooltip>
         <div className="ms-candidate-verdict-group" onClick={(e) => e.stopPropagation()}>
@@ -558,6 +561,8 @@ function CandidateCard({
           </>
         )}
       </div>
+
+      <BusinessEvidence item={item} scanId={scanId} runId={runId} onInspectTarget={onInspectTarget} />
 
       {/* ① 漏洞位置与引用 */}
       <div className="ms-cand-section">
@@ -615,7 +620,7 @@ function CandidateCard({
       )}
 
       {/* ⑤ 调用链路 */}
-      {item.trace && (
+      {item.trace && !item.trace_steps?.length && (
         <div className="ms-cand-section">
           <span className="ms-field-key">调用链路</span>
           <ol className="ms-trace">
@@ -629,10 +634,9 @@ function CandidateCard({
         </div>
       )}
 
-      {/* 独立复核详情：分歧直接展开提醒；已确认默认折叠，点击按需查看 */}
       {review && review.status === 'disputed' && (
         <div className="ms-cand-section ms-review-dispute">
-          <span className="ms-field-key">复核分歧</span>
+          <span className="ms-field-key">{reviewBadge.label}</span>
           {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
           {review.verifier_refs && review.verifier_refs.length > 0 && (
             <div className="ms-candidate-refs">
@@ -657,7 +661,7 @@ function CandidateCard({
       )}
       {review && review.status !== 'disputed' && (review.status === 'confirmed_both' || (review.verifier_refs && review.verifier_refs.length > 0)) && (
         <details className="ms-review-fold">
-          <summary>独立复核已确认 · 查看复核依据与引用</summary>
+          <summary>{reviewBadge.label} · 查看复核依据与引用</summary>
           <div className="ms-review-fold-body">
             {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
             {review.verifier_refs && review.verifier_refs.length > 0 && (
@@ -683,6 +687,37 @@ function CandidateCard({
         </details>
       )}
     </li>
+  );
+}
+
+function BusinessEvidence({ item, scanId, runId, onInspectTarget }: {
+  item: Pick<ReportCandidate, 'rule_ids' | 'trace_steps'>;
+  scanId: string;
+  runId: string;
+  onInspectTarget: (target: CodeInspectionTarget) => void;
+}) {
+  return (
+    <>
+      {Boolean(item.rule_ids?.length) && (
+        <div className="ms-cand-section">
+          <span className="ms-field-key">适用业务规则</span>
+          <span className="ms-mono">{item.rule_ids?.join('、')}</span>
+        </div>
+      )}
+      {Boolean(item.trace_steps?.length) && (
+        <div className="ms-cand-section">
+          <span className="ms-field-key">源码步骤</span>
+          <ol className="ms-business-steps">
+            {item.trace_steps?.map((step, index) => (
+              <li key={index}>
+                <span>{step.description}</span>
+                <RefLink scanId={scanId} runId={runId} ref={step} onInspectTarget={onInspectTarget} />
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -838,6 +873,7 @@ export function ReportView({
   onPrefillFollowUp?: (text: string) => void;
 }) {
   const rep = report.run.report!;
+  const businessRules = report.run.business_context?.rules;
   const { message } = AntApp.useApp();
   const [filter, setFilter] = useState<TriageFilter>('all');
   const [query, setQuery] = useState('');
@@ -1075,6 +1111,7 @@ export function ReportView({
                 onDone={(next) => onAnnotationChange('excluded', index, next)}
               />
             </div>
+            <BusinessEvidence item={item} scanId={scanId} runId={runId} onInspectTarget={onInspectTarget} />
             <div className="ms-excluded-reason">{item.reason}</div>
             {item.refs && item.refs.length > 0 && (
               <div className="ms-candidate-refs">
@@ -1097,6 +1134,7 @@ export function ReportView({
 
   return (
     <div className="ms-report">
+      {businessRules && <BusinessRuleList rules={businessRules} />}
       {filterBar}
 
       {(filter === 'all' || filter === 'candidates' || filter === 'pending' || filter === 'confirmed' || filter === 'false_positive') && (

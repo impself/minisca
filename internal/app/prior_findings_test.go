@@ -83,11 +83,11 @@ func TestPriorFindingsBlockLimits(t *testing.T) {
 }
 
 func TestFollowUpDigestDistinguishesCarry(t *testing.T) {
-	plain := followUpDigest("复核", nil, "digest", 0, 0, false)
-	if carry := followUpDigest("复核", nil, "digest", 0, 0, true); carry == plain {
+	plain := followUpDigest(FollowUpInput{Focus: "复核"}, "digest")
+	if carry := followUpDigest(FollowUpInput{Focus: "复核", CarryContext: true}, "digest"); carry == plain {
 		t.Fatal("是否带入上一轮线索属于提交内容，摘要应不同")
 	}
-	if repeat := followUpDigest("复核", nil, "digest", 0, 0, false); repeat != plain {
+	if repeat := followUpDigest(FollowUpInput{Focus: "复核"}, "digest"); repeat != plain {
 		t.Fatal("相同提交内容的摘要应稳定")
 	}
 }

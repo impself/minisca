@@ -62,3 +62,15 @@ func TestRenderReportMarkdownIncludesVerificationReview(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderReportMarkdownDistinguishesInsufficientEvidence(t *testing.T) {
+	md, err := renderReportMarkdown([]byte(`{"run":{"report":{"stop_reason":"model_concluded","candidates":[{
+		"title":"归档显示","verification_review":{"status":"disputed","verifier_verdict":"insufficient","reason":"缺少关联文件"}
+	}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(md), "- 独立复核：复核证据不足（缺少关联文件）") {
+		t.Fatalf("Markdown 应显示证据不足：%s", md)
+	}
+}

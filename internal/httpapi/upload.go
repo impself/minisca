@@ -66,12 +66,6 @@ func (a api) createScan(c *gin.Context) {
 		return
 	}
 	skillIDs := parseSkillIDs(c.PostForm("skills"))
-	if len(skillIDs) > 0 {
-		if _, err := a.svc.Store.SkillsByIDs(c.Request.Context(), skillIDs); err != nil {
-			respondError(c, http.StatusBadRequest, "invalid_skills", "选用的技能不存在或已删除")
-			return
-		}
-	}
 	idemKey := c.GetHeader("Idempotency-Key")
 	if len(idemKey) > maxIdempotencyKeyBytes {
 		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
@@ -129,6 +123,8 @@ func (a api) createScan(c *gin.Context) {
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
+	case errors.Is(err, app.ErrSkillPayload):
+		respondError(c, http.StatusBadRequest, "invalid_skills", err.Error())
 	case errors.Is(err, tools.ErrInvalidScope):
 		respondError(c, http.StatusBadRequest, "invalid_scope", "分析及禁止读取的路径必须存在于压缩包中，使用相对路径")
 	case errors.Is(err, workspace.ErrInvalidArchive):

@@ -18,6 +18,8 @@ import {
   VerticalAlignBottomOutlined,
 } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
+import { BusinessReviewDialog } from './BusinessReviewDialog';
+import { BusinessRuleList } from './BusinessRuleList';
 import { Composer } from './Composer';
 import { ScopeSelector, type Scope } from './ScopeSelector';
 import { formatClock, formatTime, shortTime } from '../format';
@@ -239,6 +241,7 @@ export function ChatWorkspace({
   const [importEvents, setImportEvents] = useState<ScanEventMsg[]>([]);
   const [liveThinking, setLiveThinking] = useState<LiveRunStatus | null>(null);
   const [expandedRuns, setExpandedRuns] = useState<Record<string, boolean>>({});
+  const [businessReviewOpen, setBusinessReviewOpen] = useState(false);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
   // 已受理暂停请求、等待当前轮次结束的运行。
   const [pausingRunId, setPausingRunId] = useState<string | null>(null);
@@ -813,6 +816,8 @@ export function ChatWorkspace({
   // ── 会话态：双栏协同审查工作台 ──────────────────
   const goalText = detail.goal.trim() ? detail.goal : '全面安全审查（默认全量）';
   const selectedRun = detail.runs.find((run) => run.id === selectedRunId) ?? detail.runs[0];
+  const hasTechnicalReport = detail.runs.some((run) => run.status === 'completed' && !run.business_context);
+  const businessReviewBlocked = runInProgress || Boolean(pausedRun) || Boolean(dispatchingQueueId);
   const chronologicalRuns = [...detail.runs].reverse();
   const canShowCanvas = detail.import_status === 'ready' && canvasOpen;
   const showLeftPane = !canvasMaximized && (!compactMode || !canShowCanvas || compactPane === 'stream');
@@ -918,6 +923,24 @@ export function ChatWorkspace({
 
   return (
     <div className="ms-workbench">
+      {hasTechnicalReport && (
+        <BusinessReviewDialog
+          scanId={detail.id}
+          open={businessReviewOpen}
+          blocked={businessReviewBlocked}
+          onClose={() => setBusinessReviewOpen(false)}
+          onStarted={(runId) => {
+            setBusinessReviewOpen(false);
+            setInspectTarget(null);
+            onSelectRunId(runId);
+            onCanvasOpenChange(true);
+            onCanvasTabChange('list');
+            if (compactMode) setCompactPane('canvas');
+            onRefreshDetail();
+            onRefreshScans?.();
+          }}
+        />
+      )}
       {detailError && (
         <Alert
           type="warning"
@@ -1069,18 +1092,23 @@ export function ChatWorkspace({
                     const progress = runLive ? liveProgressView(runLive) : null;
                     return (
                       <div key={run.id} className="ms-run-turn">
-                        {run.focus?.trim() && (
+                        {(run.focus?.trim() || run.business_context) && (
                           <div className="ms-message ms-message-user">
                             <Bubble
                               placement="end"
                               header={
                                 <span className="ms-message-head">
-                                  <span>补充重点</span>
+                                  <span>{run.business_context ? '业务续审' : '补充重点'}</span>
                                   <time className="ms-mono">{formatClock(new Date(run.started_at))}</time>
                                   <span className="ms-user-avatar">你</span>
                                 </span>
                               }
-                              content={<div className="ms-message-text">{run.focus}</div>}
+                              content={(
+                                <>
+                                  {run.focus && <div className="ms-message-text">{run.focus}</div>}
+                                  {run.business_context && <BusinessRuleList rules={run.business_context.rules} />}
+                                </>
+                              )}
                               classNames={{ content: 'ms-user-bubble' }}
                             />
                           </div>
@@ -1089,13 +1117,14 @@ export function ChatWorkspace({
                           type="button"
                           className={`ms-run-artifact${isSelected ? ' ms-run-artifact--active' : ''}`}
                           onClick={() => {
+                            if (!isSelected) setInspectTarget(null);
                             onSelectRunId(run.id);
                             onCanvasOpenChange(true);
                             if (compactMode) setCompactPane('canvas');
                           }}
                         >
                           <div className="ms-run-artifact-head">
-                            <span className="ms-run-index">第 {runNumber} 次审查</span>
+                            <span className="ms-run-index">第 {runNumber} 次审查{run.business_context ? ' · 业务续审' : ''}</span>
                             <span className={`ms-run-status ms-run-status--${stateKey}`}>
                               {isRunning && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
@@ -1107,9 +1136,11 @@ export function ChatWorkspace({
                             <span>
                               {run.focus?.trim()
                                 ? `重点：${run.focus.trim()}`
-                                : run.work_items.length > 0
-                                  ? `工作项 ${workDone}/${run.work_items.length} 已完成`
-                                  : '全量默认审查'}
+                                : run.business_context
+                                  ? `用户业务规则 ${run.business_context.rules.length} 条`
+                                  : run.work_items.length > 0
+                                    ? `工作项 ${workDone}/${run.work_items.length} 已完成`
+                                    : '全量默认审查'}
                             </span>
                             <span className="ms-run-artifact-cta">
                               {isRunning ? '查看进度' : '查看详情'}
@@ -1251,7 +1282,7 @@ export function ChatWorkspace({
                 onSubmitted={onSubmitted}
                 onFollowUp={detail.import_status === 'ready' ? handleComposerFollowUp : undefined}
                 // 只有已经形成结论的运行才有可带入的候选与待核查事项。
-                carryAvailable={detail.runs.some((run) => run.status === 'completed')}
+                carryAvailable={hasTechnicalReport}
                 allowAttachment={false}
                 blockedReason={composerBlocked}
                 sendKey={sendKey}
@@ -1319,6 +1350,8 @@ export function ChatWorkspace({
                 maximized={canvasMaximized}
                 onToggleMaximize={() => setCanvasMaximized((v) => !v)}
                 onPrefillFollowUp={handlePrefillFollowUp}
+                onStartBusinessReview={hasTechnicalReport ? () => setBusinessReviewOpen(true) : undefined}
+                businessReviewBlocked={businessReviewBlocked}
               />
             ) : (
               <LiveAuditCanvas

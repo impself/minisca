@@ -27,7 +27,19 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 	}
 	st := &Store{pool: pool}
 
-	// 迁移前用 028 时代的真实入口留下两条历史运行。
+	// 直接使用 028 的列，历史数据的准备不依赖当前版本的运行字段。
+	insertRun := func(taskID, digest string) string {
+		t.Helper()
+		var id string
+		err := pool.QueryRow(ctx, `INSERT INTO review_runs
+			(task_id,snapshot_digest,model,status,focus,composed_goal,max_calls,max_tokens)
+			VALUES ($1,$2,'glm-test','running','查注入','goal+focus',4,1000) RETURNING id`,
+			taskID, digest).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
 	pausedTask, err := st.CreateTask(ctx, TaskInput{Goal: "迁移前超预算暂停的运行"})
 	if err != nil {
 		t.Fatal(err)
@@ -36,10 +48,7 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 	if err := st.MarkTaskReady(ctx, pausedTask.ID, "/tmp/src-paused", pausedDigest, 1); err != nil {
 		t.Fatal(err)
 	}
-	pausedRun, err := st.StartReviewWithBudget(ctx, pausedTask.ID, pausedDigest, "glm-test", "查注入", "", "goal+focus", "", 4, 1000, RunIdempotency{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	pausedRun := insertRun(pausedTask.ID, pausedDigest)
 	if _, err := pool.Exec(ctx, `UPDATE review_runs
 		SET status='paused', pause_reason='budget_exhausted', report='{"stop_reason":"budget_exhausted"}'::jsonb
 		WHERE id=$1::uuid`, pausedRun); err != nil {
@@ -54,10 +63,7 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 	if err := st.MarkTaskReady(ctx, doneTask.ID, "/tmp/src-done", doneDigest, 1); err != nil {
 		t.Fatal(err)
 	}
-	doneRun, err := st.StartReviewWithBudget(ctx, doneTask.ID, doneDigest, "glm-test", "查注入", "", "goal+focus", "", 4, 1000, RunIdempotency{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	doneRun := insertRun(doneTask.ID, doneDigest)
 	if _, err := st.FinishRunReport(ctx, doneRun, "completed", []byte(`{}`), nil); err != nil {
 		t.Fatal(err)
 	}

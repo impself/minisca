@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	jsonv1 "encoding/json"
 	"encoding/json/v2"
 	"errors"
 	"log"
@@ -58,8 +59,14 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans/:id/file", a.browseSnapshotFile)
 	r.GET("/api/skills", a.listSkills)
 	r.POST("/api/skills", limitBody(), a.createSkill)
+	r.POST("/api/skills/import", limitBody(), a.importSkill)
+	r.GET("/api/skills/:skill_id", a.getSkill)
 	r.PUT("/api/skills/:skill_id", limitBody(), a.updateSkill)
 	r.DELETE("/api/skills/:skill_id", a.deleteSkill)
+	r.GET("/api/skills/:skill_id/export.zip", a.exportSkillZip)
+	r.GET("/api/skills/:skill_id/file", a.getSkillFile)
+	r.PUT("/api/skills/:skill_id/file", limitBody(), a.upsertSkillFile)
+	r.DELETE("/api/skills/:skill_id/file", a.deleteSkillFile)
 	r.GET("/api/tools", a.listTools)
 	r.GET("/api/scans/:id", a.scanDetails)
 	r.DELETE("/api/scans/:id", a.deleteScan)
@@ -215,19 +222,20 @@ type workItemView struct {
 }
 
 type runItem struct {
-	ID           string         `json:"id"`
-	Status       string         `json:"status"`
-	Generation   int            `json:"generation"`
-	ControlState string         `json:"control_state"`
-	Focus        string         `json:"focus,omitzero"`
-	MaxCalls     int            `json:"max_calls,omitzero"`
-	MaxTokens    int            `json:"max_tokens,omitzero"`
-	UsedCalls    int            `json:"used_calls,omitzero"`
-	UsedTokens   int            `json:"used_tokens,omitzero"`
-	PauseReason  string         `json:"pause_reason,omitzero"`
-	WorkItems    []workItemView `json:"work_items,omitempty"`
-	StartedAt    time.Time      `json:"started_at"`
-	FinishedAt   *time.Time     `json:"finished_at,omitzero"`
+	ID              string                 `json:"id"`
+	Status          string                 `json:"status"`
+	Generation      int                    `json:"generation"`
+	ControlState    string                 `json:"control_state"`
+	Focus           string                 `json:"focus,omitzero"`
+	MaxCalls        int                    `json:"max_calls,omitzero"`
+	MaxTokens       int                    `json:"max_tokens,omitzero"`
+	UsedCalls       int                    `json:"used_calls,omitzero"`
+	UsedTokens      int                    `json:"used_tokens,omitzero"`
+	PauseReason     string                 `json:"pause_reason,omitzero"`
+	BusinessContext *store.BusinessContext `json:"business_context,omitzero"`
+	WorkItems       []workItemView         `json:"work_items,omitempty"`
+	StartedAt       time.Time              `json:"started_at"`
+	FinishedAt      *time.Time             `json:"finished_at,omitzero"`
 }
 
 type scanDetail struct {
@@ -299,9 +307,10 @@ func (a api) scanDetails(c *gin.Context) {
 			Generation: r.Generation, ControlState: r.ControlState,
 			MaxCalls: r.MaxCalls, MaxTokens: r.MaxTokens,
 			UsedCalls: r.UsedCalls, UsedTokens: r.UsedTokens,
-			PauseReason: r.PauseReason,
-			WorkItems:   workItems,
-			StartedAt:   r.StartedAt, FinishedAt: r.FinishedAt,
+			PauseReason:     r.PauseReason,
+			BusinessContext: r.BusinessContext,
+			WorkItems:       workItems,
+			StartedAt:       r.StartedAt, FinishedAt: r.FinishedAt,
 		})
 	}
 	respondJSON(c, http.StatusOK, body)
@@ -323,11 +332,12 @@ func (a api) startScanRun(c *gin.Context) {
 		return
 	}
 	var body struct {
-		Focus        string   `json:"focus"`
-		SkillIDs     []string `json:"skill_ids"`
-		MaxCalls     int      `json:"max_calls"`
-		MaxTokens    int      `json:"max_tokens"`
-		CarryContext bool     `json:"carry_context"`
+		Focus           string            `json:"focus"`
+		SkillIDs        []string          `json:"skill_ids"`
+		MaxCalls        int               `json:"max_calls"`
+		MaxTokens       int               `json:"max_tokens"`
+		CarryContext    bool              `json:"carry_context"`
+		BusinessContext jsonv1.RawMessage `json:"business_context"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil {
 		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
@@ -342,10 +352,23 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
 		return
 	}
-	runID, reused, err := a.svc.StartFollowUpRun(c.Request.Context(), id, focus, body.SkillIDs, idemKey, body.MaxCalls, body.MaxTokens, body.CarryContext)
+	var businessContext *store.BusinessContext
+	if len(body.BusinessContext) > 0 {
+		var err error
+		businessContext, err = app.ParseBusinessContext(body.BusinessContext)
+		if err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_business_context", err.Error())
+			return
+		}
+	}
+	run, err := a.svc.StartFollowUpRun(c.Request.Context(), id, app.FollowUpInput{
+		Focus: focus, SkillIDs: body.SkillIDs, IdempotencyKey: idemKey,
+		MaxCalls: body.MaxCalls, MaxTokens: body.MaxTokens, CarryContext: body.CarryContext,
+		BusinessContext: businessContext,
+	})
 	switch {
 	case err == nil:
-		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "reused": reused})
+		respondJSON(c, http.StatusAccepted, gin.H{"run_id": run.ID, "reused": run.Reused})
 	case errors.Is(err, store.ErrTaskNotFound):
 		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
 	case errors.Is(err, app.ErrTaskNotReady):
@@ -354,6 +377,8 @@ func (a api) startScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_skills", "选用的技能不存在、已删除或数量超限")
 	case errors.Is(err, app.ErrRunInProgress):
 		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，请等待完成后再补充重点")
+	case errors.Is(err, app.ErrBusinessParentRequired):
+		respondError(c, http.StatusConflict, "technical_review_required", "请完成技术审查后再提交业务规则")
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "提交键已绑定不同的提交内容，请重新发起")
 	default:

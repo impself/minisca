@@ -173,6 +173,12 @@ func TestResolveLLM(t *testing.T) {
 			want: LLMConfig{BaseURL: "https://a", APIKey: "k", Model: "m", Timeout: DefaultLLMTimeoutSeconds},
 		},
 		{
+			name: "zero env timeout disables per-request timeout",
+			file: LLMConfig{BaseURL: "https://a", APIKey: "k", Model: "m", Timeout: 45},
+			env:  map[string]string{"MINISCA_TIMEOUT_SECONDS": "0"},
+			want: LLMConfig{BaseURL: "https://a", APIKey: "k", Model: "m", Timeout: 0},
+		},
+		{
 			name:    "garbage env timeout errors",
 			file:    LLMConfig{BaseURL: "https://a", APIKey: "k", Model: "m"},
 			env:     map[string]string{"MINISCA_TIMEOUT_SECONDS": "soon"},

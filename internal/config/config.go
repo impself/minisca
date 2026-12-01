@@ -14,8 +14,8 @@ import (
 	"strings"
 )
 
-// DefaultLLMTimeoutSeconds is applied when no positive timeout is configured.
-const DefaultLLMTimeoutSeconds = 60
+// DefaultLLMTimeoutSeconds is 0 (no per-request timeout limit by default).
+const DefaultLLMTimeoutSeconds = 0
 
 // LLMConfig holds settings for the LLM API client.
 type LLMConfig struct {
@@ -88,12 +88,12 @@ func (c Config) ResolveLLM() (LLMConfig, error) {
 	}
 	if v := env("MINISCA_TIMEOUT_SECONDS"); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return LLMConfig{}, fmt.Errorf("MINISCA_TIMEOUT_SECONDS must be a positive integer, got %q", v)
+		if err != nil || n < 0 {
+			return LLMConfig{}, fmt.Errorf("MINISCA_TIMEOUT_SECONDS must be a non-negative integer, got %q", v)
 		}
 		llm.Timeout = n
 	}
-	if llm.Timeout <= 0 {
+	if llm.Timeout < 0 {
 		llm.Timeout = DefaultLLMTimeoutSeconds
 	}
 

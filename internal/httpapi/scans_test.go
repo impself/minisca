@@ -404,8 +404,7 @@ func TestFollowUpCarryContextIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	priorRun, err := svc.Store.StartReviewWithBudget(t.Context(), scanID, *details.Task.SourceDigest,
-		"carry-prior", "", "", "", "", 0, 0, store.RunIdempotency{})
+	priorRun, err := svc.Store.StartReviewWithBudget(t.Context(), store.ReviewRunInput{TaskID: scanID, SnapshotDigest: *details.Task.SourceDigest, Model: "carry-prior"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,6 +670,7 @@ func TestSkillInjectionIntegration(t *testing.T) {
 		strings.NewReader(buf.String())).WithContext(t.Context()))
 	upReq := httptest.NewRequest(http.MethodPost, "/api/scans", strings.NewReader(buf.String()))
 	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upReq.Header.Set("Idempotency-Key", "skill-import-retry")
 	up = httptest.NewRecorder()
 	r.ServeHTTP(up, upReq)
 	if up.Code != http.StatusAccepted {
@@ -732,6 +732,29 @@ func TestSkillInjectionIntegration(t *testing.T) {
 	r.ServeHTTP(bad, badReq)
 	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "invalid_skills") {
 		t.Fatalf("不存在技能应 400: %d %s", bad.Code, bad.Body.String())
+	}
+	if err := svc.Store.DeleteSkill(t.Context(), skillID); err != nil {
+		t.Fatal(err)
+	}
+	retryUpload := httptest.NewRequest(http.MethodPost, "/api/scans", bytes.NewReader(buf.Bytes()))
+	retryUpload.Header = upReq.Header.Clone()
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, retryUpload)
+	if w.Code != http.StatusAccepted || jsonField(t, w.Body.String(), "scan_id") != scanID {
+		t.Fatalf("重复上传：%d %s", w.Code, w.Body.String())
+	}
+	runID := jsonField(t, follow.Body.String(), "run_id")
+	for _, tc := range []struct {
+		focus  string
+		status int
+	}{{"补充重点", http.StatusAccepted}, {"不同重点", http.StatusConflict}} {
+		req := httptest.NewRequest(http.MethodPost, "/api/scans/"+scanID+"/runs", strings.NewReader(`{"focus":"`+tc.focus+`","skill_ids":["`+skillID+`"]}`))
+		req.Header = followReq.Header.Clone()
+		w = httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != tc.status || (tc.status == http.StatusAccepted && (jsonField(t, w.Body.String(), "run_id") != runID || !strings.Contains(w.Body.String(), `"reused":true`))) {
+			t.Fatalf("重复续审：%d %s", w.Code, w.Body.String())
+		}
 	}
 }
 

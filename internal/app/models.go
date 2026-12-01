@@ -71,11 +71,8 @@ func (s *Service) buildClientFromProfile(profile store.ModelProfile) (*llm.Clien
 	if profile.Model != "" {
 		cfg.Model = profile.Model
 	}
-	if profile.TimeoutSeconds > 0 {
+	if profile.TimeoutSeconds >= 0 {
 		cfg.Timeout = profile.TimeoutSeconds
-	}
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 60
 	}
 	if profile.APIKey != "" {
 		cfg.APIKey = profile.APIKey

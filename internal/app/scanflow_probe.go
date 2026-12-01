@@ -187,7 +187,7 @@ func (s *Service) verifySourceProbe(ctx context.Context, lease scanflow.Lease, s
 	if kind == sourceReviewModel {
 		mode = "source_review"
 		review = s.newSourceReviewGateway(lease)
-		config.RequestTimeout = 5 * time.Minute
+		config.RequestTimeout = 0
 	} else {
 		target.Start, target.End = 1, 1
 	}
@@ -226,6 +226,12 @@ func (s *Service) verifySourceProbe(ctx context.Context, lease scanflow.Lease, s
 	}
 	defer host.Close()
 
+	var timeoutCh <-chan time.Time
+	if config.RequestTimeout > 0 {
+		timer := time.NewTimer(config.RequestTimeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
 	select {
 	case event := <-host.Events:
 		if rawString(event, "type") != "source_probe.result" || string(event["ok"]) != "true" {
@@ -249,7 +255,7 @@ func (s *Service) verifySourceProbe(ctx context.Context, lease scanflow.Lease, s
 		return read, nil
 	case <-ctx.Done():
 		return probeRead{}, ctx.Err()
-	case <-time.After(config.RequestTimeout):
+	case <-timeoutCh:
 		return probeRead{}, errors.New("source probe result timed out")
 	}
 }

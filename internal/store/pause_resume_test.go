@@ -20,7 +20,8 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runID, err := s.StartReviewWithBudget(ctx, task.ID, digest, "glm-test", "查注入", "", "goal+focus", "", 4, 1000, RunIdempotency{})
+	runID, err := s.StartReviewWithBudget(ctx, ReviewRunInput{TaskID: task.ID, SnapshotDigest: digest,
+		Model: "glm-test", Focus: "查注入", ComposedGoal: "goal+focus", MaxCalls: 4, MaxTokens: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}

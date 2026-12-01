@@ -121,5 +121,29 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("得到 %d: %s", w.Code, w.Body.String())
 		}
+		for _, tc := range []struct {
+			id    string
+			count int
+		}{{runID, 1}, {next, 0}} {
+			doc := getJSON(t, r, "/api/scans/"+scanID+"/runs/"+tc.id+"/report.json", http.StatusOK)
+			var exported struct {
+				Evidence map[string]struct {
+					Path       string
+					Start, End int
+				}
+			}
+			if err := json.Unmarshal([]byte(doc), &exported); err != nil {
+				t.Fatal(err)
+			}
+			if exported.Evidence == nil || len(exported.Evidence) != tc.count {
+				t.Fatalf("导出凭证：%+v", exported)
+			}
+			if tc.count == 1 {
+				ref := exported.Evidence[evID]
+				if ref.Path != "main.go" || ref.Start != 1 || ref.End != 1 {
+					t.Fatalf("导出位置：%+v", ref)
+				}
+			}
+		}
 	})
 }

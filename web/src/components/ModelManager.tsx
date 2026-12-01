@@ -77,7 +77,7 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
       model: '',
       api_key: '',
       clear_api_key: false,
-      timeout_seconds: 60,
+      timeout_seconds: 0,
       enabled: true,
       is_active: (profiles?.length ?? 0) === 0,
     });
@@ -422,11 +422,11 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
           <div className="ms-skill-form-row">
             <Form.Item
               name="timeout_seconds"
-              label="超时（秒）"
-              rules={[{ required: true, message: '请输入超时时间' }]}
+              label="超时（秒，0 为不限）"
+              rules={[{ required: true, message: '请输入超时时间（0 表示不限）' }]}
               className="ms-skill-form-icon"
             >
-              <InputNumber min={1} max={600} style={{ width: '100%' }} />
+              <InputNumber min={0} max={600} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="enabled" label="启用" valuePropName="checked">
               <Switch checkedChildren="启用" unCheckedChildren="停用" />

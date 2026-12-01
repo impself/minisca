@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	defaultTimeout      = 180 * time.Second
 	defaultMaxBodyBytes = 2 << 20 // 2 MiB
 )
 
@@ -76,8 +75,8 @@ func NewHandler(cfg Config) (http.Handler, error) {
 		return nil, errors.New("modelproxy: gateway token is required")
 	}
 	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
+	if timeout < 0 {
+		timeout = 0
 	}
 	resolve := cfg.ResolveUpstream
 	resolveProfile := cfg.ResolveProfile
@@ -255,8 +254,12 @@ func (g *gateway) forwardChatCompletions(w http.ResponseWriter, r *http.Request)
 	if timeout <= 0 {
 		timeout = g.defaultTimeout
 	}
-	reqCtx, cancel := context.WithTimeout(r.Context(), timeout)
-	defer cancel()
+	reqCtx := r.Context()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(reqCtx, timeout)
+		defer cancel()
+	}
 
 	endpoint := strings.TrimRight(strings.TrimSpace(up.BaseURL), "/") + "/chat/completions"
 	upstreamReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))

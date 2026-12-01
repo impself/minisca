@@ -169,7 +169,7 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(s_rules["cross_file_total"], 2)
         self.assertEqual(s_rules["cross_file_hit"], 0)
 
-        # Agent 报告通过 trace 给出跨文件链路且排除项涵盖 protected 跨文件理由，均计跨文件命中。
+        # 描述可以提及端点，读取凭证须另行核对。
         agent_doc = {
             "run": {"id": "r-agent", "status": "completed", "report": {
                 "stop_reason": "model_concluded",
@@ -194,8 +194,24 @@ class ScorerTest(unittest.TestCase):
         s_agent = score_report(agent_doc, labels, group="multi_agent_verify")
         self.assertEqual(s_agent["confirmed_tp"], 1)
         self.assertEqual(s_agent["correct_exclusions"], 1)
-        self.assertEqual(s_agent["cross_file_hit"], 2)
+        self.assertEqual(s_agent["cross_file_mentioned"], 2)
+        self.assertEqual(s_agent["cross_file_hit"], 0)
         self.assertEqual(s_agent["cross_file_total"], 2)
+        report = agent_doc["run"]["report"]
+        refs = report["candidates"][0]["refs"]
+        refs[0]["evidence_id"] = "store-read"
+        agent_doc["evidence"] = {"store-read": {"path": "logdigest/store.py", "start": 23, "end": 35}}
+        self.assertEqual(score_report(agent_doc, labels)["cross_file_hit"], 0)
+        refs.append({"evidence_id": "render-read", "path": "logdigest/render.py", "start": 37, "end": 37})
+        self.assertEqual(score_report(agent_doc, labels)["cross_file_hit"], 0)
+        agent_doc["evidence"]["render-read"] = {"path": "logdigest/render.py", "start": 40, "end": 45}
+        self.assertEqual(score_report(agent_doc, labels)["cross_file_hit"], 0)
+        agent_doc["evidence"]["render-read"]["start"] = 35
+        self.assertEqual(score_report(agent_doc, labels)["cross_file_hit"], 1)
+        for ref in report["excluded"][0]["refs"]:
+            ref["evidence_id"] = ref["path"]
+            agent_doc["evidence"][ref["path"]] = dict(ref)
+        self.assertEqual(score_report(agent_doc, labels)["cross_file_hit"], 2)
 
     def test_failed_run_counted_separately_not_as_misses(self):
         # 执行失败的扫描不得计为漏报或 0% 召回率：单独统计并标不适用。

@@ -123,31 +123,39 @@ const MaxSkillsPerRun = 3
 // ErrSkillPayload 表示选用的技能不存在或总量超限。
 var ErrSkillPayload = errors.New("invalid skill selection")
 
-// ComposeGoalWithSkills 把选用技能的调查指令并入执行目标；随 goal
-// 持久化，报告材料与历史可查。指令总量设字节上限，防止材料超限。
-func (s *Service) ComposeGoalWithSkills(ctx context.Context, goal string, skillIDs []string) (string, error) {
+func (s *Service) prepareReviewInput(ctx context.Context, input store.ReviewRunInput, skillIDs []string) (store.ReviewRunInput, error) {
 	if len(skillIDs) == 0 {
-		return goal, nil
+		return input, nil
 	}
 	if len(skillIDs) > MaxSkillsPerRun {
-		return "", fmt.Errorf("%w: 最多选用 %d 个技能", ErrSkillPayload, MaxSkillsPerRun)
+		return input, fmt.Errorf("%w: 最多选用 %d 个技能", ErrSkillPayload, MaxSkillsPerRun)
 	}
-	skills, err := s.Store.SkillsByIDs(ctx, skillIDs)
+	skills, err := s.Store.ReviewSkills(ctx, skillIDs)
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrSkillPayload, err)
+		return input, fmt.Errorf("%w: %v", ErrSkillPayload, err)
 	}
 	var b strings.Builder
-	b.WriteString(goal)
+	b.WriteString(input.ComposedGoal)
 	for _, skill := range skills {
+		input.SkillVersionIDs = append(input.SkillVersionIDs, skill.VersionID)
 		b.WriteString("\n\n[技能 · ")
 		b.WriteString(skill.Title)
 		b.WriteString("]\n")
-		b.WriteString(skill.Instructions)
+		b.WriteString(skill.SkillMD)
+		if len(skill.Files) > 0 {
+			b.WriteString("\n\n该技能附带只读参考文件（可使用 skill_read 工具按需查阅，不执行脚本；skill_id=")
+			b.WriteString(skill.ID)
+			b.WriteString("）：\n")
+			for _, f := range skill.Files {
+				fmt.Fprintf(&b, "- %s (%d bytes)\n", f.Path, f.SizeBytes)
+			}
+		}
 	}
-	if len([]byte(b.String())) > 60_000 {
-		return "", fmt.Errorf("%w: 技能指令总量超出执行目标上限", ErrSkillPayload)
+	if b.Len() > 120_000 {
+		return input, fmt.Errorf("%w: 技能指令总量超出执行目标上限", ErrSkillPayload)
 	}
-	return b.String(), nil
+	input.ComposedGoal = b.String()
+	return input, nil
 }
 
 // ErrTaskNotReady 表示任务的源码尚未就绪，不能发起新运行。
@@ -189,10 +197,6 @@ var ErrIdempotencyConflict = errors.New("idempotency key conflict")
 
 // ImportTask 保存用户原文供展示，自动执行时将所选技能指令并入 Agent 目标。
 func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInput) (ImportResult, error) {
-	composed, err := s.ComposeGoalWithSkills(ctx, input.Goal, input.SkillIDs)
-	if err != nil {
-		return ImportResult{}, err
-	}
 	taskInput := store.TaskInput{Goal: input.Goal, AnalyzePaths: input.Scope.Analyze,
 		DenyReadPaths: input.Scope.DenyRead, StartPending: s.autoRun}
 	if input.Key != "" {
@@ -202,6 +206,19 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 		}
 		taskInput.IdempotencyKey = &input.Key
 		taskInput.ContentDigest = &digest
+		existing, err := s.Store.GetTaskByIdempotencyKey(ctx, input.Key)
+		if err == nil {
+			return reusedImport(existing, digest)
+		}
+		if !errors.Is(err, store.ErrTaskNotFound) {
+			return ImportResult{}, err
+		}
+	}
+	runInput, err := s.prepareReviewInput(ctx, store.ReviewRunInput{
+		ComposedGoal: input.Goal, MaxCalls: input.MaxCalls, MaxTokens: input.MaxTokens,
+	}, input.SkillIDs)
+	if err != nil {
+		return ImportResult{}, err
 	}
 	task, err := s.Store.CreateTask(ctx, taskInput)
 	if errors.Is(err, store.ErrDuplicateTaskKey) {
@@ -209,11 +226,7 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 		if gerr != nil {
 			return ImportResult{}, gerr
 		}
-		if existing.ContentDigest == nil || *existing.ContentDigest != *taskInput.ContentDigest {
-			return ImportResult{Task: existing}, ErrIdempotencyConflict
-		}
-		// 幂等命中：返回原任务，不重复导入、不新增执行。
-		return ImportResult{Task: existing}, nil
+		return reusedImport(existing, *taskInput.ContentDigest)
 	}
 	if err != nil {
 		return ImportResult{}, err
@@ -238,18 +251,28 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 	task.SourcePath = new(sourcePath)
 	task.SourceDigest = new(snap.Digest)
 	if s.autoRun {
-		go s.autoExecute(task.ID, snap.Digest, composed, input.MaxCalls, input.MaxTokens)
+		runInput.TaskID, runInput.SnapshotDigest = task.ID, snap.Digest
+		go s.autoExecute(runInput)
 	}
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
+}
+
+func reusedImport(task store.Task, digest string) (ImportResult, error) {
+	result := ImportResult{Task: task}
+	if task.ContentDigest == nil || *task.ContentDigest != digest {
+		return result, ErrIdempotencyConflict
+	}
+	return result, nil
 }
 
 // autoExecute 在导入完成后自动创建运行并执行（未配置模型时请求按无
 // 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
 // 记录为 failed。
-func (s *Service) autoExecute(taskID, digest, composedGoal string, maxCalls, maxTokens int) {
+func (s *Service) autoExecute(input store.ReviewRunInput) {
+	taskID := input.TaskID
 	_, modelName, _, _ := s.resolveScanLLM(context.Background())
-	runID, err := s.Store.StartReviewWithBudget(context.Background(), taskID, digest,
-		cmp.Or(modelName, "auto-run"), "", "", composedGoal, "", maxCalls, maxTokens, store.RunIdempotency{})
+	input.Model = cmp.Or(modelName, "auto-run")
+	runID, err := s.Store.StartReviewWithBudget(context.Background(), input)
 	if err != nil {
 		log.Printf("auto execute: create run of task %s: %v", taskID, err)
 		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
@@ -257,124 +280,162 @@ func (s *Service) autoExecute(taskID, digest, composedGoal string, maxCalls, max
 		}
 		return
 	}
-	s.executeRun(taskID, composedGoal, runID, RunOptions{
-		MaxCalls:      maxCalls,
-		MaxTokens:     maxTokens,
+	s.executeRun(taskID, input.ComposedGoal, runID, RunOptions{
+		MaxCalls:      input.MaxCalls,
+		MaxTokens:     input.MaxTokens,
 		PauseOnBudget: true,
 	})
 }
 
-// StartFollowUpRun 在既有任务的快照上按用户补充的重点（可附技能）创建
-// 并异步执行新运行，关联最近一次运行作为父运行。focus 保存原文；执行
-// 目标组合任务原文、补充重点与技能指令。idemKey 由提交方生成并绑定提交
-// 内容摘要：同键同摘要的重试与双击复用原运行（含运行中与终态，不产生
-// 第二次模型调用）；键绑定不同内容返回冲突。换技能或失败后重发同文字
-// 都是新的明确提交，携带新键即可执行。carryContext 为真时带入最近一次已完成
-// 运行的候选与待核查事项：线索随执行目标持久化，只提供给规划与调查。
-func (s *Service) StartFollowUpRun(ctx context.Context, taskID, focus string, skillIDs []string, idemKey string, maxCalls, maxTokens int, carryContext bool) (string, bool, error) {
-	details, err := s.TaskDetails(ctx, taskID)
+type FollowUpInput struct {
+	Focus           string
+	SkillIDs        []string
+	IdempotencyKey  string
+	MaxCalls        int
+	MaxTokens       int
+	CarryContext    bool
+	BusinessContext *store.BusinessContext
+}
+
+type FollowUpRun struct {
+	ID            string
+	Reused        bool
+	Goal          string
+	PriorFindings string
+}
+
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID string, input FollowUpInput) (FollowUpRun, error) {
+	run, err := s.CreateFollowUpRun(ctx, taskID, input)
+	if err != nil || run.Reused {
+		return run, err
+	}
+	go s.executeRun(taskID, run.Goal, run.ID, RunOptions{
+		MaxCalls:        input.MaxCalls,
+		MaxTokens:       input.MaxTokens,
+		PauseOnBudget:   true,
+		PriorFindings:   run.PriorFindings,
+		BusinessContext: input.BusinessContext,
+	})
+	return run, nil
+}
+
+func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request FollowUpInput) (FollowUpRun, error) {
+	task, err := s.Store.GetTask(ctx, taskID)
 	if err != nil {
-		return "", false, err
+		return FollowUpRun{}, err
 	}
-	base := details.Task.Goal
-	if focus != "" {
-		base += "\n本次重点：" + focus
+	if task.ImportStatus != "ready" || task.SourceDigest == nil {
+		return FollowUpRun{}, ErrTaskNotReady
 	}
-	composed, err := s.ComposeGoalWithSkills(ctx, base, skillIDs)
-	if err != nil {
-		return "", false, err
-	}
-	if details.Task.ImportStatus != "ready" || details.Task.SourceDigest == nil {
-		return "", false, ErrTaskNotReady
-	}
-	digest := followUpDigest(focus, skillIDs, *details.Task.SourceDigest, maxCalls, maxTokens, carryContext)
+	digest := followUpDigest(request, *task.SourceDigest)
+	idemKey := request.IdempotencyKey
 	if idemKey != "" {
 		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
 		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
-			return "", false, gerr
+			return FollowUpRun{}, gerr
 		}
 		if gerr == nil {
 			if bound != digest {
-				return "", false, ErrIdempotencyConflict
+				return FollowUpRun{}, ErrIdempotencyConflict
 			}
-			return runID, true, nil
+			return FollowUpRun{ID: runID, Reused: true}, nil
 		}
+	}
+	if _, err := s.readyTaskFiles(task); err != nil {
+		return FollowUpRun{}, err
+	}
+	base := task.Goal
+	if request.Focus != "" {
+		base += "\n本次重点：" + request.Focus
+	}
+	input, err := s.prepareReviewInput(ctx, store.ReviewRunInput{
+		TaskID: taskID, SnapshotDigest: *task.SourceDigest, Focus: request.Focus, ComposedGoal: base,
+		MaxCalls: request.MaxCalls, MaxTokens: request.MaxTokens, Idempotency: store.RunIdempotency{Key: idemKey, ContentDigest: digest},
+		BusinessContext: request.BusinessContext,
+	}, request.SkillIDs)
+	if err != nil {
+		return FollowUpRun{}, err
 	}
 	runs, err := s.Store.TaskRuns(ctx, taskID)
 	if err != nil {
-		return "", false, err
+		return FollowUpRun{}, err
 	}
 	for _, r := range runs {
 		if r.Status == "running" || r.Status == "paused" {
-			return "", false, ErrRunInProgress
+			return FollowUpRun{}, ErrRunInProgress
 		}
 	}
-	// 父运行指向最近一次运行；尚无运行（如自动执行未开启）则留空。
 	parent := ""
-	if len(runs) > 0 {
+	if request.BusinessContext != nil {
+		for _, r := range runs {
+			if r.Status == "completed" && r.BusinessContext == nil {
+				parent = r.ID
+				break
+			}
+		}
+		if parent == "" {
+			return FollowUpRun{}, ErrBusinessParentRequired
+		}
+	} else if len(runs) > 0 {
 		parent = runs[0].ID
 	}
 	prior := ""
-	if carryContext {
+	if request.CarryContext {
 		// 取最近一次已完成运行：中止或暂停的运行没有形成结论，不带。
 		for _, r := range runs {
-			if r.Status != "completed" {
+			if r.Status != "completed" || r.BusinessContext != nil {
 				continue
 			}
 			if prior, err = s.priorRunFindings(ctx, taskID, r.ID); err != nil {
-				return "", false, err
+				return FollowUpRun{}, err
 			}
 			break
 		}
 	}
 	_, modelName, _, _ := s.resolveScanLLM(ctx)
-	runID, err := s.Store.StartReviewWithBudget(ctx, taskID, *details.Task.SourceDigest,
-		cmp.Or(modelName, "follow-up"), focus, parent, composed, prior, maxCalls, maxTokens,
-		store.RunIdempotency{Key: idemKey, ContentDigest: digest})
+	input.Model, input.ParentRunID, input.PriorFindings = cmp.Or(modelName, "follow-up"), parent, prior
+	runID, err := s.Store.StartReviewWithBudget(ctx, input)
 	if errors.Is(err, store.ErrDuplicateRunKey) {
 		// 并发窗口：同键插入已由另一请求完成，重查取回。
 		existing, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
 		if gerr != nil {
-			return "", false, gerr
+			return FollowUpRun{}, gerr
 		}
 		if bound != digest {
-			return "", false, ErrIdempotencyConflict
+			return FollowUpRun{}, ErrIdempotencyConflict
 		}
-		return existing, true, nil
+		return FollowUpRun{ID: existing, Reused: true}, nil
 	}
 	if errors.Is(err, store.ErrRunAlreadyRunning) {
-		return "", false, ErrRunInProgress
+		return FollowUpRun{}, ErrRunInProgress
 	}
 	if err != nil {
-		return "", false, err
+		return FollowUpRun{}, err
 	}
-	go s.executeRun(taskID, composed, runID, RunOptions{
-		MaxCalls:      maxCalls,
-		MaxTokens:     maxTokens,
-		PauseOnBudget: true,
-		PriorFindings: prior,
-	})
-	return runID, false, nil
+	return FollowUpRun{ID: runID, Goal: input.ComposedGoal, PriorFindings: prior}, nil
 }
 
 // followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
 // 组合目标）、快照摘要、预算上限与是否带入上一轮线索。同键不同摘要即
 // 不同的提交内容。
-func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxCalls, maxTokens int, carryContext bool) string {
+func followUpDigest(input FollowUpInput, snapshotDigest string) string {
 	h := sha256.New()
-	h.Write([]byte(focus))
+	h.Write([]byte(input.Focus))
 	h.Write([]byte{0})
-	for _, id := range skillIDs {
+	for _, id := range input.SkillIDs {
 		h.Write([]byte(id))
 		h.Write([]byte{0})
 	}
 	h.Write([]byte(snapshotDigest))
 	var budget [16]byte
-	binary.BigEndian.PutUint64(budget[:8], uint64(maxCalls))
-	binary.BigEndian.PutUint64(budget[8:], uint64(maxTokens))
+	binary.BigEndian.PutUint64(budget[:8], uint64(input.MaxCalls))
+	binary.BigEndian.PutUint64(budget[8:], uint64(input.MaxTokens))
 	h.Write(budget[:])
-	if carryContext {
+	if input.CarryContext {
 		h.Write([]byte("carry"))
+	}
+	if input.BusinessContext != nil {
+		h.Write([]byte("\x00business_context:" + input.BusinessContext.SHA256))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
@@ -383,14 +444,16 @@ func followUpDigest(focus string, skillIDs []string, snapshotDigest string, maxC
 // 独立超时上下文：不随请求生命周期取消，页面关闭不影响后台执行。
 // executeRun 以独立超时上下文执行后台审查，不随请求取消而中断。
 func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
-	// 配置了模型时回复可能较慢，等待期限随之放宽。
-	sessionTimeout := 15 * time.Minute
+	// 有模型时不设单次超时与会话总超时限制，避免长思维链被中途打断，仅由手动中止控制。
 	requestTimeout := 60 * time.Second
+	var execCtx context.Context
+	var cancel context.CancelFunc
 	if client, _, _, err := s.resolveScanLLM(context.Background()); err == nil && client != nil {
-		sessionTimeout = 20 * time.Minute
-		requestTimeout = 300 * time.Second
+		requestTimeout = 0
+		execCtx, cancel = context.WithCancel(context.Background())
+	} else {
+		execCtx, cancel = context.WithTimeout(context.Background(), 15*time.Minute)
 	}
-	execCtx, cancel := context.WithTimeout(context.Background(), sessionTimeout)
 	s.registerRunCancel(runID, cancel)
 	defer func() {
 		s.unregisterRunCancel(runID)
@@ -494,6 +557,7 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 		ResumeCheckpoint: cp.State,
 		ResumeReport:     updated.Report,
 		PriorFindings:    prior,
+		BusinessContext:  updated.BusinessContext,
 	})
 	return updated, nil
 }
@@ -525,18 +589,19 @@ func (s *Service) TaskDetails(ctx context.Context, id string) (TaskDetails, erro
 	if task.ImportStatus != "ready" {
 		return details, nil
 	}
+	details.Files, err = s.readyTaskFiles(task)
+	return details, err
+}
+
+func (s *Service) readyTaskFiles(task store.Task) ([]workspace.FileEntry, error) {
 	if task.SourcePath == nil || task.SourceDigest == nil {
-		return TaskDetails{}, fmt.Errorf("就绪任务 %s 缺少源码目录或摘要", id)
+		return nil, fmt.Errorf("就绪任务 %s 缺少源码目录或摘要", task.ID)
 	}
 	taskDir := filepath.Join(s.DataDir, "tasks", task.ID)
 	if *task.SourcePath != filepath.ToSlash(filepath.Join(taskDir, "source")) {
-		return TaskDetails{}, fmt.Errorf("任务 %s 的源码目录与记录不一致", id)
+		return nil, fmt.Errorf("任务 %s 的源码目录与记录不一致", task.ID)
 	}
-	details.Files, err = workspace.ReadManifest(filepath.Join(taskDir, "manifest.json"), *task.SourceDigest)
-	if err != nil {
-		return TaskDetails{}, err
-	}
-	return details, nil
+	return workspace.ReadManifest(filepath.Join(taskDir, "manifest.json"), *task.SourceDigest)
 }
 
 func publishSnapshot(zipPath, taskDir string) (*workspace.Snapshot, error) {

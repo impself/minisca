@@ -1,7 +1,10 @@
 """上下文选择器：按模型 Token 上限与优先级组织调查材料并生成省略清单。"""
 
+import json
 import re
 from math import ceil
+
+from .protocol import ProtocolError
 
 DEFAULT_MAX_CONTEXT_TOKENS = 16_000
 DEFAULT_SYSTEM_TOKENS = 1_200
@@ -175,6 +178,7 @@ def select_materials(
     *,
     role: str = "worker",
     handoff: dict | None = None,
+    business_rules: list[dict] | None = None,
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
     system_tokens: int = DEFAULT_SYSTEM_TOKENS,
     output_reserve_tokens: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
@@ -193,6 +197,10 @@ def select_materials(
         f"审查目标：{goal}",
         f"当前角色：{role}｜剩余轮次（含本轮）：{round_remaining}",
     ]
+    rules_header = ""
+    if business_rules:
+        rules_header = "用户业务规则（JSON）：" + json.dumps(business_rules, ensure_ascii=False)
+        head.insert(0, rules_header)
     if isinstance(handoff, dict) and handoff:
         parts = []
         if handoff.get("work_id"):
@@ -301,6 +309,8 @@ def select_materials(
         )
     # 最终兜底：任何组装路径的结果都必须落在预算内（如目标文本本身超长）。
     materials = _truncate_to_budget("\n".join(lines), token_budget, byte_limit)
+    if rules_header and not materials.startswith(rules_header + "\n"):
+        raise ProtocolError("业务规则超过模型上下文容量，本轮未发送请求")
 
     sent_refs: list[dict] = []
     for idx, prio, group, entry in indexed:

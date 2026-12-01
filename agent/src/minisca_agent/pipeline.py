@@ -128,6 +128,8 @@ class ScanPipeline:
 
     def run(self) -> None:
         goal = str(self._start.get("goal") or "")
+        business_context = self._start.get("business_context") or {}
+        business_rules = business_context.get("rules")
         # 上一轮审查线索只进入规划与调查；独立复核仍只拿原始目标，不被上一轮结论引导。
         prior_findings = str(self._start.get("prior_findings") or "")
         investigate_goal = f"{goal}\n\n{prior_findings}" if prior_findings else goal
@@ -161,6 +163,7 @@ class ScanPipeline:
                     max_rounds=worker_rounds,
                     max_context_tokens=max_tokens,
                     resume_state=resume_state.get("investigation") if resume_state else None,
+                    business_rules=business_rules,
                 )
                 report = worker.run()
                 investigation_snapshot = worker.snapshot()
@@ -190,6 +193,7 @@ class ScanPipeline:
                         scope=scope,
                         resume_only_unverified=True,
                         prior_snapshots=prior_verifiers,
+                        business_rules=business_rules,
                     )
                     stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
                 else:
@@ -217,6 +221,7 @@ class ScanPipeline:
                             goal=investigate_goal,
                             scope=scope,
                             resume_state=planner_resume if isinstance(planner_resume, dict) else None,
+                            business_rules=business_rules,
                         )
                         if early_report is None:
                             handoff_dicts = [packet.to_dict() for packet in packets]
@@ -243,6 +248,7 @@ class ScanPipeline:
                             max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
                             max_context_tokens=max_tokens,
                             resume_state=worker_resume,
+                            business_rules=business_rules,
                         )
                         report = worker.run()
                         investigation_snapshot = worker.snapshot()
@@ -256,6 +262,7 @@ class ScanPipeline:
                                 snapshot_id=snapshot_id,
                                 goal=goal,
                                 scope=scope,
+                                business_rules=business_rules,
                             )
                             stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
 
@@ -266,6 +273,7 @@ class ScanPipeline:
                     "version": "2",
                     "state": {
                         "goal": goal,
+                        **({"business_context_sha256": business_context["sha256"]} if business_context else {}),
                         "pipeline_mode": mode,
                         "stage": stage,
                         "handoffs": handoff_dicts,

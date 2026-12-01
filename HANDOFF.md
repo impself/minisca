@@ -5,8 +5,8 @@
 ## 1. 接手依据
 
 1. 阅读当前 [AGENTS.md](AGENTS.md)，检查 Git 工作状态及本次目标文件，保留用户已有修改。
-2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认功能、接口与当前 8 周求职冲刺排期。
-3. 使用 [V1 开发规格](docs/specs/V1-单Agent源码审查.md)、[V2 开发规格](docs/specs/V2-独立复核与静态工具.md)、[V3 开发规格](docs/specs/V3-可靠执行与并行复核.md)和 [W4 开发规格](docs/specs/W4-业务安全与真假验证.md)核对接口、业务安全审查与可复现真假验证验收条件。
+2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认当前交付范围。
+3. 按 [W4 开发规格](docs/specs/W4-业务安全与真假验证.md) 的 `W4-S01`–`W4-S05` 实施业务规则审查与证据复核。已交付能力的背景见 [V1](docs/specs/V1-单Agent源码审查.md)、[V2](docs/specs/V2-独立复核与静态工具.md)、[V3](docs/specs/V3-可靠执行与并行复核.md)。
 4. 每次只执行用户指派的范围；提交、推送及启动前后端服务遵守当前开发约定。文档维护与软件实施分别交付。
 
 ## 2. 代码地图
@@ -28,7 +28,7 @@
 | `web/` | Composer（含单次预算控制）、ChatWorkspace（含引擎状态条、`PauseBudgetBanner`、轮次角色徽标）、FindingsView、ModelManager/Usage、ToolsPanel（含 Semgrep 规则清单）、HistorySidebar、SettingsPanel、SSE 与主题 |
 | `samples/` | 获准开发与功能验收的公开源码样例 |
 
-当前模型动作通过 JSON 的 actions／report 传递。Go 与 Python 使用项目已有标准 JSON 库，普通日志和协议分开。后续运行详情关联编号、计时与指标字段按 arch.md 第 11 节实施。
+当前模型动作通过 JSON 的 actions／report 传递。Go 与 Python 使用项目已有标准 JSON 库，普通日志和协议分开。业务规则、源码读取和模型调用按同一运行编号核对。
 
 ## 3. 环境与检查入口
 

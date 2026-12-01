@@ -171,11 +171,11 @@ func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCa
 		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
 		   AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = review_runs.id)
 		 RETURNING id::text, status, focus, max_calls, max_tokens, pause_reason,
-		           composed_goal, prior_findings, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
+		           composed_goal, prior_findings, business_context, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
 		           started_at, finished_at, generation, control_state`,
 		runID, scanID, unlimited, addCalls, addTokens,
 	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
-		&updated.ComposedGoal, &updated.PriorFindings, &updated.SnapshotDigest, &updated.Model, &updated.Report,
+		&updated.ComposedGoal, &updated.PriorFindings, &updated.BusinessContext, &updated.SnapshotDigest, &updated.Model, &updated.Report,
 		&updated.StartedAt, &updated.FinishedAt, &updated.Generation, &updated.ControlState)
 	if err != nil {
 		var pgErr *pgconn.PgError

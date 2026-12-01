@@ -113,11 +113,11 @@ func configureWorkerLLM(svc *app.Service, cfg config.Config) error {
 		if token == "" {
 			return errors.New("设置 MINISCA_MODEL_GATEWAY_URL 时必须同时提供 MINISCA_GATEWAY_TOKEN")
 		}
-		timeout := 180
+		timeout := 0
 		if raw := strings.TrimSpace(os.Getenv("MINISCA_TIMEOUT_SECONDS")); raw != "" {
 			n, err := strconv.Atoi(raw)
-			if err != nil || n <= 0 {
-				return fmt.Errorf("MINISCA_TIMEOUT_SECONDS 必须为正整数，收到 %q", raw)
+			if err != nil || n < 0 {
+				return fmt.Errorf("MINISCA_TIMEOUT_SECONDS 必须为非负整数，收到 %q", raw)
 			}
 			timeout = n
 		}

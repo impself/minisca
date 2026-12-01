@@ -11,12 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/modelgate"
+	"github.com/impself/minisca/internal/skillpkg"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workerhost"
@@ -45,6 +47,7 @@ type RunOptions struct {
 	ResumeCheckpoint json.RawMessage
 	ResumeReport     []byte
 	PriorFindings    string
+	BusinessContext  *store.BusinessContext
 }
 
 // RunAgentRunWithOptions 执行一次审查，供 HTTP 与 CLI 共用。
@@ -140,6 +143,12 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		MaxContextTokens: opts.MaxContextTokens,
 		ResumeCheckpoint: opts.ResumeCheckpoint,
 		PriorFindings:    opts.PriorFindings,
+	}
+	if opts.BusinessContext != nil {
+		cfg.BusinessContext, err = json.Marshal(opts.BusinessContext)
+		if err != nil {
+			return nil, err
+		}
 	}
 	executorID := newExecutorID()
 	// check 模式表示带任务绑定并执行工具探针；run 模式执行调查循环；
@@ -338,7 +347,7 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	live := s.liveRun(scanID, runID, executorID)
 	live.start(purpose)
 	defer live.finish()
-	reply, err := client.ReviewStream(ctx, instruction, materials, decision.AllowedOutputTokens, func(d llm.StreamDelta) {
+	reply, err := client.ReviewStream(ctx, instruction, materials, 0, func(d llm.StreamDelta) {
 		if d.Reasoning != "" {
 			live.append(d.Reasoning)
 		}
@@ -435,32 +444,11 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		// 终态已在 report.submit 保存；确认即可。
 		return map[string]any{"type": "run.finish.ack"}
 	}
-	type sourceRef struct {
-		EvidenceID string `json:"evidence_id"`
-		Path       string `json:"path"`
-		Start      int    `json:"start"`
-		End        int    `json:"end"`
-	}
-	type location struct {
-		Path  string `json:"path"`
-		Start int    `json:"start"`
-		End   int    `json:"end"`
-	}
-	type verificationReview struct {
-		Status       string      `json:"status"`
-		WorkID       string      `json:"work_id"`
-		VerifierRefs []sourceRef `json:"verifier_refs"`
-	}
-	type finding struct {
-		Location           location            `json:"location"`
-		Refs               []sourceRef         `json:"refs"`
-		VerificationReview *verificationReview `json:"verification_review"`
-	}
 	var report struct {
 		FormatVersion string            `json:"format_version"`
 		StopReason    string            `json:"stop_reason"`
-		Candidates    []finding         `json:"candidates"`
-		Excluded      []finding         `json:"excluded"`
+		Candidates    []reportFinding   `json:"candidates"`
+		Excluded      []reportFinding   `json:"excluded"`
 		OpenItems     []json.RawMessage `json:"open_items"`
 	}
 	if err := json.Unmarshal(msg["report"], &report); err != nil ||
@@ -468,83 +456,8 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		report.Candidates == nil || report.Excluded == nil || report.OpenItems == nil {
 		return failResult("report requires version 1 or 2, stop_reason and result lists")
 	}
-	// verifierWork 非空时（肯定复核核对）：覆盖位置的引用还必须由该复核
-	// 工作项（role=verifier）亲自读取——共享 evidence_id 不代表共享取证。
-	verifyRefs := func(refs []sourceRef, loc *location, verifierWork string) (bool, error) {
-		locationCovered := false
-		for _, ref := range refs {
-			if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
-				return false, fmt.Errorf("invalid source reference")
-			}
-			evidence, err := s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
-			if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
-				return false, fmt.Errorf("reference outside run evidence")
-			}
-			if loc != nil && evidence.Path == loc.Path && loc.Start >= evidence.StartLine && loc.End <= evidence.EndLine {
-				if verifierWork == "" {
-					locationCovered = true
-					continue
-				}
-				byWork, err := s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, "verifier", verifierWork)
-				if err != nil {
-					return false, err
-				}
-				if byWork {
-					locationCovered = true
-				}
-			}
-		}
-		return locationCovered, nil
-	}
-	for _, group := range []struct {
-		name      string
-		items     []finding
-		locations bool
-	}{{"candidate", report.Candidates, true}, {"excluded", report.Excluded, false}} {
-		for i, item := range group.items {
-			if group.locations {
-				loc := item.Location
-				if _, role := effScope.ReadAccess(loc.Path); loc.Path == "" || loc.Start < 1 || loc.End < loc.Start || role != tools.RolePrimary {
-					return failResult(fmt.Sprintf("%s %d location missing or outside analysis scope", group.name, i))
-				}
-			}
-			if len(item.Refs) == 0 {
-				return failResult(fmt.Sprintf("%s %d requires source references", group.name, i))
-			}
-			var locPtr *location
-			if group.locations {
-				locPtr = &item.Location
-			}
-			locationCovered, err := verifyRefs(item.Refs, locPtr, "")
-			if err != nil {
-				return failResult(fmt.Sprintf("%s %d %v", group.name, i, err))
-			}
-			if group.locations && !locationCovered {
-				return failResult(fmt.Sprintf("%s %d location not covered by referenced evidence", group.name, i))
-			}
-			if item.VerificationReview != nil {
-				vr := item.VerificationReview
-				if group.locations && vr.Status == "confirmed_both" {
-					// 「双方独立确认」必须有至少一条来自该复核工作项、覆盖
-					// 候选位置的独立取证；引用为空或只引用 Worker 证据同样
-					// 拒绝。分歧或未复核的引用只要求证据真实属于本次运行。
-					if vr.WorkID == "" {
-						return failResult(fmt.Sprintf("%s %d confirmed_both requires verifier work item", group.name, i))
-					}
-					independentlyCovered, err := verifyRefs(vr.VerifierRefs, &item.Location, vr.WorkID)
-					if err != nil {
-						return failResult(fmt.Sprintf("%s %d verifier %v", group.name, i, err))
-					}
-					if !independentlyCovered {
-						return failResult(fmt.Sprintf("%s %d verifier reference does not independently cover candidate location", group.name, i))
-					}
-				} else if len(vr.VerifierRefs) > 0 {
-					if _, err := verifyRefs(vr.VerifierRefs, nil, ""); err != nil {
-						return failResult(fmt.Sprintf("%s %d verifier %v", group.name, i, err))
-					}
-				}
-			}
-		}
+	if err := s.validateReportEvidence(ctx, scanID, runID, effScope, report.Candidates, report.Excluded); err != nil {
+		return failResult(err.Error())
 	}
 	out := msg["report"]
 	if runCov != nil {
@@ -764,8 +677,68 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"rules_digest": result.RulesDigest, "scanned_files": result.ScannedFiles,
 			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles,
 			"truncated": result.Truncated, "findings": result.Findings}
+	case "skill_read":
+		return s.handleSkillRead(ctx, runID, msg)
 	default:
 		return failResult("unsupported tool " + tool)
+	}
+}
+
+// handleSkillRead 仅允许 Agent 只读查阅技能包内的附属文档或脚本原文，
+// 不执行脚本、不触碰宿主机文件系统、不计入受审源码证据或覆盖率。
+func (s *Service) handleSkillRead(ctx context.Context, runID string, msg map[string]json.RawMessage) map[string]any {
+	if s.Store == nil || runID == "" {
+		return failResult("skill store unavailable")
+	}
+	var params struct {
+		SkillID string `json:"skill_id"`
+		Path    string `json:"path"`
+		Start   int    `json:"start"`
+		End     int    `json:"end"`
+	}
+	if err := json.Unmarshal(msg["params"], &params); err != nil {
+		return failResult("bad skill_read params")
+	}
+	cleanPath, err := skillpkg.ValidateAttachedPath(params.Path)
+	if err != nil {
+		return failResult(err.Error())
+	}
+	content, err := s.Store.ReadRunSkillFile(ctx, runID, strings.TrimSpace(params.SkillID), cleanPath)
+	if err != nil {
+		return failResult("skill file not found")
+	}
+	allLines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	total := len(allLines)
+	start := max(params.Start, 1)
+	if start > total {
+		start = total
+	}
+	end := params.End
+	if end <= 0 || end > total {
+		end = total
+	}
+	if end < start {
+		end = start
+	}
+	const maxLines = 200
+	truncated := false
+	if end-start+1 > maxLines {
+		end = start + maxLines - 1
+		truncated = true
+	}
+	slice := allLines[start-1 : end]
+	return map[string]any{
+		"type":        "tool.result",
+		"ok":          true,
+		"tool":        "skill_read",
+		"skill_id":    strings.TrimSpace(params.SkillID),
+		"path":        cleanPath,
+		"start":       start,
+		"end":         end,
+		"total_lines": total,
+		"truncated":   truncated,
+		"read_only":   true,
+		"lines":       slice,
 	}
 }
 

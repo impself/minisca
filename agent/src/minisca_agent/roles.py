@@ -91,6 +91,7 @@ def build_blind_verifier_input(
     goal: str,
     work_id: str,
     scope: dict | None = None,
+    business_rules: list[dict] | None = None,
 ) -> dict:
     """构建 Verifier 独立盲复核输入。
 
@@ -118,12 +119,20 @@ def build_blind_verifier_input(
         f"请独立审查快照内 {path}:{start}-{end} 及其关联调用方与保护措施，"
         "判断该位置是否存在成立的安全漏洞、已有可靠保护措施，或证据不足以定论。"
     )
+    related_locations = []
+    if business_rules:
+        ranges = {(ref["path"], ref["start"], ref["end"]) for ref in item.get("refs", [])}
+        ranges.update((step["path"], step["start"], step["end"]) for step in item.get("trace_steps", []))
+        ranges.discard((path, start, end))
+        related_locations = [{"path": p, "start": first, "end": last} for p, first, last in sorted(ranges)]
     return {
         "work_id": work_id,
         "snapshot_id": snapshot_id,
         "goal": goal or "通用源码安全复核",
         "scope": scope or {},
+        "business_rules": business_rules,
         "target_location": {"path": path, "start": start, "end": end},
+        "related_locations": related_locations,
         "open_question": neutral_question,
     }
 
@@ -178,6 +187,10 @@ class VerifierAgent(BaseAgent):
             f"{blind_input.get('goal', '')}\n"
             f"独立复核目标位置：{loc.get('path', '')}:{loc.get('start', 1)}-{loc.get('end', 1)}"
         ).strip()
+        locations = blind_input.get("related_locations", [])
+        if locations:
+            ranges = "；".join(f"{ref['path']}:{ref['start']}-{ref['end']}" for ref in locations)
+            target_goal += "\n待独立读取的关联位置：" + ranges
         super().__init__(
             channel,
             tools,
@@ -190,6 +203,7 @@ class VerifierAgent(BaseAgent):
             max_rounds=max_rounds,
             instruction=VERIFIER_INSTRUCTION,
             resume_state=resume_state,
+            business_rules=blind_input.get("business_rules"),
         )
         self._blind_input = blind_input
 
@@ -271,6 +285,17 @@ class VerifierAgent(BaseAgent):
                 }
             if t_path != path or t_start < start or t_end > end:
                 refs.extend(self._refs_for(t_path, t_start, t_end))
+            if decision == "support":
+                for location in self._blind_input.get("related_locations", []):
+                    ref = self._refs_for(location["path"], location["start"], location["end"])[0]
+                    if not ref.get("evidence_id"):
+                        return {
+                            "decision": "insufficient",
+                            "reason": f"独立复核缺少 {location['path']}:{location['start']}-{location['end']} 的读取凭证",
+                            "refs": refs,
+                        }
+                    if ref not in refs:
+                        refs.append(ref)
         return {
             "decision": decision,
             "reason": reason or "已完成独立源码核对",
@@ -289,6 +314,7 @@ def run_planner(
     scope: dict,
     max_rounds: int = 2,
     resume_state: dict | None = None,
+    business_rules: list[dict] | None = None,
 ) -> tuple[list[HandoffPacket], dict | None, dict]:
     """执行 Planner 阶段，返回 (handoff_packets, early_stop_report, planner_snapshot)。
 
@@ -309,6 +335,7 @@ def run_planner(
         max_rounds=max_rounds,
         instruction=PLANNER_INSTRUCTION,
         resume_state=resume_state,
+        business_rules=business_rules,
     )
     # 恢复时快照布局已在保存的调查记录里：重读会让材料出现两份文件清单。
     if tools is not None and not resumed:
@@ -414,6 +441,7 @@ def run_verifier_for_report(
     max_items: int = 4,
     resume_only_unverified: bool = False,
     prior_snapshots: list[dict] | None = None,
+    business_rules: list[dict] | None = None,
 ) -> tuple[dict, list[dict]]:
     """在独立盲会话中逐条复核 Worker 候选并挂载 verification_review。"""
     candidates = report.get("candidates") or []
@@ -448,6 +476,7 @@ def run_verifier_for_report(
             goal=goal,
             work_id=work_id,
             scope=scope,
+            business_rules=business_rules,
         )
         # 追加预算后续跑：按 work_id 恢复同一复核工作项最近的调查状态，
         # 已读取的源码与轮次不重来，只补足未完成的取证与结论。

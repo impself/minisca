@@ -38,8 +38,8 @@ class Channel:
             if key in start_message
         }
 
-    def call(self, type_: str, timeout: float = 60.0, **fields) -> dict:
-        """发出一条请求并等待同 request_id 的应答。"""
+    def call(self, type_: str, timeout: float | None = 60.0, **fields) -> dict:
+        """发出一条请求并等待同 request_id 的应答；timeout 为 None 表示不设超时。"""
         request_id = uuid.uuid4().hex
         slot = QueueSlot()
         with self._lock:
@@ -52,7 +52,10 @@ class Channel:
         response = slot.wait(timeout)
         with self._lock:
             self._pending.pop(request_id, None)
+            closed = self._closed
         if response is None:
+            if closed:
+                raise ProtocolError("channel closed")
             raise ProtocolError(f"{type_} timeout after {timeout}s")
         if response.get("type", "").endswith(".error") or response.get("type") == "error":
             raise ProtocolError(str(response.get("message") or response.get("error") or "request failed"))
@@ -74,25 +77,31 @@ class Channel:
 
     def serve(self) -> None:
         """阻塞读取标准输入直到关闭；每行分派给应答表或回调。"""
-        for line in sys.stdin:
-            try:
-                message = read_message(line)
-            except ProtocolError as exc:
-                # 协议违规（含超限）回写错误后终止本进程：失败流程必须
-                # 结束，不能带着降级状态继续调查。
-                self._write({"type": "error", "code": "protocol_error", "message": str(exc)})
-                raise
-            if message is None:
-                continue
-            request_id = message.get("request_id")
+        try:
+            for line in sys.stdin:
+                try:
+                    message = read_message(line)
+                except ProtocolError as exc:
+                    # 协议违规（含超限）回写错误后终止本进程：失败流程必须
+                    # 结束，不能带着降级状态继续调查。
+                    self._write({"type": "error", "code": "protocol_error", "message": str(exc)})
+                    raise
+                if message is None:
+                    continue
+                request_id = message.get("request_id")
+                with self._lock:
+                    slot = self._pending.pop(request_id, None) if request_id else None
+                if slot is not None:
+                    slot.deliver(message)
+                else:
+                    self._on_message(message)
+        finally:
             with self._lock:
-                slot = self._pending.pop(request_id, None) if request_id else None
-            if slot is not None:
-                slot.deliver(message)
-            else:
-                self._on_message(message)
-        with self._lock:
-            self._closed = True
+                self._closed = True
+                pending = list(self._pending.values())
+                self._pending.clear()
+            for slot in pending:
+                slot.cancel()
 
 
 MAX_MESSAGE_BYTES = 1 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 端一致）
@@ -133,7 +142,10 @@ class QueueSlot:
         self._response = response
         self._event.set()
 
-    def wait(self, timeout: float) -> dict | None:
+    def cancel(self) -> None:
+        self._event.set()
+
+    def wait(self, timeout: float | None) -> dict | None:
         self._event.wait(timeout)
         return self._response
 

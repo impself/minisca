@@ -59,6 +59,8 @@ interface ReportSwitcherProps {
   maximized?: boolean;
   onToggleMaximize?: () => void;
   onPrefillFollowUp?: (text: string) => void;
+  onStartBusinessReview?: () => void;
+  businessReviewBlocked?: boolean;
 }
 
 // SnapshotBrowserPane 渲染当前快照的文件树与只读源码视图，叠加覆盖状态与候选标记。
@@ -285,6 +287,8 @@ export function ReportSwitcher({
   maximized = false,
   onToggleMaximize,
   onPrefillFollowUp,
+  onStartBusinessReview,
+  businessReviewBlocked = false,
 }: ReportSwitcherProps) {
   const [report, setReport] = useState<RunReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -673,6 +677,11 @@ export function ReportSwitcher({
         </div>
         <div className="ms-report-topbar-status">
           <span className="ms-badge">{stopReasonLabels[rep.stop_reason] ?? rep.stop_reason}</span>
+          {onStartBusinessReview && (
+            <Button size="small" disabled={businessReviewBlocked} onClick={onStartBusinessReview}>
+              按业务规则续审
+            </Button>
+          )}
           <Dropdown menu={exportMenu} trigger={['click']}>
             <Button size="small" icon={<DownloadOutlined />}>
               导出 <DownOutlined />

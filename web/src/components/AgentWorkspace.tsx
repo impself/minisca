@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Alert, App as AntApp, Button, Input, Popover, Select, Spin, Tooltip } from 'antd';
-import { ArrowUpOutlined, BulbOutlined, LoadingOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useRef, useState, type ComponentRef, type KeyboardEvent } from 'react';
+import { Alert, App as AntApp, Button, Input, Select, Spin, Tooltip } from 'antd';
+import { ArrowUpOutlined, LoadingOutlined } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
 import {
   ApiError,
@@ -17,9 +17,11 @@ import {
   type AgentMessage,
 } from '../agentApi';
 import { subscribeAgentEvents, type AgentConnStatus } from '../agentEvents';
+import { appendPromptTemplate, type PromptTemplate } from '../promptTemplates';
 import { AgentMarkdown } from './AgentMarkdown';
 import { ReasoningBlock } from './ReasoningBlock';
 import { MsLoader } from './MsLoader';
+import { PromptTemplatePicker } from './PromptTemplatePicker';
 import type { SendKey } from './SettingsPanel';
 
 interface AgentWorkspaceProps {
@@ -27,6 +29,7 @@ interface AgentWorkspaceProps {
   detailError: string | null;
   loading: boolean;
   sendKey: SendKey;
+  promptTemplates: PromptTemplate[];
   projects: Project[];
   onRefresh: () => void;
   onNew: () => void;
@@ -37,6 +40,7 @@ export function AgentWorkspace({
   detailError,
   loading,
   sendKey,
+  promptTemplates,
   projects,
   onRefresh,
   onNew,
@@ -390,6 +394,7 @@ export function AgentWorkspace({
           <AgentComposer
             draft={draft}
             onDraft={setDraft}
+            promptTemplates={promptTemplates}
             onKeyDown={onKeyDown}
             onSend={() => void submit()}
             onStop={() => void stop()}
@@ -408,6 +413,7 @@ export function AgentWorkspace({
 interface AgentComposerProps {
   draft: string;
   onDraft: (value: string) => void;
+  promptTemplates: PromptTemplate[];
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   onSend: () => void;
   // 生成期间显示停止按钮；停止后已生成的内容会保留。
@@ -418,40 +424,14 @@ interface AgentComposerProps {
   placeholder: string;
 }
 
-const agentPromptTemplates = [
-  {
-    key: 'audit-snippet',
-    label: '排查代码片段隐患',
-    desc: '结合输入来源、鉴权边界与危险调用逐项核查',
-    text: '请分析以下源码片段可能存在的安全隐患，逐条给出风险位置、成立条件与最小修复方案：\n\n```\n\n```',
-  },
-  {
-    key: 'minimal-patch',
-    label: '给出最小修复补丁',
-    desc: '不改变现有接口，说明修复原因与回归验证方法',
-    text: '针对上述问题，请给出最小改动的安全修复补丁，并说明为什么能消除该风险以及如何测试验证。',
-  },
-  {
-    key: 'trace-exploit',
-    label: '梳理利用链与前置条件',
-    desc: '区分代码事实、触发前提与未知部分',
-    text: '请梳理该漏洞的完整触发路径、攻击者前置条件与潜在影响范围，没有源码依据的部分请明确标注为推断或未知。',
-  },
-  {
-    key: 'authz-boundary',
-    label: '核对鉴权与越权边界',
-    desc: '检查认证拦截、资源归属校验与异常分支',
-    text: '请重点核对以下接口的身份认证、角色权限与资源归属（IDOR）校验，列出可能被绕过的路径。',
-  },
-];
-
 function AgentComposer({
-  draft, onDraft, onKeyDown, onSend, onStop, sending, stopping, sendKey, placeholder,
+  draft, onDraft, promptTemplates, onKeyDown, onSend, onStop, sending, stopping, sendKey, placeholder,
 }: AgentComposerProps) {
-  const [tplOpen, setTplOpen] = useState(false);
+  const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
   return (
     <div className="ms-composer ms-agent-composer">
       <Input.TextArea
+        ref={textareaRef}
         value={draft}
         onChange={(event) => onDraft(event.target.value)}
         onKeyDown={onKeyDown}
@@ -462,39 +442,10 @@ function AgentComposer({
         className="ms-composer-area"
       />
       <div className="ms-composer-toolbar">
-        <Popover
-          trigger="click"
-          placement="topLeft"
-          arrow={false}
-          open={tplOpen}
-          onOpenChange={setTplOpen}
-          content={
-            <div className="ms-skill-pop">
-              <p className="ms-skill-pop-title">安全分析提问模板</p>
-              <div className="ms-skill-pop-group">
-                {agentPromptTemplates.map((tpl) => (
-                  <button
-                    key={tpl.key}
-                    type="button"
-                    className="ms-agent-tpl-item"
-                    onClick={() => {
-                      onDraft(draft.trim() ? `${draft.trimEnd()}\n\n${tpl.text}` : tpl.text);
-                      setTplOpen(false);
-                    }}
-                  >
-                    <span className="ms-skill-pop-name">{tpl.label}</span>
-                    <span className="ms-skill-pop-desc">{tpl.desc}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          }
-        >
-          <button type="button" className="ms-tool-pill ms-tool-pill--text" aria-label="插入提问模板" disabled={sending}>
-            <BulbOutlined />
-            <span className="ms-tool-pill-label">提问模板</span>
-          </button>
-        </Popover>
+        <PromptTemplatePicker templates={promptTemplates} disabled={sending} onInsert={(text) => {
+          onDraft(appendPromptTemplate(draft, text));
+          textareaRef.current?.focus();
+        }} />
         <span className="ms-composer-spacer" />
         {draft.length > 0 && (
           <span className="ms-char-count ms-mono" aria-label={`已输入 ${draft.length} 字`}>{draft.length} 字</span>

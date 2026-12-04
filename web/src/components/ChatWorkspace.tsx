@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Input, Segmented, Spin, Tabs, Tooltip } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Segmented, Spin, Tabs, Tooltip } from 'antd';
 import {
+  BranchesOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
   CodeOutlined,
   DatabaseOutlined,
+  DiffOutlined,
   FileSearchOutlined,
   FileTextOutlined,
   FileZipOutlined,
@@ -15,6 +17,7 @@ import {
   PauseCircleOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
+  ThunderboltOutlined,
   VerticalAlignBottomOutlined,
 } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
@@ -29,6 +32,7 @@ import {
   cancelRun,
   controlScanFlow,
   createSampleScan,
+  getRecommendedSkills,
   listSkills,
   listTools,
   pauseRun,
@@ -36,13 +40,15 @@ import {
   startRun,
   stopPausedRun,
   type Project,
-  type RunBudgetOption,
   type RunControlState,
   type ScanDetail,
   type ScanItem,
   type ScanRun,
   type Skill,
+  type SkillRecommendations,
+  type StageTiming,
   type ToolInfo,
+  type WorkEdge,
   type WorkItem,
 } from '../api';
 import { CopyButton } from './CopyButton';
@@ -54,6 +60,7 @@ import { ReasoningBlock } from './ReasoningBlock';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type LiveThinkingMsg, type ScanEventMsg } from '../events';
 import { type QueuedFollowUp } from '../followUpQueue';
+import type { PromptTemplate } from '../promptTemplates';
 import { runStateKey, runStatusView, scanEventView } from '../status';
 import type { SendKey } from './SettingsPanel';
 
@@ -68,6 +75,7 @@ interface ChatWorkspaceProps {
   detailError: string | null;
   loading: boolean;
   sendKey: SendKey;
+  promptTemplates: PromptTemplate[];
   scope: Scope;
   onScopeChange: (scope: Scope) => void;
   projects: Project[];
@@ -208,6 +216,7 @@ export function ChatWorkspace({
   detailError,
   loading,
   sendKey,
+  promptTemplates,
   scope,
   onScopeChange,
   projects,
@@ -250,7 +259,6 @@ export function ChatWorkspace({
   const [focusSignal, setFocusSignal] = useState(0);
   const [restoredComposerOptions, setRestoredComposerOptions] = useState<{
     seq: number;
-    budget?: RunBudgetOption;
     carryContext?: boolean;
   } | null>(null);
 
@@ -339,7 +347,12 @@ export function ChatWorkspace({
     const element = scrollRef.current;
     if (!element) return;
     if (stickToBottom.current) {
-      element.scrollTop = element.scrollHeight;
+      const raf = window.requestAnimationFrame(() => {
+        if (scrollRef.current && stickToBottom.current) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        }
+      });
+      return () => window.cancelAnimationFrame(raf);
     } else if (importEvents.length > 0) {
       setHasNewProgress(true);
     }
@@ -357,15 +370,61 @@ export function ChatWorkspace({
     setPausingRunId(null);
     setRestoredComposerOptions(null);
     setConn(null);
+
+    // 高频流式增量（delta/contentBytes）按帧合并后统一写入状态，
+    // 避免模型每秒推送数十个 chunk 触发整页高频重渲染与同步回流。
+    let rafId: number | null = null;
+    let pendingRunId = '';
+    let pendingDelta = '';
+    let pendingBytes: number | undefined;
+    const flushBufferedThinking = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (!pendingRunId || (!pendingDelta && pendingBytes === undefined)) return;
+      const runId = pendingRunId;
+      const delta = pendingDelta;
+      const bytes = pendingBytes;
+      pendingRunId = '';
+      pendingDelta = '';
+      pendingBytes = undefined;
+      setLiveThinking((current) => {
+        if (delta) {
+          return {
+            runId,
+            text: (current && current.runId === runId ? current.text : '') + delta,
+            streaming: true,
+            contentBytes: bytes ?? (current && current.runId === runId ? current.contentBytes : 0),
+            tool: null,
+          };
+        }
+        return current && current.runId === runId && bytes !== undefined
+          ? { ...current, contentBytes: bytes }
+          : current;
+      });
+    };
+    const clearBufferedThinking = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      pendingRunId = '';
+      pendingDelta = '';
+      pendingBytes = undefined;
+    };
+
     const handleThinking = (msg: LiveThinkingMsg) => {
       const [tool] = msg.tool ? parseRoundActions({ actions: [msg.tool] }) : [];
       if (msg.done) {
+        flushBufferedThinking();
         setLiveThinking((current) => (
           current && current.runId === msg.runId ? { ...current, streaming: false } : current
         ));
         return;
       }
       if (msg.toolDone) {
+        flushBufferedThinking();
         // 工具已返回：立即清掉提示，等待下一次模型请求重建进度。只作用于
         // 同一运行，避免误清其他运行的实时状态。
         setLiveThinking((current) => (
@@ -374,6 +433,7 @@ export function ChatWorkspace({
         return;
       }
       if (msg.reset) {
+        clearBufferedThinking();
         setLiveThinking({
           runId: msg.runId,
           text: msg.delta ?? '',
@@ -384,6 +444,7 @@ export function ChatWorkspace({
         return;
       }
       if (tool) {
+        flushBufferedThinking();
         // 模型调用已结束、Agent 开始执行工具：保留上一段思考文本，进度切到当前动作。
         setLiveThinking((current) => ({
           runId: msg.runId,
@@ -394,21 +455,16 @@ export function ChatWorkspace({
         }));
         return;
       }
-      if (msg.delta) {
-        setLiveThinking((current) => ({
-          runId: msg.runId,
-          text: (current && current.runId === msg.runId ? current.text : '') + msg.delta,
-          streaming: true,
-          contentBytes: current && current.runId === msg.runId ? current.contentBytes : 0,
-          tool: null,
-        }));
-        return;
-      }
-      const bytes = msg.contentBytes;
-      if (bytes !== undefined) {
-        setLiveThinking((current) => (
-          current && current.runId === msg.runId ? { ...current, contentBytes: bytes } : current
-        ));
+      if (msg.delta || msg.contentBytes !== undefined) {
+        if (pendingRunId && pendingRunId !== msg.runId) {
+          flushBufferedThinking();
+        }
+        pendingRunId = msg.runId;
+        if (msg.delta) pendingDelta += msg.delta;
+        if (msg.contentBytes !== undefined) pendingBytes = msg.contentBytes;
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushBufferedThinking);
+        }
       }
     };
     const close = subscribeScanEvents(
@@ -420,6 +476,7 @@ export function ChatWorkspace({
             : [...current, event].sort((a, b) => a.seq - b.seq),
         );
         if (['run.paused', 'run.finished', 'run.failed'].includes(event.type)) {
+          clearBufferedThinking();
           // 终态按运行编号对号：历史回放里旧运行的终态事件不得清掉
           // 进行中（或恢复中的同一）运行的实时进度。
           const evRun = typeof event.payload.run_id === 'string' ? event.payload.run_id : undefined;
@@ -440,7 +497,10 @@ export function ChatWorkspace({
       setConn,
       handleThinking,
     );
-    return close;
+    return () => {
+      clearBufferedThinking();
+      close();
+    };
   }, [scanId]);
 
   // 续审幂等键与提交内容绑定：内容不变的重试（网络失败后重发、双击）
@@ -448,14 +508,14 @@ export function ChatWorkspace({
   // 也换新键，按新的明确提交执行（换技能、失败后重发同理）。
   const followUpIdemKey = useRef(crypto.randomUUID());
   const followUpSignature = useRef<string | null>(null);
-  const submitFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext = false) => {
+  const submitFollowUp = async (focus: string, skillIds: string[], carryContext = false) => {
     if (!detail) return;
-    const signature = JSON.stringify([detail.id, focus, skillIds, budget?.maxCalls ?? 0, budget?.maxTokens ?? 0, carryContext]);
+    const signature = JSON.stringify([detail.id, focus, skillIds, carryContext]);
     if (followUpSignature.current !== signature) {
       followUpIdemKey.current = crypto.randomUUID();
       followUpSignature.current = signature;
     }
-    await startRun(detail.id, focus, followUpIdemKey.current, skillIds, budget, carryContext);
+    await startRun(detail.id, focus, followUpIdemKey.current, skillIds, carryContext);
     followUpSignature.current = null;
     onSelectRunId(null);
     onRefreshDetail();
@@ -478,8 +538,6 @@ export function ChatWorkspace({
   const [sampleError, setSampleError] = useState<string | null>(null);
   const [hasAttachment, setHasAttachment] = useState(false);
   const [hasScopeDraft, setHasScopeDraft] = useState(false);
-  // 样例快捷入口与 ZIP 提交共用输入区的预算设置；用 ref 跟踪最新值。
-  const sampleBudget = useRef<RunBudgetOption>({ maxCalls: 0, maxTokens: 0 });
 
   const submitSample = async (name: string) => {
     if (sampleLoading) return;
@@ -488,11 +546,9 @@ export function ChatWorkspace({
     const draftPrompt = prompt.trim();
     const draftSkills = [...selectedSkillIds];
     try {
-      const result = await createSampleScan(name, draftPrompt, sampleBudget.current);
+      const result = await createSampleScan(name, draftPrompt);
       setPrompt('');
       if (result.conflict) {
-        // 固定提交键已绑定不同内容（换重点或换额度）：直接打开已有会话，
-        // 重点与技能保留在输入框，用户按当前预算明确提交续审时新额度生效。
         onSubmitted(result.scanId, { prompt: draftPrompt, skillIds: draftSkills });
         return;
       }
@@ -505,6 +561,8 @@ export function ChatWorkspace({
   };
 
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [skillRefreshTick, setSkillRefreshTick] = useState(0);
+  const [recommended, setRecommended] = useState<SkillRecommendations | null>(null);
   const [toolsInfo, setToolsInfo] = useState<ToolInfo[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -515,6 +573,13 @@ export function ChatWorkspace({
       .catch(() => {
         // 技能库加载失败只影响快捷卡片，输入区仍可手写需求。
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [skillRefreshTick]);
+
+  useEffect(() => {
+    let cancelled = false;
     listTools()
       .then((list) => {
         if (!cancelled) setToolsInfo(list);
@@ -526,6 +591,26 @@ export function ChatWorkspace({
       cancelled = true;
     };
   }, []);
+
+  // 快照就绪后只读提取语言与框架标签并匹配推荐技能，严禁自动加入已选技能列表。
+  const readyScanId = detail?.import_status === 'ready' ? detail.id : null;
+  useEffect(() => {
+    if (!readyScanId) {
+      setRecommended(null);
+      return;
+    }
+    let cancelled = false;
+    getRecommendedSkills(readyScanId)
+      .then((res) => {
+        if (!cancelled) setRecommended(res);
+      })
+      .catch(() => {
+        if (!cancelled) setRecommended(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [readyScanId, skillRefreshTick]);
 
   const semgrepTool = toolsInfo.find((item) => item.name === 'semgrep');
   const symbolsTool = toolsInfo.find((item) => item.name === 'symbols');
@@ -619,13 +704,13 @@ export function ChatWorkspace({
     }
   };
 
-  const handleComposerFollowUp = async (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext = false) => {
+  const handleComposerFollowUp = async (focus: string, skillIds: string[], carryContext = false) => {
     if (!detail) return;
     if ((runInProgress || queuedFollowUps.length > 0) && onEnqueueFollowUp) {
-      onEnqueueFollowUp(detail.id, { focus, skillIds: [...skillIds], budget, carryContext });
+      onEnqueueFollowUp(detail.id, { focus, skillIds: [...skillIds], carryContext });
       return;
     }
-    await submitFollowUp(focus, skillIds, budget, carryContext);
+    await submitFollowUp(focus, skillIds, carryContext);
   };
 
   const handleInspectFileFromStream = (path: string, start?: number, end?: number) => {
@@ -635,12 +720,20 @@ export function ChatWorkspace({
     if (compactMode) setCompactPane('canvas');
   };
 
-  const handlePrefillFollowUp = (text: string) => {
+  const handlePrefillFollowUp = useCallback((text: string) => {
     setPrompt(text);
     setFocusSignal((n) => n + 1);
     setCanvasMaximized(false);
     if (compactMode) setCompactPane('stream');
-  };
+  }, [compactMode]);
+
+  const handleToggleCanvasMaximize = useCallback(() => {
+    setCanvasMaximized((v) => !v);
+  }, []);
+
+  const handleOpenBusinessReview = useCallback(() => {
+    setBusinessReviewOpen(true);
+  }, []);
 
   // 分栏拖拽调宽
   const startResize = (event: React.MouseEvent<HTMLDivElement>) => {
@@ -790,16 +883,15 @@ export function ChatWorkspace({
           <div className="ms-chat-column">
             <Composer
               skills={skills}
+              promptTemplates={promptTemplates}
               selectedSkillIds={selectedSkillIds}
               onSkillChange={setSelectedSkillIds}
               prompt={prompt}
               onPromptChange={setPrompt}
               onSubmitted={onSubmitted}
+              baseScans={readyScans}
               onAttachmentChange={setHasAttachment}
               onScopeDraftChange={setHasScopeDraft}
-              onBudgetChange={(budget) => {
-                sampleBudget.current = budget;
-              }}
               allowAttachment
               locked={sampleLoading !== null}
               sendKey={sendKey}
@@ -985,6 +1077,13 @@ export function ChatWorkspace({
                 <time className="ms-mono ms-baseline-meta" title={formatTime(detail.created_at)}>
                   {shortTime(detail.created_at)}
                 </time>
+                {detail.source_kind === 'git' && detail.git_commit && (
+                  <Tooltip title={`${detail.git_url ?? ''}${detail.git_ref ? ` @ ${detail.git_ref}` : ''} (${detail.git_commit})`}>
+                    <span className="ms-baseline-digest ms-mono">
+                      <BranchesOutlined /> {detail.git_commit.slice(0, 7)}
+                    </span>
+                  </Tooltip>
+                )}
                 {detail.snapshot_digest && (
                   <Tooltip title={`代码包摘要 ${detail.snapshot_digest}`}>
                     <span className="ms-baseline-digest ms-mono">
@@ -1032,8 +1131,25 @@ export function ChatWorkspace({
                     }
                     content={
                       <div className="ms-user-content">
-                        <div className="ms-message-file"><FileZipOutlined /> ZIP 源码快照</div>
+                        <div className="ms-message-file">
+                          {detail.source_kind === 'git'
+                            ? <><BranchesOutlined /> Git 仓库快照{detail.git_ref ? ` · ${detail.git_ref}` : ''}{detail.git_commit ? ` (${detail.git_commit.slice(0, 7)})` : ''}</>
+                            : <><FileZipOutlined /> ZIP 源码快照</>}
+                        </div>
                         <div className="ms-message-text">{goalText}</div>
+                        {detail.diff_summary && (
+                          <div className="ms-diff-summary-box" role="region" aria-label="增量变更摘要">
+                            <span className="ms-diff-summary-head">
+                              <DiffOutlined /> 增量复审（相对 #{detail.diff_summary.base_task_id.slice(0, 8)}）
+                            </span>
+                            <span className="ms-mono ms-diff-summary-counts">
+                              +{detail.diff_summary.added.length} 新增 · ~{detail.diff_summary.modified.length} 修改 · -{detail.diff_summary.deleted.length} 删除
+                              {detail.diff_summary.affected_entrypoints && detail.diff_summary.affected_entrypoints.length > 0
+                                ? ` · ${detail.diff_summary.affected_entrypoints.length} 处受影响入口`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
                         {detail.analyze_paths.length > 0 && <p>分析对象：{detail.analyze_paths.join('、')}</p>}
                         {detail.deny_read_paths.length > 0 && <p>禁止读取：{detail.deny_read_paths.join('、')}</p>}
                       </div>
@@ -1231,7 +1347,6 @@ export function ChatWorkspace({
                                     setSelectedSkillIds(item.skillIds.filter((id) => skills.some((s) => s.id === id)));
                                     setRestoredComposerOptions((prev) => ({
                                       seq: (prev?.seq ?? 0) + 1,
-                                      budget: item.budget ?? { maxCalls: 0, maxTokens: 0 },
                                       carryContext: item.carryContext,
                                     }));
                                     onRemoveQueuedFollowUp?.(detail.id, item.id);
@@ -1273,8 +1388,49 @@ export function ChatWorkspace({
                   </ol>
                 </div>
               )}
+              {recommended && recommended.recommendations.length > 0 && !composerBlocked && (
+                <div className="ms-recommended-skills" role="region" aria-label="推荐审查技能">
+                  <div className="ms-recommended-skills-head">
+                    <span className="ms-recommended-skills-title">
+                      <ThunderboltOutlined /> 推荐技能
+                    </span>
+                    {recommended.detected_tags.length > 0 && (
+                      <span className="ms-recommended-tags ms-mono" title="从当前只读快照识别的技术标签">
+                        识别标签：{recommended.detected_tags.join(' / ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="ms-recommended-skills-list">
+                    {recommended.recommendations.slice(0, 6).map((rec) => {
+                      const active = selectedSkillIds.includes(rec.skill.id);
+                      const atLimit = !active && selectedSkillIds.length >= 3;
+                      return (
+                        <button
+                          key={rec.skill.id}
+                          type="button"
+                          className={`ms-recommended-skill-btn${active ? ' ms-recommended-skill-btn--active' : ''}`}
+                          aria-pressed={active}
+                          disabled={atLimit}
+                          title={rec.skill.description || rec.skill.title}
+                          onClick={() => {
+                            if (active) {
+                              setSelectedSkillIds(selectedSkillIds.filter((id) => id !== rec.skill.id));
+                            } else if (selectedSkillIds.length < 3) {
+                              setSelectedSkillIds([...selectedSkillIds, rec.skill.id]);
+                            }
+                          }}
+                        >
+                          <span>{active ? '✓' : '+'} {rec.skill.title}</span>
+                          <span className="ms-recommended-match ms-mono">{rec.matched_tags.join(' · ')}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <Composer
                 skills={skills}
+                promptTemplates={promptTemplates}
                 selectedSkillIds={selectedSkillIds}
                 onSkillChange={setSelectedSkillIds}
                 prompt={prompt}
@@ -1348,19 +1504,23 @@ export function ChatWorkspace({
                 inspectTarget={inspectTarget}
                 onInspectTarget={setInspectTarget}
                 maximized={canvasMaximized}
-                onToggleMaximize={() => setCanvasMaximized((v) => !v)}
+                onToggleMaximize={handleToggleCanvasMaximize}
                 onPrefillFollowUp={handlePrefillFollowUp}
-                onStartBusinessReview={hasTechnicalReport ? () => setBusinessReviewOpen(true) : undefined}
+                onStartBusinessReview={hasTechnicalReport ? handleOpenBusinessReview : undefined}
                 businessReviewBlocked={businessReviewBlocked}
+                onSkillSaved={() => setSkillRefreshTick((n) => n + 1)}
               />
             ) : (
               <LiveAuditCanvas
                 scanId={detail.id}
+                runId={selectedRun?.id}
                 goal={detail.goal}
                 runNumber={activeRunNumber}
                 running={Boolean(selectedRun?.status === 'running')}
                 events={selectedRunEvents}
                 workItems={selectedRun?.work_items ?? []}
+                workEdges={selectedRun?.work_edges ?? []}
+                stageTimings={selectedRun?.stage_timings ?? []}
                 generation={selectedRun?.generation}
                 controlState={selectedRun?.control_state}
                 activeTab={canvasTab}
@@ -1381,11 +1541,14 @@ export function ChatWorkspace({
 // LiveAuditCanvas 在运行尚未产生成品报告时，提供实时快照浏览与执行时间线，保持右栏即时可用。
 function LiveAuditCanvas({
   scanId,
+  runId,
   goal,
   runNumber,
   running,
   events,
   workItems,
+  workEdges,
+  stageTimings,
   generation,
   controlState,
   activeTab,
@@ -1396,11 +1559,14 @@ function LiveAuditCanvas({
   onToggleMaximize,
 }: {
   scanId: string;
+  runId?: string;
   goal: string;
   runNumber: number;
   running: boolean;
   events: ScanEventMsg[];
   workItems: WorkItem[];
+  workEdges: WorkEdge[];
+  stageTimings: StageTiming[];
   generation?: number;
   controlState?: RunControlState;
   activeTab: ReportTab;
@@ -1503,8 +1669,16 @@ function LiveAuditCanvas({
                 <ExecutionTimeline
                   events={events}
                   workItems={workItems}
+                  workEdges={workEdges}
+                  stageTimings={stageTimings}
+                  scanId={scanId}
+                  runId={runId}
                   generation={generation}
                   controlState={controlState}
+                  onInspectTarget={(next) => {
+                    onInspectTarget(next);
+                    onTabChange('code');
+                  }}
                 />
               </div>
             ),
@@ -1527,13 +1701,7 @@ function PauseRunBanner({
   onUpdated: () => void;
 }) {
   const isScanFlow = run.work_items.length > 0;
-  const showCallsInput = (run.max_calls ?? 0) > 0 || (run.max_tokens ?? 0) === 0;
-  const showTokensInput = (run.max_tokens ?? 0) > 0 || (run.max_calls ?? 0) === 0;
-  // 手动暂停时预算未必用尽，可以不追加额度直接继续。
-  const userPaused = run.pause_reason === 'user_paused';
-  const [addCalls, setAddCalls] = useState((run.max_calls ?? 0) > 0 ? '10' : '');
-  const [addTokens, setAddTokens] = useState((run.max_tokens ?? 0) > 0 ? '100000' : '');
-  const [busy, setBusy] = useState<'resume' | 'unlimited' | 'continue' | 'stop' | 'cancel' | null>(null);
+  const [busy, setBusy] = useState<'continue' | 'stop' | 'cancel' | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const handleScanFlowAction = async (action: 'resume' | 'cancel') => {
@@ -1595,29 +1763,11 @@ function PauseRunBanner({
     );
   }
 
-  const parseNonNeg = (raw: string, max: number) => {
-    const n = Number.parseInt(raw.trim(), 10);
-    if (!Number.isFinite(n) || n <= 0) return 0;
-    return Math.min(max, n);
-  };
-
-  const handleResume = async (mode: 'add' | 'unlimited' | 'keep') => {
+  const handleResume = async () => {
     setErr(null);
-    const calls = parseNonNeg(addCalls, 500);
-    const tokens = parseNonNeg(addTokens, 10_000_000);
-    if (mode === 'add' && calls <= 0 && tokens <= 0) {
-      setErr('请填写大于 0 的追加额度，或选择不限额度继续');
-      return;
-    }
-    setBusy(mode === 'add' ? 'resume' : mode === 'keep' ? 'continue' : 'unlimited');
+    setBusy('continue');
     try {
-      await resumeRun(
-        scanId,
-        run.id,
-        mode === 'add' ? { add_calls: calls, add_tokens: tokens }
-          : mode === 'unlimited' ? { unlimited: true }
-            : { keep_budget: true },
-      );
+      await resumeRun(scanId, run.id);
       onUpdated();
     } catch (error) {
       setErr(error instanceof ApiError ? error.message : '恢复审查失败，请重试');
@@ -1644,72 +1794,22 @@ function PauseRunBanner({
       <div className="ms-pause-banner-head">
         <span className="ms-pause-banner-title">
           <PauseCircleOutlined />
-          {userPaused ? '已手动暂停，审查进度已保存到检查点' : '已达到单次预算提醒，审查已在检查点安全暂停'}
+          已暂停，审查进度已保存到检查点
         </span>
         <span className="ms-pause-banner-meta ms-mono">
-          调用 {run.used_calls ?? 0}/{run.max_calls ? run.max_calls : '不限'}
-          {' · '}
-          Token {(run.used_tokens ?? 0).toLocaleString()}/{run.max_tokens ? run.max_tokens.toLocaleString() : '不限'}
+          已调用 {run.used_calls ?? 0} 次 · {(run.used_tokens ?? 0).toLocaleString()} Token
         </span>
       </div>
       <div className="ms-pause-banner-controls">
-        {showCallsInput && (
-          <label className="ms-pause-banner-input">
-            <span>追加次数</span>
-            <Input
-              type="number"
-              min={0}
-              max={500}
-              size="small"
-              value={addCalls}
-              disabled={busy !== null}
-              onChange={(e) => setAddCalls(e.target.value)}
-            />
-          </label>
-        )}
-        {showTokensInput && (
-          <label className="ms-pause-banner-input">
-            <span>追加 Token</span>
-            <Input
-              type="number"
-              min={0}
-              max={10000000}
-              step={10000}
-              size="small"
-              value={addTokens}
-              disabled={busy !== null}
-              onChange={(e) => setAddTokens(e.target.value)}
-            />
-          </label>
-        )}
         <div className="ms-pause-banner-actions">
-          {userPaused && (
-            <Button
-              type="primary"
-              size="small"
-              loading={busy === 'continue'}
-              disabled={busy !== null && busy !== 'continue'}
-              onClick={() => void handleResume('keep')}
-            >
-              按当前额度继续
-            </Button>
-          )}
           <Button
-            type={userPaused ? 'default' : 'primary'}
+            type="primary"
             size="small"
-            loading={busy === 'resume'}
-            disabled={busy !== null && busy !== 'resume'}
-            onClick={() => void handleResume('add')}
+            loading={busy === 'continue'}
+            disabled={busy !== null && busy !== 'continue'}
+            onClick={() => void handleResume()}
           >
-            追加额度继续
-          </Button>
-          <Button
-            size="small"
-            loading={busy === 'unlimited'}
-            disabled={busy !== null && busy !== 'unlimited'}
-            onClick={() => void handleResume('unlimited')}
-          >
-            不限额度继续
+            从断点继续审查
           </Button>
           <Button
             size="small"

@@ -295,4 +295,17 @@ func TestImportZipLimits(t *testing.T) {
 			t.Fatalf("want empty-zip error, got %v", err)
 		}
 	})
+
+	t.Run("excessive directory entries rejected", func(t *testing.T) {
+		var entries []zEntry
+		for i := range 20 {
+			entries = append(entries, zEntry{name: "dir" + string(rune('a'+i)) + "/"})
+		}
+		entries = append(entries, zEntry{name: "a.txt", content: "ok"})
+		zipPath := writeZip(t, entries)
+		_, err := ImportZip(zipPath, filepath.Join(t.TempDir(), "staging"), smallLimits())
+		if !errors.Is(err, ErrInvalidArchive) {
+			t.Fatalf("want ErrInvalidArchive for excessive dir entries, got %v", err)
+		}
+	})
 }

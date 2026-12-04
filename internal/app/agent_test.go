@@ -21,30 +21,29 @@ func TestImportSampleIntegration(t *testing.T) {
 	service := newTestService(t)
 	// ImportSample 的样例目录相对仓库根解析。
 	t.Chdir("../..")
-	result, err := service.ImportSample(t.Context(), "dropnote", "", 3, 500)
+	result, err := service.ImportSample(t.Context(), "dropnote", "核查鉴权")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result.Task.ImportStatus != "ready" || result.FileCount == 0 {
 		t.Fatalf("样例导入不符：status=%q files=%d", result.Task.ImportStatus, result.FileCount)
 	}
-	again, err := service.ImportSample(t.Context(), "dropnote", "", 3, 500)
+	again, err := service.ImportSample(t.Context(), "dropnote", "核查鉴权")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again.Task.ID != result.Task.ID {
 		t.Fatalf("重复样例导入应返回原任务：%s vs %s", again.Task.ID, result.Task.ID)
 	}
-	// 同键换预算属于不同提交内容：返回冲突并带回已有会话编号，
-	// 不得静默复用原任务的额度。
-	conflicted, err := service.ImportSample(t.Context(), "dropnote", "", 1, 100)
+	// 同键换重点属于不同提交内容：返回冲突并带回已有会话编号。
+	conflicted, err := service.ImportSample(t.Context(), "dropnote", "改查路径穿越")
 	if !errors.Is(err, ErrIdempotencyConflict) {
-		t.Fatalf("同键换预算应返回提交冲突：%v", err)
+		t.Fatalf("同键换重点应返回提交冲突：%v", err)
 	}
 	if conflicted.Task.ID != result.Task.ID {
 		t.Fatalf("冲突时应携带已有会话编号：%s vs %s", conflicted.Task.ID, result.Task.ID)
 	}
-	if _, err := service.ImportSample(t.Context(), "no-such-sample", "", 0, 0); !errors.Is(err, ErrUnknownSample) {
+	if _, err := service.ImportSample(t.Context(), "no-such-sample", ""); !errors.Is(err, ErrUnknownSample) {
 		t.Fatalf("未知样例应报 ErrUnknownSample: %v", err)
 	}
 }
@@ -182,11 +181,12 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 
 func TestAgentCheckWithGoalIntegration(t *testing.T) {
 	service := newTestService(t)
-	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
+	t.Chdir("../..")
+	python, err := filepath.Abs(DefaultPythonPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), ScanInput{Goal: "检查工具读取"})
+	imported, err := service.ImportSample(t.Context(), "dropnote", "检查工具读取")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,17 +200,29 @@ func TestAgentCheckWithGoalIntegration(t *testing.T) {
 	var probes map[string]struct {
 		OK         bool   `json:"ok"`
 		EvidenceID string `json:"evidence_id"`
+		Count      int    `json:"count"`
 	}
 	if err := json.Unmarshal(result.Probes["probes"], &probes); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep", "env"} {
+	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep", "attack_surface", "env"} {
 		if !probes[name].OK {
 			t.Errorf("探针 %s 未通过：%s", name, result.Probes["probes"])
 		}
 	}
 	if probes["read"].EvidenceID == "" {
 		t.Fatal("读取探针没有返回证据编号")
+	}
+	if probes["attack_surface"].Count == 0 || probes["attack_surface"].EvidenceID != "" {
+		t.Fatalf("入口清单探针应返回入口且不登记读取证据：%+v", probes["attack_surface"])
+	}
+	var calls int
+	if err := service.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM model_calls WHERE scan_id=$1::uuid`, imported.Task.ID).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Fatalf("工具探针产生了 %d 条模型调用记录", calls)
 	}
 	t.Logf("probes=%s", result.Probes["probes"])
 }
@@ -262,7 +274,7 @@ func TestReportSubmitVerifierAttributionIntegration(t *testing.T) {
 		}
 	}
 	submit := func(review map[string]any) map[string]any {
-		return service.handleRunFinish(ctx, imported.Task.ID, runID, tools.Scope{}, nil, false, &atomic.Bool{}, buildMsg(review))
+		return service.handleRunFinish(ctx, imported.Task.ID, runID, tools.Scope{}, nil, &atomic.Bool{}, buildMsg(review))
 	}
 
 	refs := []any{map[string]any{"evidence_id": workerEv, "path": "main.go", "start": 5, "end": 8}}
@@ -301,11 +313,12 @@ func TestReportSubmitVerifierAttributionIntegration(t *testing.T) {
 
 func TestAgentRequestIdentityIntegration(t *testing.T) {
 	service := newTestService(t)
-	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
+	t.Chdir("../..")
+	python, err := filepath.Abs(DefaultPythonPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := service.ImportTask(t.Context(), writeSourceZip(t), ScanInput{Goal: "检查请求身份"})
+	imported, err := service.ImportSample(t.Context(), "dropnote", "检查请求身份")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +326,8 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := service.SourceTools(t.Context(), imported.Task.ID, tools.Scope{})
+	scope := tools.Scope{Analyze: []string{"server.go"}, DenyRead: []string{"main.go"}}
+	source, err := service.SourceTools(t.Context(), imported.Task.ID, scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +335,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	gate := modelgate.New(service.Store.Pool())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, tools.Scope{}, gate, imported.Task.ID, runID, "executor-identity", false, nil, &atomic.Bool{})
+	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, scope, gate, imported.Task.ID, runID, "executor-identity", nil, &atomic.Bool{})
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(ctx, workerhost.Config{
@@ -344,13 +358,11 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// V2 Planner 在首次模型请求前先用 tree 探测快照布局，tool.request 也
-	// 纳入身份断言。
-	wantTypes := []string{"tool.request", "model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
+	wantTypes := []string{"tool.request", "tool.request", "model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
 	if len(requests) != len(wantTypes) {
 		t.Fatalf("请求数量不符：%d，stderr=%q", len(requests), host.Stderr())
 	}
-	for _, wantType := range wantTypes {
+	for i, wantType := range wantTypes {
 		message := <-requests
 		for key, want := range map[string]string{
 			"type": wantType, "executor_id": executorID, "scan_id": imported.Task.ID,
@@ -360,11 +372,44 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 				t.Errorf("%s 的 %s 不符：got=%q want=%q", wantType, key, got, want)
 			}
 		}
+		if i == 0 && rawString(message, "tool") != "attack_surface" {
+			t.Fatal("规划前未取得本次运行的入口清单")
+		}
+		if wantType == "model.request" {
+			materials := rawString(message, "materials")
+			_, inventory, found := strings.Cut(materials, "入口清单（只读结构线索）：")
+			if !found || !strings.Contains(inventory, "/notes/{id}") || strings.Contains(inventory, "main.go") {
+				t.Fatalf("Planner 的入口清单与允许范围不符：%s", materials)
+			}
+		}
 		data, err := json.Marshal(message)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Logf("request=%s", data)
+	}
+	var sent int
+	if err := service.Store.Pool().QueryRow(t.Context(),
+		`SELECT count(*) FROM model_calls WHERE run_id=$1::uuid AND status <> 'denied'`, runID).Scan(&sent); err != nil || sent != 0 {
+		t.Fatalf("诊断运行不应发送模型请求：count=%d err=%v", sent, err)
+	}
+	stored, err := service.Store.RunReportForScan(t.Context(), imported.Task.ID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Report struct {
+			StopReason string              `json:"stop_reason"`
+			Inventory  reportAttackSurface `json:"attack_surface"`
+			OpenItems  []reportOpenItem    `json:"open_items"`
+		} `json:"report"`
+	}
+	if err := json.Unmarshal([]byte(stored), &saved); err != nil {
+		t.Fatal(err)
+	}
+	report := saved.Report
+	if report.StopReason != "model_unavailable" || report.Inventory.SkippedDenied != 1 || report.Inventory.GapSummary["unread"] == 0 || len(report.OpenItems) < 2 {
+		t.Fatalf("真实 Agent 中止时应保留未读入口：%s", stored)
 	}
 }
 
@@ -420,24 +465,24 @@ func TestPausedWorkerExitAfterResumeIntegration(t *testing.T) {
 	}
 	digest := *imported.Task.SourceDigest
 	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
-		Model: "pause-exit", MaxCalls: 4, MaxTokens: 1000})
+		Model: "pause-exit"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	settled := &atomic.Bool{}
 	handler := service.checkHandler(ctx, nil, digest, tools.Scope{},
-		modelgate.NewWithBudget(service.Store.Pool(), 4, 1000),
-		imported.Task.ID, runID, "executor-pause-exit", true, nil, settled)
+		modelgate.New(service.Store.Pool()),
+		imported.Task.ID, runID, "executor-pause-exit", nil, settled)
 
 	res := handler(map[string]jsonv1.RawMessage{
 		"type": jsonv1.RawMessage(`"report.submit"`),
-		"report": jsonv1.RawMessage(`{"format_version":"2","stop_reason":"budget_exhausted","candidates":[],"excluded":[],` +
+		"report": jsonv1.RawMessage(`{"format_version":"2","stop_reason":"user_paused","candidates":[],"excluded":[],` +
 			`"open_items":[{"kind":"open","detail":"调查进行到一半"}]}`),
 	})
 	if res["type"] != "report.accepted" || res["paused"] != true {
 		t.Fatalf("阶段报告应按暂停受理：%v", res)
 	}
-	if _, err := service.Store.ResumePausedRun(ctx, imported.Task.ID, runID, 6, 2000, false); err != nil {
+	if _, err := service.Store.ResumePausedRun(ctx, imported.Task.ID, runID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.waitWorker(ctx, exitedWorker(t, imported.Task.ID, digest, runID), "old-executor", runID, settled); err != nil {
@@ -473,7 +518,7 @@ func TestPausedRunDeniesNextModelRequest(t *testing.T) {
 
 	// gate 为 nil：被暂停的请求必须在到达准入之前返回。
 	handler := service.checkHandler(t.Context(), nil, "", tools.Scope{}, nil,
-		"scan-1", "run-1", "executor-pause", true, nil, &atomic.Bool{})
+		"scan-1", "run-1", "executor-pause", nil, &atomic.Bool{})
 	res := handler(map[string]jsonv1.RawMessage{
 		"type":        jsonv1.RawMessage(`"model.request"`),
 		"request_id":  jsonv1.RawMessage(`"req-1"`),
@@ -487,8 +532,7 @@ func TestPausedRunDeniesNextModelRequest(t *testing.T) {
 }
 
 // TestUserPauseRunIntegration 手动暂停：登记暂停后，下一次模型请求不登记账本、
-// 不发送并按 user_paused 拒绝；随后提交的阶段报告落为暂停。按当前额度继续只对
-// 手动暂停的运行合法，预算耗尽的运行仍须追加额度。
+// 不发送并按 user_paused 拒绝；随后提交的阶段报告落为暂停，恢复直接从检查点继续。
 func TestUserPauseRunIntegration(t *testing.T) {
 	service := newTestService(t)
 	ctx := t.Context()
@@ -498,11 +542,10 @@ func TestUserPauseRunIntegration(t *testing.T) {
 	}
 	digest := *imported.Task.SourceDigest
 	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
-		Model: "user-pause", MaxCalls: 4})
+		Model: "user-pause"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 在途运行由 executeRun 登记控制项，这里直接登记以模拟正在执行。
 	_, cancelRun := context.WithCancel(ctx)
 	service.registerRunCancel(runID, cancelRun)
 	defer func() {
@@ -514,7 +557,7 @@ func TestUserPauseRunIntegration(t *testing.T) {
 	}
 
 	handler := service.checkHandler(ctx, nil, digest, tools.Scope{},
-		modelgate.New(service.Store.Pool()), imported.Task.ID, runID, "executor-user-pause", true, nil, &atomic.Bool{})
+		modelgate.New(service.Store.Pool()), imported.Task.ID, runID, "executor-user-pause", nil, &atomic.Bool{})
 	res := handler(map[string]jsonv1.RawMessage{
 		"type":        jsonv1.RawMessage(`"model.request"`),
 		"request_id":  jsonv1.RawMessage(`"req-paused"`),
@@ -534,6 +577,12 @@ func TestUserPauseRunIntegration(t *testing.T) {
 		t.Fatalf("暂停拒绝的模型请求不应登记账本：%d 条", calls)
 	}
 
+	if _, err := service.Store.SaveCheckpoint(ctx, store.Checkpoint{
+		ScanID: imported.Task.ID, RunID: runID, Version: "2",
+		State: []byte(`{"stage":"planner","stop_reason":"user_paused"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
 	res = handler(map[string]jsonv1.RawMessage{
 		"type": jsonv1.RawMessage(`"report.submit"`),
 		"report": jsonv1.RawMessage(`{"format_version":"2","stop_reason":"user_paused","candidates":[],"excluded":[],` +
@@ -550,131 +599,12 @@ func TestUserPauseRunIntegration(t *testing.T) {
 		t.Fatalf("应落为手动暂停：status=%q pause_reason=%q", run.Status, run.PauseReason)
 	}
 
-	// 预算耗尽的暂停不能借 keep_budget 绕过追加额度；该分支在启动后台执行之前返回。
-	if _, err := service.Store.ResumePausedRun(ctx, imported.Task.ID, runID, 0, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Store.PauseRunReport(ctx, runID, "budget_exhausted",
-		[]byte(`{"format_version":"2","stop_reason":"budget_exhausted","candidates":[],"excluded":[],"open_items":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.ResumeRun(ctx, imported.Task.ID, runID, 0, 0, false, true); !errors.Is(err, ErrBudgetIncrementRequired) {
-		t.Fatalf("预算耗尽的运行不应允许按当前额度继续：%v", err)
-	}
-}
-
-// TestResumeKeepBudgetTokenOnlyIntegration 只有 Token 上限的手动暂停
-// 运行，额度未用尽时应允许按当前额度继续，不得强制追加 Token。
-func TestResumeKeepBudgetTokenOnlyIntegration(t *testing.T) {
-	service := newTestService(t)
-	ctx := t.Context()
-	imported, err := service.ImportTask(ctx, writeSourceZip(t), ScanInput{Goal: "核对 Token 额度继续"})
+	updated, err := service.ResumeRun(ctx, imported.Task.ID, runID)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("手动暂停的运行应允许直接恢复：%v", err)
 	}
-	digest := *imported.Task.SourceDigest
-	// 只设 Token 上限且完全未使用。
-	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
-		Model: "token-only", MaxTokens: 100000})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Store.SaveCheckpoint(ctx, store.Checkpoint{
-		ScanID: imported.Task.ID, RunID: runID, Version: "2",
-		State: []byte(`{"stage":"planner","stop_reason":"user_paused"}`),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Store.PauseRunReport(ctx, runID, "user_paused",
-		[]byte(`{"format_version":"2","stop_reason":"user_paused","candidates":[],"excluded":[],"open_items":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-
-	updated, err := service.ResumeRun(ctx, imported.Task.ID, runID, 0, 0, false, true)
-	if err != nil {
-		t.Fatalf("Token 未用尽的手动暂停应允许按原额度继续：%v", err)
-	}
-	if updated.Status != "running" || updated.MaxTokens != 100000 {
-		t.Fatalf("继续后应保持原额度运行：status=%q max_tokens=%d", updated.Status, updated.MaxTokens)
-	}
-	// 等后台执行到终态（无模型：请求按无发送资格登记，运行落 failed），
-	// 避免测试结束后残留访问已删 schema 的 goroutine。
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		run, err := service.Store.GetRun(ctx, imported.Task.ID, runID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if run.Status != "running" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("恢复后的运行未在时限内到达终态：%q", run.Status)
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-}
-
-// TestResumeKeepBudgetBothCapsIntegration 两个上限同时设置时各自独立判断：
-// 调用次数还剩但 Token 已耗尽的手动暂停运行，不得按原额度继续——恢复后
-// 第一次模型请求又会因预算被拒、立即再次暂停。追加 Token 后可继续。
-func TestResumeKeepBudgetBothCapsIntegration(t *testing.T) {
-	service := newTestService(t)
-	ctx := t.Context()
-	imported, err := service.ImportTask(ctx, writeSourceZip(t), ScanInput{Goal: "核对双上限继续"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	digest := *imported.Task.SourceDigest
-	const maxCalls, maxTokens = 10, 1000
-	runID, err := service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: digest,
-		Model: "both-caps", MaxCalls: maxCalls, MaxTokens: maxTokens})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 一次已结算的调用用满 Token 额度，调用次数只用掉 1 次。
-	gate := modelgate.New(service.Store.Pool())
-	decision, err := gate.Authorize(ctx, imported.Task.ID, runID, "both-caps-1", "investigate", 0, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	promptTokens, completionTokens := maxTokens, 0
-	if err := gate.Complete(ctx, decision.CallID, &promptTokens, &completionTokens); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Store.SaveCheckpoint(ctx, store.Checkpoint{
-		ScanID: imported.Task.ID, RunID: runID, Version: "2",
-		State: []byte(`{"stage":"worker","stop_reason":"user_paused"}`),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Store.PauseRunReport(ctx, runID, "user_paused",
-		[]byte(`{"format_version":"2","stop_reason":"user_paused","candidates":[],"excluded":[],"open_items":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	run, err := service.Store.GetRun(ctx, imported.Task.ID, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.UsedCalls != 1 || run.UsedTokens != maxTokens {
-		t.Fatalf("前置用量不符：calls=%d tokens=%d", run.UsedCalls, run.UsedTokens)
-	}
-
-	// 调用额度未用完，但 Token 已耗尽：按原额度继续必须被拒。
-	if _, err := service.ResumeRun(ctx, imported.Task.ID, runID, 0, 0, false, true); !errors.Is(err, ErrBudgetIncrementRequired) {
-		t.Fatalf("Token 已耗尽时不应允许按原额度继续：%v", err)
-	}
-	// 只追加调用次数同样不够。
-	if _, err := service.ResumeRun(ctx, imported.Task.ID, runID, 5, 0, false, false); !errors.Is(err, ErrBudgetIncrementRequired) {
-		t.Fatalf("只追加调用次数不应放行：%v", err)
-	}
-	// 追加 Token 后可继续，调用上限保持不变。
-	updated, err := service.ResumeRun(ctx, imported.Task.ID, runID, 0, 2000, false, false)
-	if err != nil {
-		t.Fatalf("追加 Token 后应可继续：%v", err)
-	}
-	if updated.Status != "running" || updated.MaxCalls != maxCalls || updated.MaxTokens != maxTokens+2000 {
-		t.Fatalf("继续后额度不符：status=%q calls=%d tokens=%d", updated.Status, updated.MaxCalls, updated.MaxTokens)
+	if updated.Status != "running" {
+		t.Fatalf("恢复后状态应为 running：%q", updated.Status)
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {

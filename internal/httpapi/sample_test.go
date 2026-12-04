@@ -28,7 +28,7 @@ func TestSampleConflictReturnsScanID(t *testing.T) {
 		return w.Code, body
 	}
 
-	code, created := post(`{"sample":"dropnote","goal":"","max_calls":3,"max_tokens":500}`)
+	code, created := post(`{"sample":"dropnote","goal":"核查鉴权"}`)
 	if code != http.StatusAccepted {
 		t.Fatalf("首次样例导入应返回 202：%d（%v）", code, created)
 	}
@@ -37,14 +37,14 @@ func TestSampleConflictReturnsScanID(t *testing.T) {
 		t.Fatalf("创建响应缺少 scan_id：%v", created)
 	}
 
-	code, again := post(`{"sample":"dropnote","goal":"","max_calls":3,"max_tokens":500}`)
+	code, again := post(`{"sample":"dropnote","goal":"核查鉴权"}`)
 	if code != http.StatusAccepted || again["scan_id"] != scanID {
 		t.Fatalf("同内容重试应幂等复用原任务：%d %v", code, again)
 	}
 
-	code, conflict := post(`{"sample":"dropnote","goal":"","max_calls":1,"max_tokens":100}`)
+	code, conflict := post(`{"sample":"dropnote","goal":"改查路径穿越"}`)
 	if code != http.StatusConflict {
-		t.Fatalf("换预算应返回 409：%d（%v）", code, conflict)
+		t.Fatalf("换重点应返回 409：%d（%v）", code, conflict)
 	}
 	if conflict["scan_id"] != scanID {
 		t.Fatalf("409 应携带已有会话编号：want=%s got=%v", scanID, conflict["scan_id"])

@@ -1,0 +1,321 @@
+.ms-dag-card {
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-dag-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface-muted);
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-dag-hint {
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-dag-stats {
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-dag-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.ms-dag-svg {
+  display: block;
+  margin: 0 auto;
+  user-select: none;
+}
+
+.ms-dag-bg {
+  fill: var(--ms-surface);
+}
+
+.ms-dag-col-title {
+  fill: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-dag-col-count {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  text-anchor: end;
+}
+
+.ms-dag-col-rule {
+  stroke: var(--ms-border);
+  stroke-width: 1;
+}
+
+.ms-dag-empty-box {
+  fill: var(--ms-surface-muted);
+  stroke: var(--ms-border);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.ms-dag-empty-text {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  text-anchor: middle;
+}
+
+.ms-dag-edge {
+  fill: none;
+  stroke: var(--ms-graph-edge);
+  stroke-width: 1.3;
+  transition: stroke 150ms ease, stroke-width 150ms ease;
+}
+
+.ms-dag-edge--hot {
+  stroke: var(--ms-accent);
+  stroke-width: 2;
+}
+
+.ms-dag-arrow {
+  fill: var(--ms-graph-edge);
+}
+
+.ms-dag-arrow--hot {
+  fill: var(--ms-accent);
+}
+
+.ms-dag-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.ms-dag-node-box {
+  fill: var(--ms-surface);
+  stroke: var(--ms-border-strong);
+  stroke-width: 1;
+  transition: stroke 150ms ease, fill 150ms ease;
+}
+
+.ms-dag-node:hover .ms-dag-node-box {
+  stroke: var(--ms-accent);
+  fill: var(--ms-hover-bg);
+}
+
+.ms-dag-node--selected .ms-dag-node-box {
+  stroke: var(--ms-accent);
+  stroke-width: 2;
+  fill: var(--ms-accent-tint);
+}
+
+.ms-dag-node:focus-visible .ms-dag-node-box {
+  stroke: var(--ms-focus-ring);
+  stroke-width: 2;
+}
+
+.ms-dag-node:focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-dag-strip--ok {
+  fill: var(--ms-success-text);
+}
+
+.ms-dag-strip--warn {
+  fill: var(--ms-warning-text);
+}
+
+.ms-dag-strip--error {
+  fill: var(--ms-error-text);
+}
+
+.ms-dag-strip--info {
+  fill: var(--ms-accent);
+}
+
+.ms-dag-strip--muted {
+  fill: var(--ant-color-text-tertiary);
+}
+
+.ms-dag-node-key {
+  fill: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-dag-node-status {
+  font-size: 11px;
+  font-weight: 500;
+  text-anchor: end;
+}
+
+.ms-dag-tone--ok {
+  fill: var(--ms-success-text);
+}
+
+.ms-dag-tone--warn {
+  fill: var(--ms-warning-text);
+}
+
+.ms-dag-tone--error {
+  fill: var(--ms-error-text);
+}
+
+.ms-dag-tone--info {
+  fill: var(--ms-active-text);
+}
+
+.ms-dag-tone--muted {
+  fill: var(--ant-color-text-secondary);
+}
+
+.ms-dag-node-duration {
+  fill: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+.ms-dag-node-owner {
+  fill: var(--ant-color-text-secondary);
+  font-size: 11px;
+  text-anchor: end;
+}
+
+.ms-dag-node-meta {
+  fill: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+/* 当前节点检视器 */
+.ms-dag-inspector {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ms-dag-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-dag-inspector-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ms-dag-inspector-key {
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-dag-inspector-meta {
+  margin: 0;
+}
+
+.ms-dag-dep-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-dag-dep-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-dag-dep-btn {
+  padding: 0 4px;
+  height: 22px;
+  font-size: 12px;
+}
+
+.ms-dag-inspector-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ms-dag-inspector-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-dag-inspector-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
+
+.ms-dag-evidence-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-dag-evidence-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  font-size: 12px;
+}
+
+.ms-dag-evidence-link {
+  padding: 0;
+  height: auto;
+  text-align: left;
+  white-space: normal;
+  word-break: break-all;
+}
+
+.ms-dag-evidence-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+.ms-dag-calls-wrap {
+  overflow-x: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-dag-edge,
+  .ms-dag-node-box {
+    transition: none;
+  }
+}

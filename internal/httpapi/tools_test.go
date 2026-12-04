@@ -46,13 +46,13 @@ func TestToolsEndpointIncludesSemgrepInventory(t *testing.T) {
 			continue
 		}
 		found = true
-		if got, ok := tool.Limits["rule_count"].(float64); !ok || int(got) != 11 {
-			t.Fatalf("expected limits.rule_count=11, got %v", tool.Limits["rule_count"])
+		if got, ok := tool.Limits["rule_count"].(float64); !ok || int(got) != 68 {
+			t.Fatalf("expected limits.rule_count=68, got %v", tool.Limits["rule_count"])
 		}
-		if got, ok := tool.Limits["rule_files_count"].(float64); !ok || int(got) != 4 {
-			t.Fatalf("expected limits.rule_files_count=4, got %v", tool.Limits["rule_files_count"])
+		if got, ok := tool.Limits["rule_files_count"].(float64); !ok || int(got) != 8 {
+			t.Fatalf("expected limits.rule_files_count=8, got %v", tool.Limits["rule_files_count"])
 		}
-		if tool.Details.RulesDir != "rules/semgrep" || len(tool.Details.Rules) != 11 {
+		if tool.Details.RulesDir != "rules/semgrep" || len(tool.Details.Rules) != 68 {
 			t.Fatalf("unexpected semgrep details: dir=%q len(rules)=%d", tool.Details.RulesDir, len(tool.Details.Rules))
 		}
 		if strings.Contains(strings.ToLower(w.Body.String()), `d:\`) || strings.Contains(w.Body.String(), "/Users/") {

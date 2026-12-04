@@ -108,7 +108,11 @@ func NewHandler(cfg Config) (http.Handler, error) {
 	if transport == nil {
 		if base, ok := http.DefaultTransport.(*http.Transport); ok {
 			cloned := base.Clone()
+			cloned.MaxIdleConns = 100
+			cloned.MaxIdleConnsPerHost = 32
+			cloned.IdleConnTimeout = 90 * time.Second
 			cloned.TLSHandshakeTimeout = 30 * time.Second
+			cloned.ResponseHeaderTimeout = 60 * time.Second
 			transport = cloned
 		}
 	}

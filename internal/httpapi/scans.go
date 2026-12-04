@@ -47,35 +47,39 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 		c.Next()
 	})
 	r.POST("/api/scans", limitBody(), a.createScan)
-	r.POST("/api/scans/sample", limitBody(), a.createSample)
-	r.POST("/api/scans/:id/runs", limitBody(), a.startScanRun)
-	r.POST("/api/scans/:id/runs/:run_id/resume", limitBody(), a.resumeScanRun)
-	r.POST("/api/scans/:id/runs/:run_id/stop", limitBody(), a.stopPausedRun)
-	r.POST("/api/scans/:id/runs/:run_id/pause", limitBody(), a.pauseRunningRun)
-	r.POST("/api/scans/:id/runs/:run_id/cancel", limitBody(), a.cancelRunningRun)
+	r.POST("/api/scans/git", limitSmallBody(), a.createGitScan)
+	r.POST("/api/scans/sample", limitSmallBody(), a.createSample)
+	r.POST("/api/scans/:id/runs", limitJSONBody(), a.startScanRun)
+	r.POST("/api/scans/:id/runs/:run_id/resume", limitSmallBody(), a.resumeScanRun)
+	r.POST("/api/scans/:id/runs/:run_id/stop", limitSmallBody(), a.stopPausedRun)
+	r.POST("/api/scans/:id/runs/:run_id/pause", limitSmallBody(), a.pauseRunningRun)
+	r.POST("/api/scans/:id/runs/:run_id/cancel", limitSmallBody(), a.cancelRunningRun)
 	r.POST("/api/scans/:id/controls", limitSmallBody(), a.controlScanFlow)
 	r.GET("/api/scans", a.listScans)
 	r.GET("/api/scans/:id/files", a.listSnapshotFiles)
 	r.GET("/api/scans/:id/file", a.browseSnapshotFile)
 	r.GET("/api/skills", a.listSkills)
-	r.POST("/api/skills", limitBody(), a.createSkill)
-	r.POST("/api/skills/import", limitBody(), a.importSkill)
+	r.POST("/api/skills", limitJSONBody(), a.createSkill)
+	r.POST("/api/skills/import", limitSkillImportBody(), a.importSkill)
 	r.GET("/api/skills/:skill_id", a.getSkill)
-	r.PUT("/api/skills/:skill_id", limitBody(), a.updateSkill)
+	r.PUT("/api/skills/:skill_id", limitJSONBody(), a.updateSkill)
 	r.DELETE("/api/skills/:skill_id", a.deleteSkill)
 	r.GET("/api/skills/:skill_id/export.zip", a.exportSkillZip)
 	r.GET("/api/skills/:skill_id/file", a.getSkillFile)
-	r.PUT("/api/skills/:skill_id/file", limitBody(), a.upsertSkillFile)
+	r.PUT("/api/skills/:skill_id/file", limitJSONBody(), a.upsertSkillFile)
 	r.DELETE("/api/skills/:skill_id/file", a.deleteSkillFile)
 	r.GET("/api/tools", a.listTools)
 	r.GET("/api/scans/:id", a.scanDetails)
+	r.GET("/api/scans/:id/recommended-skills", a.recommendSkills)
 	r.DELETE("/api/scans/:id", a.deleteScan)
 	r.GET("/api/scans/:id/events", a.scanEvents)
 	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
 	r.GET("/api/scans/:id/runs/:run_id/report.json", a.runDownload("json"))
 	r.GET("/api/scans/:id/runs/:run_id/report.md", a.runDownload("md"))
-	r.POST("/api/scans/:id/runs/:run_id/annotations", limitBody(), a.annotateRunItem)
+	r.POST("/api/scans/:id/runs/:run_id/annotations", limitSmallBody(), a.annotateRunItem)
+	r.POST("/api/scans/:id/runs/:run_id/findings/:index/skill-draft", limitSmallBody(), a.createFindingSkillDraft)
 	r.GET("/api/scans/:id/runs/:run_id/evidence/:evidence_id", a.scanEvidence)
+	r.GET("/api/scans/:id/runs/:run_id/work-items/:work_id", a.workItemDetails)
 	r.POST("/api/agent/sessions", limitAgentBody(), a.createAgentSession)
 	r.GET("/api/agent/sessions", a.listAgentSessions)
 	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
@@ -136,6 +140,9 @@ type scanItem struct {
 	ID              string    `json:"id"`
 	Goal            string    `json:"goal"`
 	ImportStatus    string    `json:"import_status"`
+	SourceKind      string    `json:"source_kind,omitzero"`
+	GitCommit       *string   `json:"git_commit,omitzero"`
+	BaseTaskID      *string   `json:"base_task_id,omitzero"`
 	ProjectID       *string   `json:"project_id,omitzero"`
 	Running         bool      `json:"running,omitzero"`
 	Paused          bool      `json:"paused,omitzero"`
@@ -168,6 +175,7 @@ func (a api) listScans(c *gin.Context) {
 	for _, t := range tasks {
 		items = append(items, scanItem{
 			ID: t.ID, Goal: t.Goal, ImportStatus: t.ImportStatus,
+			SourceKind: t.SourceKind, GitCommit: t.GitCommit, BaseTaskID: t.BaseTaskID,
 			ProjectID: t.ProjectID, Running: t.HasRunningRun, Paused: t.HasPausedRun,
 			PendingVerdicts: t.PendingVerdictCount, CreatedAt: t.CreatedAt,
 		})
@@ -209,16 +217,31 @@ func (a api) runReport(c *gin.Context) {
 }
 
 type workItemView struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	WorkKey     string    `json:"work_key"`
-	Generation  int       `json:"generation"`
-	Status      string    `json:"status"`
-	PendingDeps int       `json:"pending_deps"`
-	Attempt     int       `json:"attempt"`
-	MaxAttempts int       `json:"max_attempts"`
-	OwnerID     *string   `json:"owner_id,omitzero"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID            string     `json:"id"`
+	Kind          string     `json:"kind"`
+	WorkKey       string     `json:"work_key"`
+	Generation    int        `json:"generation"`
+	Status        string     `json:"status"`
+	PendingDeps   int        `json:"pending_deps"`
+	Attempt       int        `json:"attempt"`
+	MaxAttempts   int        `json:"max_attempts"`
+	OwnerID       *string    `json:"owner_id,omitzero"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	StartedAt     *time.Time `json:"started_at,omitzero"`
+	FinishedAt    *time.Time `json:"finished_at,omitzero"`
+	DurationMS    *int64     `json:"duration_ms,omitzero"`
+	EvidenceCount int        `json:"evidence_count"`
+	CallCount     int        `json:"call_count"`
+	TotalTokens   int64      `json:"total_tokens"`
+}
+
+type stageTimingView struct {
+	Stage       string `json:"stage"`
+	ItemCount   int    `json:"item_count"`
+	KnownCount  int    `json:"known_count"`
+	DurationMS  *int64 `json:"duration_ms,omitzero"`
+	CallCount   int    `json:"call_count"`
+	TotalTokens int64  `json:"total_tokens"`
 }
 
 type runItem struct {
@@ -227,29 +250,35 @@ type runItem struct {
 	Generation      int                    `json:"generation"`
 	ControlState    string                 `json:"control_state"`
 	Focus           string                 `json:"focus,omitzero"`
-	MaxCalls        int                    `json:"max_calls,omitzero"`
-	MaxTokens       int                    `json:"max_tokens,omitzero"`
 	UsedCalls       int                    `json:"used_calls,omitzero"`
 	UsedTokens      int                    `json:"used_tokens,omitzero"`
 	PauseReason     string                 `json:"pause_reason,omitzero"`
 	BusinessContext *store.BusinessContext `json:"business_context,omitzero"`
 	WorkItems       []workItemView         `json:"work_items,omitempty"`
+	WorkEdges       []store.WorkEdge       `json:"work_edges"`
+	StageTimings    []stageTimingView      `json:"stage_timings,omitempty"`
 	StartedAt       time.Time              `json:"started_at"`
 	FinishedAt      *time.Time             `json:"finished_at,omitzero"`
 }
 
 type scanDetail struct {
-	ID             string    `json:"id"`
-	Goal           string    `json:"goal"`
-	ImportStatus   string    `json:"import_status"`
-	ImportError    *string   `json:"import_error,omitzero"`
-	SnapshotDigest *string   `json:"snapshot_digest,omitzero"`
-	ProjectID      *string   `json:"project_id,omitzero"`
-	AnalyzePaths   []string  `json:"analyze_paths,omitempty"`
-	DenyReadPaths  []string  `json:"deny_read_paths,omitempty"`
-	FileCount      int       `json:"file_count,omitzero"`
-	Runs           []runItem `json:"runs"`
-	CreatedAt      time.Time `json:"created_at"`
+	ID             string                     `json:"id"`
+	Goal           string                     `json:"goal"`
+	ImportStatus   string                     `json:"import_status"`
+	SourceKind     string                     `json:"source_kind,omitzero"`
+	GitURL         *string                    `json:"git_url,omitzero"`
+	GitRef         *string                    `json:"git_ref,omitzero"`
+	GitCommit      *string                    `json:"git_commit,omitzero"`
+	BaseTaskID     *string                    `json:"base_task_id,omitzero"`
+	DiffSummary    *store.SnapshotDiffSummary `json:"diff_summary,omitzero"`
+	ImportError    *string                    `json:"import_error,omitzero"`
+	SnapshotDigest *string                    `json:"snapshot_digest,omitzero"`
+	ProjectID      *string                    `json:"project_id,omitzero"`
+	AnalyzePaths   []string                   `json:"analyze_paths,omitempty"`
+	DenyReadPaths  []string                   `json:"deny_read_paths,omitempty"`
+	FileCount      int                        `json:"file_count,omitzero"`
+	Runs           []runItem                  `json:"runs"`
+	CreatedAt      time.Time                  `json:"created_at"`
 }
 
 func (a api) scanDetails(c *gin.Context) {
@@ -278,6 +307,12 @@ func (a api) scanDetails(c *gin.Context) {
 		ID:            details.Task.ID,
 		Goal:          details.Task.Goal,
 		ImportStatus:  details.Task.ImportStatus,
+		SourceKind:    details.Task.SourceKind,
+		GitURL:        details.Task.GitURL,
+		GitRef:        details.Task.GitRef,
+		GitCommit:     details.Task.GitCommit,
+		BaseTaskID:    details.Task.BaseTaskID,
+		DiffSummary:   details.Task.DiffSummary,
 		ImportError:   details.Task.ImportError,
 		ProjectID:     details.Task.ProjectID,
 		AnalyzePaths:  details.Task.AnalyzePaths,
@@ -294,26 +329,97 @@ func (a api) scanDetails(c *gin.Context) {
 		if len(r.WorkItems) > 0 {
 			workItems = make([]workItemView, 0, len(r.WorkItems))
 			for _, w := range r.WorkItems {
-				workItems = append(workItems, workItemView{
-					ID: w.ID, Kind: w.Kind, WorkKey: w.WorkKey,
-					Generation: w.Generation, Status: w.Status,
-					PendingDeps: w.PendingDeps, Attempt: w.Attempt, MaxAttempts: w.MaxAttempts,
-					OwnerID: w.OwnerID, UpdatedAt: w.UpdatedAt,
-				})
+				workItems = append(workItems, workItemViewOf(w))
 			}
 		}
 		body.Runs = append(body.Runs, runItem{
 			ID: r.ID, Status: r.Status, Focus: r.Focus,
 			Generation: r.Generation, ControlState: r.ControlState,
-			MaxCalls: r.MaxCalls, MaxTokens: r.MaxTokens,
 			UsedCalls: r.UsedCalls, UsedTokens: r.UsedTokens,
 			PauseReason:     r.PauseReason,
 			BusinessContext: r.BusinessContext,
 			WorkItems:       workItems,
+			WorkEdges:       r.WorkEdges,
+			StageTimings:    stageTimingsOf(r.WorkItems),
 			StartedAt:       r.StartedAt, FinishedAt: r.FinishedAt,
 		})
 	}
 	respondJSON(c, http.StatusOK, body)
+}
+
+var stageTimingOrder = [...]string{"plan", "investigate", "verify", "finalize"}
+
+// stageTimingsOf 按阶段聚合单次运行的墙钟耗时（max(FinishedAt)-min(StartedAt)）与调用量。
+// 缺少完整起止时间的项不补 0；整个阶段均无已知耗时时省略 duration_ms。
+func stageTimingsOf(items []store.WorkItem) []stageTimingView {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []stageTimingView
+	for _, stage := range stageTimingOrder {
+		var view stageTimingView
+		var minStart, maxFinish time.Time
+		for _, w := range items {
+			if w.Kind != stage {
+				continue
+			}
+			view.ItemCount++
+			view.CallCount += w.CallCount
+			view.TotalTokens += w.TotalTokens
+			if w.StartedAt == nil || w.FinishedAt == nil || w.FinishedAt.Before(*w.StartedAt) {
+				continue
+			}
+			if view.KnownCount == 0 || w.StartedAt.Before(minStart) {
+				minStart = *w.StartedAt
+			}
+			if view.KnownCount == 0 || w.FinishedAt.After(maxFinish) {
+				maxFinish = *w.FinishedAt
+			}
+			view.KnownCount++
+		}
+		if view.ItemCount == 0 {
+			continue
+		}
+		view.Stage = stage
+		if view.KnownCount > 0 {
+			view.DurationMS = new(maxFinish.Sub(minStart).Milliseconds())
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
+func workItemViewOf(w store.WorkItem) workItemView {
+	var duration *int64
+	if w.StartedAt != nil && w.FinishedAt != nil && !w.FinishedAt.Before(*w.StartedAt) {
+		duration = new(w.FinishedAt.Sub(*w.StartedAt).Milliseconds())
+	}
+	return workItemView{
+		ID: w.ID, Kind: w.Kind, WorkKey: w.WorkKey, Generation: w.Generation, Status: w.Status,
+		PendingDeps: w.PendingDeps, Attempt: w.Attempt, MaxAttempts: w.MaxAttempts,
+		OwnerID: w.OwnerID, UpdatedAt: w.UpdatedAt, StartedAt: w.StartedAt, FinishedAt: w.FinishedAt,
+		DurationMS: duration, EvidenceCount: w.EvidenceCount, CallCount: w.CallCount, TotalTokens: w.TotalTokens,
+	}
+}
+
+func (a api) workItemDetails(c *gin.Context) {
+	scanID, runID, workID := c.Param("id"), c.Param("run_id"), c.Param("work_id")
+	if !validUUID(scanID) || !validUUID(runID) || !validUUID(workID) {
+		respondError(c, http.StatusBadRequest, "invalid_work_item_identity", "会话、运行和工作项编号须为 UUID")
+		return
+	}
+	detail, err := a.svc.Store.InspectWorkItem(c.Request.Context(), scanID, runID, workID)
+	if errors.Is(err, store.ErrWorkItemNotFound) {
+		respondError(c, http.StatusNotFound, "work_item_not_found", "当前代次没有该工作项")
+		return
+	}
+	if err != nil {
+		respondInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, gin.H{
+		"work_item": workItemViewOf(detail.WorkItem), "evidence": detail.Evidence, "model_calls": detail.ModelCalls,
+	})
 }
 
 // startScanRun 处理 POST /api/scans/:id/runs：在既有快照上按用户补充的
@@ -334,8 +440,6 @@ func (a api) startScanRun(c *gin.Context) {
 	var body struct {
 		Focus           string            `json:"focus"`
 		SkillIDs        []string          `json:"skill_ids"`
-		MaxCalls        int               `json:"max_calls"`
-		MaxTokens       int               `json:"max_tokens"`
 		CarryContext    bool              `json:"carry_context"`
 		BusinessContext jsonv1.RawMessage `json:"business_context"`
 	}
@@ -346,10 +450,6 @@ func (a api) startScanRun(c *gin.Context) {
 	focus := strings.TrimSpace(body.Focus)
 	if !utf8.ValidString(focus) || utf8.RuneCountInString(focus) > maxPromptRunes {
 		respondError(c, http.StatusBadRequest, "invalid_focus", "审查重点必须是 UTF-8 文本且不超过长度限制")
-		return
-	}
-	if !validBudgetBounds(body.MaxCalls, body.MaxTokens) {
-		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
 		return
 	}
 	var businessContext *store.BusinessContext
@@ -363,7 +463,7 @@ func (a api) startScanRun(c *gin.Context) {
 	}
 	run, err := a.svc.StartFollowUpRun(c.Request.Context(), id, app.FollowUpInput{
 		Focus: focus, SkillIDs: body.SkillIDs, IdempotencyKey: idemKey,
-		MaxCalls: body.MaxCalls, MaxTokens: body.MaxTokens, CarryContext: body.CarryContext,
+		CarryContext:    body.CarryContext,
 		BusinessContext: businessContext,
 	})
 	switch {
@@ -386,17 +486,7 @@ func (a api) startScanRun(c *gin.Context) {
 	}
 }
 
-const (
-	maxBudgetCalls  = 500
-	maxBudgetTokens = 10_000_000
-)
-
-func validBudgetBounds(calls, tokens int) bool {
-	return calls >= 0 && calls <= maxBudgetCalls && tokens >= 0 && tokens <= maxBudgetTokens
-}
-
-// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：为暂停的运行追加预算
-// （手动暂停的运行可带 keep_budget 按当前额度继续）并从断点恢复执行。
+// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：从检查点恢复已暂停的运行。
 func (a api) resumeScanRun(c *gin.Context) {
 	scanID := c.Param("id")
 	runID := c.Param("run_id")
@@ -408,31 +498,12 @@ func (a api) resumeScanRun(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
 		return
 	}
-	var body struct {
-		AddCalls   int  `json:"add_calls"`
-		AddTokens  int  `json:"add_tokens"`
-		Unlimited  bool `json:"unlimited"`
-		KeepBudget bool `json:"keep_budget"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
-		return
-	}
-	if !body.Unlimited && !validBudgetBounds(body.AddCalls, body.AddTokens) {
-		respondError(c, http.StatusBadRequest, "invalid_budget", "追加额度须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
-		return
-	}
-	if !body.Unlimited && !body.KeepBudget && body.AddCalls == 0 && body.AddTokens == 0 {
-		respondError(c, http.StatusBadRequest, "invalid_budget", "请填写追加的调用次数或 Token，或选择不限额度")
-		return
-	}
-	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID, body.AddCalls, body.AddTokens, body.Unlimited, body.KeepBudget)
+	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, runItem{
 			ID: updated.ID, Status: updated.Status, Focus: updated.Focus,
 			Generation: updated.Generation, ControlState: updated.ControlState,
-			MaxCalls: updated.MaxCalls, MaxTokens: updated.MaxTokens,
 			UsedCalls: updated.UsedCalls, UsedTokens: updated.UsedTokens,
 			PauseReason: updated.PauseReason,
 			StartedAt:   updated.StartedAt, FinishedAt: updated.FinishedAt,
@@ -447,8 +518,6 @@ func (a api) resumeScanRun(c *gin.Context) {
 		respondError(c, http.StatusConflict, "run_not_paused", "当前运行未处于暂停状态")
 	case errors.Is(err, app.ErrRunInProgress):
 		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，无法恢复")
-	case errors.Is(err, app.ErrBudgetIncrementRequired):
-		respondError(c, http.StatusBadRequest, "invalid_budget", err.Error())
 	case errors.Is(err, app.ErrCheckpointMissing):
 		respondError(c, http.StatusConflict, "checkpoint_missing", "缺少检查点，无法从断点继续")
 	default:

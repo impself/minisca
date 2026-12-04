@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/impself/minisca/internal/app"
@@ -14,7 +18,7 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-// runServe 默认只监听本机地址。
+// runServe 默认只监听本机地址，并在收到退出信号时优雅关闭 HTTP 与后台子进程。
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
@@ -28,8 +32,10 @@ func runServe(args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx := context.Background()
-	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	st, err := store.Connect(sigCtx, cfg.ResolveDSN())
 	if err != nil {
 		return err
 	}
@@ -41,15 +47,19 @@ func runServe(args []string) error {
 		svc.LLM = llm.New(llmCfg)
 		svc.ModelName = llmCfg.Model
 	}
-	lock, err := app.AcquireInstanceLock(ctx, svc)
+	lock, err := app.AcquireInstanceLock(sigCtx, svc)
 	if err != nil {
 		return err
 	}
-	defer lock.Release(ctx)
-	if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
+	defer func() {
+		relCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = lock.Release(relCtx)
+	}()
+	if _, err := st.RecoverInterruptedRuns(sigCtx); err != nil {
 		return err
 	}
-	if err := st.RecoverInterruptedAgentCalls(ctx); err != nil {
+	if err := st.RecoverInterruptedAgentCalls(sigCtx); err != nil {
 		return err
 	}
 	// 自动执行背景：上传导入成功后创建运行并启动 Python。
@@ -59,6 +69,22 @@ func runServe(args []string) error {
 		Handler:           httpapi.NewRouter(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	shutdownDone := make(chan struct{})
+	go func() {
+		defer close(shutdownDone)
+		<-sigCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutCtx)
+		svc.Shutdown(shutCtx)
+	}()
 	fmt.Printf("MiniSCA 服务已启动: http://%s\n", *addr)
-	return server.ListenAndServe()
+	err = server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		<-shutdownDone
+		return nil
+	}
+	stop()
+	<-shutdownDone
+	return err
 }

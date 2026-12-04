@@ -70,6 +70,16 @@ export const stopReasonLabels: Record<string, string> = {
   format_error: '输出异常',
 };
 
+// formatDurationMs 把毫秒耗时格式化为简明文本，调用方只在起止时间完整时传入。
+export function formatDurationMs(ms: number): string {
+  if (ms < 1000) return `${ms} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+  const totalSec = Math.round(ms / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
 // traceNodes 把模型的自由文本 trace（"A → B → C"）按箭头切成链路步骤；
 // 没有箭头的整段作为单步骤。步骤是文字描述，不映射为代码位置。
 export function traceNodes(trace: string): string[] {

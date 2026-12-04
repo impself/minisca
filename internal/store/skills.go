@@ -7,19 +7,32 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Skill 是一条 Agent 技能包摘要：包含标准 SKILL.md、解析出的元数据/指令及附属文件统计。
+// ErrSourceRunNotFound 表示创建技能时指定的来源运行不存在。
+var ErrSourceRunNotFound = errors.New("source run not found")
+
+// Skill 是一条 Agent 技能包摘要：包含标准 SKILL.md、解析出的元数据/指令、技术标签及附属文件统计。
 type Skill struct {
-	ID           string `json:"id"`
-	Slug         string `json:"slug"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	Instructions string `json:"instructions"`
-	SkillMD      string `json:"skill_md"`
-	IconKey      string `json:"icon_key"`
-	FileCount    int    `json:"file_count"`
-	HasScripts   bool   `json:"has_scripts"`
+	ID           string   `json:"id"`
+	Slug         string   `json:"slug"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description"`
+	Instructions string   `json:"instructions"`
+	SkillMD      string   `json:"skill_md"`
+	IconKey      string   `json:"icon_key"`
+	Tags         []string `json:"tags"`
+	SourceRunID  *string  `json:"source_run_id,omitempty"`
+	FileCount    int      `json:"file_count"`
+	HasScripts   bool     `json:"has_scripts"`
+}
+
+func nonNilTags(tags []string) []string {
+	if tags == nil {
+		return []string{}
+	}
+	return tags
 }
 
 // SkillFileMeta 是技能包内单个附属文件的元信息（用于目录树列表展示）。
@@ -49,6 +62,7 @@ type SkillDetail struct {
 func (s *Store) ListSkills(ctx context.Context) ([]Skill, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.id::text, s.slug, s.title, s.description, s.instructions, s.skill_md, s.icon_key,
+		       s.tags, s.source_run_id::text,
 		       COUNT(f.id)::int AS file_count,
 		       COALESCE(BOOL_OR(f.path LIKE 'scripts/%'), false) AS has_scripts
 		FROM skills s
@@ -64,10 +78,11 @@ func (s *Store) ListSkills(ctx context.Context) ([]Skill, error) {
 		var sk Skill
 		if err := rows.Scan(
 			&sk.ID, &sk.Slug, &sk.Title, &sk.Description, &sk.Instructions,
-			&sk.SkillMD, &sk.IconKey, &sk.FileCount, &sk.HasScripts,
+			&sk.SkillMD, &sk.IconKey, &sk.Tags, &sk.SourceRunID, &sk.FileCount, &sk.HasScripts,
 		); err != nil {
 			return nil, fmt.Errorf("scan skill: %w", err)
 		}
+		sk.Tags = nonNilTags(sk.Tags)
 		out = append(out, sk)
 	}
 	return out, rows.Err()
@@ -77,10 +92,10 @@ func (s *Store) ListSkills(ctx context.Context) ([]Skill, error) {
 func (s *Store) GetSkill(ctx context.Context, id string) (SkillDetail, error) {
 	var detail SkillDetail
 	err := s.pool.QueryRow(ctx, `
-		SELECT id::text, slug, title, description, instructions, skill_md, icon_key
+		SELECT id::text, slug, title, description, instructions, skill_md, icon_key, tags, source_run_id::text
 		FROM skills WHERE id=$1::uuid`, id).Scan(
 		&detail.ID, &detail.Slug, &detail.Title, &detail.Description,
-		&detail.Instructions, &detail.SkillMD, &detail.IconKey,
+		&detail.Instructions, &detail.SkillMD, &detail.IconKey, &detail.Tags, &detail.SourceRunID,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SkillDetail{}, fmt.Errorf("%w: skill %s", ErrEvidenceNotFound, id)
@@ -88,6 +103,7 @@ func (s *Store) GetSkill(ctx context.Context, id string) (SkillDetail, error) {
 	if err != nil {
 		return SkillDetail{}, fmt.Errorf("get skill %s: %w", id, err)
 	}
+	detail.Tags = nonNilTags(detail.Tags)
 	files, err := s.ListSkillFiles(ctx, id)
 	if err != nil {
 		return SkillDetail{}, err
@@ -224,10 +240,14 @@ func (s *Store) DeleteSkillFile(ctx context.Context, skillID, filePath string) e
 func (s *Store) CreateSkill(ctx context.Context, sk Skill) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx,
-		`INSERT INTO skills (slug, title, description, instructions, skill_md, icon_key)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
-		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey).Scan(&id)
+		`INSERT INTO skills (slug, title, description, instructions, skill_md, icon_key, tags, source_run_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid) RETURNING id::text`,
+		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey,
+		nonNilTags(sk.Tags), sk.SourceRunID).Scan(&id)
 	if err != nil {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+			return "", ErrSourceRunNotFound
+		}
 		return "", fmt.Errorf("create skill: %w", err)
 	}
 	return id, nil
@@ -243,9 +263,13 @@ func (s *Store) CreateSkillPackage(ctx context.Context, sk Skill, files []SkillF
 
 	var id string
 	if err := tx.QueryRow(ctx,
-		`INSERT INTO skills (slug, title, description, instructions, skill_md, icon_key)
-		 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text`,
-		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey).Scan(&id); err != nil {
+		`INSERT INTO skills (slug, title, description, instructions, skill_md, icon_key, tags, source_run_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid) RETURNING id::text`,
+		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey,
+		nonNilTags(sk.Tags), sk.SourceRunID).Scan(&id); err != nil {
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+			return "", ErrSourceRunNotFound
+		}
 		return "", fmt.Errorf("create skill package: %w", err)
 	}
 	for _, f := range files {
@@ -270,9 +294,9 @@ func (s *Store) ReplaceSkillPackage(ctx context.Context, id string, sk Skill, fi
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	tag, err := tx.Exec(ctx,
-		`UPDATE skills SET slug=$2, title=$3, description=$4, instructions=$5, skill_md=$6, icon_key=$7, updated_at=now()
+		`UPDATE skills SET slug=$2, title=$3, description=$4, instructions=$5, skill_md=$6, icon_key=$7, tags=$8, updated_at=now()
 		 WHERE id=$1::uuid`,
-		id, sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey)
+		id, sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey, nonNilTags(sk.Tags))
 	if err != nil {
 		return fmt.Errorf("replace skill %s: %w", id, err)
 	}
@@ -292,12 +316,12 @@ func (s *Store) ReplaceSkillPackage(ctx context.Context, id string, sk Skill, fi
 	return tx.Commit(ctx)
 }
 
-// UpdateSkill 覆盖更新技能主文档与元数据；保留已有附属文件；不存在返回 ErrEvidenceNotFound。
+// UpdateSkill 覆盖更新技能主文档与元数据；保留已有附属文件与来源运行；不存在返回 ErrEvidenceNotFound。
 func (s *Store) UpdateSkill(ctx context.Context, id string, sk Skill) error {
 	tag, err := s.pool.Exec(ctx,
-		`UPDATE skills SET slug=$2, title=$3, description=$4, instructions=$5, skill_md=$6, icon_key=$7, updated_at=now()
+		`UPDATE skills SET slug=$2, title=$3, description=$4, instructions=$5, skill_md=$6, icon_key=$7, tags=$8, updated_at=now()
 		 WHERE id=$1::uuid`,
-		id, sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey)
+		id, sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey, nonNilTags(sk.Tags))
 	if err != nil {
 		return fmt.Errorf("update skill %s: %w", id, err)
 	}

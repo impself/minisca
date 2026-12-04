@@ -15,7 +15,7 @@ ADJACENT_LINE_GAP = 3
 
 # read 条目首行形如 "read server.go 1-10 [primary]（共 10 行，evidence e1）:"，
 # 正文每行「行号\t原文」，由 _act_read 生成，格式稳定可反向解析。
-READ_ENTRY_RE = re.compile(r"^read (\S+) (\d+)-(\d+) \[")
+READ_ENTRY_RE = re.compile(r"^read (.+?) (\d+)-(\d+) \[")
 EVIDENCE_RE = re.compile(r"evidence (\S+?)）")
 NUMBERED_LINE_RE = re.compile(r"^\s*(\d+)\t")
 
@@ -172,7 +172,7 @@ def _truncate_to_budget(text: str, token_budget: int, byte_limit: int) -> str:
 
 def select_materials(
     goal: str,
-    round_remaining: int,
+    current_round: int,
     read_spans: list[dict],
     log_entries: list[str],
     *,
@@ -195,7 +195,7 @@ def select_materials(
     merged = merge_read_spans(read_spans)
     head = [
         f"审查目标：{goal}",
-        f"当前角色：{role}｜剩余轮次（含本轮）：{round_remaining}",
+        f"当前角色：{role}｜当前第 {max(1, int(current_round))} 轮",
     ]
     rules_header = ""
     if business_rules:
@@ -245,12 +245,17 @@ def select_materials(
             span = _read_entry_span(entry)
             if span:
                 entry_spans[idx] = span
-    indexed_by_idx = {idx: (prio, group, entry) for idx, prio, group, entry in indexed}
 
     # 组别优先级越低数值越小优先保留；同组越新（idx 越大）越优先。
+    # read 条目在同一组内天然按从新到旧遍历：先基于已保留的后续读取裁剪交叠行，
+    # 再按裁剪后的真实增量扣减预算，避免重复行先占满预算挤掉早期有效证据；
+    # 若后读本身因预算不足被淘汰，则不会进入 kept_by_path，不会误裁早读。
     ordered = sorted(indexed, key=lambda item: (item[1], -item[0]))
     kept_indices: set[int] = set()
     omitted_refs: list[dict] = []
+    entry_text = {idx: entry for idx, _, _, entry in indexed}
+    later_ranges: dict[int, list[tuple[int, int]]] = {}
+    kept_by_path: dict[str, list[tuple[int, int]]] = {}
 
     def record_omitted(idx: int, prio: int, group: str, entry: str, reason: str) -> None:
         item = {
@@ -269,35 +274,29 @@ def select_materials(
         omitted_refs.append(item)
 
     for idx, prio, group, entry in ordered:
-        entry_tokens = estimate_tokens(entry) + 1
-        entry_bytes = len(entry.encode("utf-8")) + 1
+        candidate = entry
+        span = entry_spans.get(idx)
+        later_snapshot: list[tuple[int, int]] = []
+        if span is not None:
+            later_snapshot = list(kept_by_path.get(span["path"], []))
+            clipped = _clip_read_entry(entry, later_snapshot)
+            if clipped is None:
+                record_omitted(idx, prio, group, entry, "superseded_by_later_read")
+                continue
+            candidate = clipped
+        entry_tokens = estimate_tokens(candidate) + 1
+        entry_bytes = len(candidate.encode("utf-8")) + 1
         if used_tokens + entry_tokens <= token_budget and used_bytes + entry_bytes <= byte_limit:
             kept_indices.add(idx)
+            entry_text[idx] = candidate
             used_tokens += entry_tokens
             used_bytes += entry_bytes
+            if span is not None:
+                later_ranges[idx] = later_snapshot
+                kept_by_path.setdefault(span["path"], []).append((span["start"], span["end"]))
         else:
             reason = "token_budget_exceeded" if used_tokens + entry_tokens > token_budget else "byte_limit_exceeded"
             record_omitted(idx, prio, group, entry, reason)
-
-    # 交叠去重（新到旧处理，后读的最终去留先定）：后读条目已含的行从前读
-    # 裁掉，全部被包含的早读条目整个省略；后读本身被预算裁掉时不参与去重。
-    entry_text = {idx: entry for idx, _, _, entry in indexed}
-    later_ranges: dict[int, list[tuple[int, int]]] = {}
-    kept_by_path: dict[str, list[tuple[int, int]]] = {}
-    for idx in sorted((i for i in entry_spans if i in kept_indices), reverse=True):
-        span = entry_spans[idx]
-        later = kept_by_path.get(span["path"], [])
-        # 存副本：kept_by_path 的活列表随后续登记继续增长，不能让早读
-        # 条目把自己的区间也当成「后续已覆盖」。
-        later_ranges[idx] = list(later)
-        clipped = _clip_read_entry(entry_text[idx], later)
-        if clipped is None:
-            kept_indices.discard(idx)
-            prio, group, entry = indexed_by_idx[idx]
-            record_omitted(idx, prio, group, entry, "superseded_by_later_read")
-        else:
-            entry_text[idx] = clipped
-            kept_by_path.setdefault(span["path"], []).append((span["start"], span["end"]))
 
     omitted_refs.sort(key=lambda item: item["index"])
     kept_entries = [entry_text[idx] for idx, _, _, _ in indexed if idx in kept_indices]

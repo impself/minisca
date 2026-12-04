@@ -13,6 +13,7 @@ import (
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 )
 
 var errUsage = errors.New("命令参数无效")
@@ -99,15 +100,15 @@ func usage() {
   minisca <command> [args]
 
 命令:
-  review run --task <任务编号> [--prompt <审查重点>] [--business-context <JSON 文件>] [--mode verify|single] [--max-calls N] [--max-tokens N]
-              经 WorkerHost 启动 Python Agent 审查并保存报告
+  review run --task <任务编号> [--prompt <审查重点>] [--business-context <JSON 文件>] [--mode verify|single]
+              经 WorkerHost 启动 Python Agent 审查并保存报告（不设调用或轮次上限）
   review show <runID>  导出报告、读取记录和调用用量
   serve [--addr 127.0.0.1:8080]
               启动本地 Web 服务，查询已保存的会话
   model-gateway [--addr :8081]
               启动供隔离 Worker 使用的受控内网模型转发网关
-  agent check [--python <path>]
-              启动真实 Python Agent 并验证 JSONL 握手
+  agent check [--python <path>] [--task <任务编号>]
+              验证 JSONL 握手；指定任务时验证只读工具
   worker [--id <Worker 编号>] [--python <path>]
               启动处理源码读取诊断的常驻队列 Worker
   worker submit-probe <任务编号>
@@ -118,13 +119,14 @@ func usage() {
               重新投递 work.ready 中已归档的消息
   llm test    测试 LLM 连通性（真实调用一次，打印回复/耗时/token）
   db migrate  执行未应用的数据库迁移
-  task create --zip <file> --goal <text>
-              安全导入源码 ZIP 并创建 Task
+  task create (--zip <file> | --git-url <url> [--ref <ref>]) --goal <text> [--base-task <taskID>]
+              安全导入源码 ZIP 或受控 HTTP/HTTPS Git 仓库并创建 Task（支持增量基线）
   task list   列出全部 Task 与导入状态
-  task show <taskID> [--tree|--search|--file|--coverage|--symbols|--semgrep]
+  task show <taskID> [--tree|--search|--file|--coverage|--symbols|--semgrep|--attack-surface]
               查询 Task 详情；--tree 分页目录、--search 文本检索、
               --file 分段原文、--coverage 覆盖报告、--symbols 结构导航、
-              --semgrep 本地规则扫描；--analyze/--deny-read/--focus 构造读取范围
+              --semgrep 本地规则扫描、--attack-surface 入口清单；
+              --analyze/--deny-read/--focus 构造读取范围
   help        显示本帮助`)
 }
 
@@ -200,12 +202,24 @@ func runDBMigrate() error {
 func runTaskCreate(args []string) error {
 	fs := flag.NewFlagSet("task create", flag.ContinueOnError)
 	zipPath := fs.String("zip", "", "ZIP 源码包路径")
+	gitURL := fs.String("git-url", "", "受控 HTTP/HTTPS Git 仓库地址")
+	gitRef := fs.String("ref", "", "Git 分支、Tag 或 Commit（配合 --git-url）")
+	baseTaskID := fs.String("base-task", "", "增量复审基线任务编号（可选）")
 	goal := fs.String("goal", "", "审计目标描述")
+	var analyze, denyRead []string
+	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { analyze = append(analyze, p); return nil })
+	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { denyRead = append(denyRead, p); return nil })
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
-	if *zipPath == "" || *goal == "" || fs.NArg() != 0 {
+	if (*zipPath == "") == (*gitURL == "") || *goal == "" || fs.NArg() != 0 {
 		return errUsage
+	}
+	if *gitRef != "" && *gitURL == "" {
+		return fmt.Errorf("%w: --ref 仅支持配合 --git-url 使用", errUsage)
+	}
+	if *baseTaskID != "" && !isUUIDText(*baseTaskID) {
+		return fmt.Errorf("%w: --base-task 须为 36 位 UUID", errUsage)
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -218,12 +232,25 @@ func runTaskCreate(args []string) error {
 	}
 	defer st.Close()
 	service := app.Service{Store: st, DataDir: "data"}
-	result, err := service.ImportTask(ctx, *zipPath, app.ScanInput{Goal: *goal})
+	scope := tools.Scope{Analyze: analyze, DenyRead: denyRead}
+	var result app.ImportResult
+	if *gitURL != "" {
+		result, err = service.ImportGitTask(ctx, app.GitScanInput{
+			GitURL: *gitURL, GitRef: *gitRef, Goal: *goal, BaseTaskID: *baseTaskID, Scope: scope,
+		})
+	} else {
+		result, err = service.ImportTask(ctx, *zipPath, app.ScanInput{
+			Goal: *goal, BaseTaskID: *baseTaskID, Scope: scope,
+		})
+	}
 	if err != nil {
 		return err
 	}
 	task := result.Task
-	fmt.Printf("Task 已创建: id=%s 状态=ready 文件数=%d 快照摘要=%s...\n", task.ID, result.FileCount, (*task.SourceDigest)[:16])
+	fmt.Printf("Task 已创建: id=%s 状态=ready 来源=%s 文件数=%d 快照摘要=%s...\n", task.ID, task.SourceKind, result.FileCount, (*task.SourceDigest)[:16])
+	if task.GitCommit != nil {
+		fmt.Printf("Git 提交: %s\n", *task.GitCommit)
+	}
 	fmt.Printf("源码目录: %s\n", *task.SourcePath)
 	return nil
 }

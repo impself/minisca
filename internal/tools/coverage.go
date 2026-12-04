@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"sort"
+	"sync"
 )
 
 // fileCoverage 是单文件的读取状态。
@@ -15,8 +16,9 @@ type fileCoverage struct {
 }
 
 // Coverage 汇总本次审查中每个文件的实际读取区间。进程内实现，
-// 随任务目录持久化。
+// 随任务目录持久化；并发安全。
 type Coverage struct {
+	mu    sync.RWMutex
 	files map[string]*fileCoverage
 	order []string // 报告输出的稳定顺序
 }
@@ -33,6 +35,8 @@ func NewCoverage(paths []string, scope Scope) *Coverage {
 
 // Record 记录一次成功读取；totalLines 为该文件总行数（首次读取时提供）。
 func (c *Coverage) Record(path string, start, end, totalLines int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	f, ok := c.files[path]
 	if !ok {
 		return
@@ -87,15 +91,20 @@ type FileReport struct {
 
 // MarshalCoverage 输出当前覆盖的持久化形式。
 func (c *Coverage) MarshalCoverage() ([]byte, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	data := coverageData{Files: make(map[string]coverageFile, len(c.files))}
 	for path, f := range c.files {
-		data.Files[path] = coverageFile{Ranges: f.ranges, TotalLines: f.totalLines}
+		rangesCopy := append([][2]int(nil), f.ranges...)
+		data.Files[path] = coverageFile{Ranges: rangesCopy, TotalLines: f.totalLines}
 	}
 	return json.Marshal(data)
 }
 
 // mergeLoaded 把磁盘上的既有区间并入当前覆盖（取并集，行数以更大值为准）。
 func (c *Coverage) mergeLoaded(loaded coverageData) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	for path, stored := range loaded.Files {
 		f, ok := c.files[path]
 		if !ok {
@@ -112,6 +121,8 @@ func (c *Coverage) mergeLoaded(loaded coverageData) {
 
 // Report 按清单顺序返回全部文件的覆盖状态。
 func (c *Coverage) Report() []FileReport {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	reports := make([]FileReport, 0, len(c.order))
 	for _, path := range c.order {
 		f := c.files[path]
@@ -120,10 +131,11 @@ func (c *Coverage) Report() []FileReport {
 			read += r[1] - r[0] + 1
 		}
 		partial := read > 0 && (f.totalLines == 0 || read < f.totalLines)
+		rangesCopy := append([][2]int(nil), f.ranges...)
 		reports = append(reports, FileReport{
 			Path:       path,
 			Role:       f.role,
-			Ranges:     f.ranges,
+			Ranges:     rangesCopy,
 			ReadLines:  read,
 			TotalLines: f.totalLines,
 			Partial:    partial,
@@ -135,6 +147,8 @@ func (c *Coverage) Report() []FileReport {
 // Contains 判断行区间 [start, end] 是否整体落在已读区间内（引用核验：
 // 未读区间的引用无效）。
 func (c *Coverage) Contains(path string, start, end int) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	f, ok := c.files[path]
 	if !ok {
 		return false

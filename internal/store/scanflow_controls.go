@@ -112,12 +112,16 @@ func (s *Store) ControlScanFlow(ctx context.Context, scanID, runID, action strin
 func resumeScanFlowGeneration(ctx context.Context, tx pgx.Tx, runID string, generation int) error {
 	// 人工暂停打断的尝试不消耗一次重试；旧领取仍留在历史代次中供查询。
 	if _, err := tx.Exec(ctx, `INSERT INTO work_items
-		(scan_id, run_id, kind, work_key, generation, status, pending_deps, payload, result, attempt, max_attempts)
+		(scan_id, run_id, kind, work_key, generation, status, pending_deps, payload, result, attempt, max_attempts,
+		 started_at, finished_at, owner_id)
 		SELECT scan_id, run_id, kind, work_key, $3,
 		       CASE WHEN status = 'succeeded' THEN 'succeeded'
 		            WHEN pending_deps > 0 THEN 'waiting_deps' ELSE 'ready' END,
 		       pending_deps, payload, result,
-		       CASE WHEN status = 'running' THEN GREATEST(attempt - 1, 0) ELSE attempt END, max_attempts
+		       CASE WHEN status = 'running' THEN GREATEST(attempt - 1, 0) ELSE attempt END, max_attempts,
+		       CASE WHEN status = 'succeeded' THEN started_at END,
+		       CASE WHEN status = 'succeeded' THEN finished_at END,
+		       CASE WHEN status = 'succeeded' THEN owner_id END
 		FROM work_items WHERE run_id = $1::uuid AND generation = $2`, runID, generation, generation+1); err != nil {
 		return err
 	}
@@ -140,7 +144,7 @@ func resumeScanFlowGeneration(ctx context.Context, tx pgx.Tx, runID string, gene
 }
 
 func cancelUnfinishedGeneration(ctx context.Context, tx pgx.Tx, runID string, generation int) error {
-	_, err := tx.Exec(ctx, `UPDATE work_items SET status = 'cancelled', updated_at = now()
+	_, err := tx.Exec(ctx, `UPDATE work_items SET status = 'cancelled', updated_at = now(), finished_at = clock_timestamp()
 		WHERE run_id = $1::uuid AND generation = $2
 		  AND status IN ('waiting_deps', 'ready', 'running', 'retry_wait')`, runID, generation)
 	return err

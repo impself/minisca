@@ -21,7 +21,7 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 	}
 
 	runID, err := s.StartReviewWithBudget(ctx, ReviewRunInput{TaskID: task.ID, SnapshotDigest: digest,
-		Model: "glm-test", Focus: "查注入", ComposedGoal: "goal+focus", MaxCalls: 4, MaxTokens: 1000})
+		Model: "glm-test", Focus: "查注入", ComposedGoal: "goal+focus"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,13 +29,13 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 		ScanID:  task.ID,
 		RunID:   runID,
 		Version: "2",
-		State:   []byte(`{"stage":"worker","stop_reason":"budget_exhausted"}`),
+		State:   []byte(`{"stage":"worker","stop_reason":"user_paused"}`),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	partial := []byte(`{"format_version":"1","stop_reason":"budget_exhausted","candidates":[],"excluded":[],"open_items":[]}`)
-	res, err := s.PauseRunReport(ctx, runID, "budget_exhausted", partial)
+	partial := []byte(`{"format_version":"1","stop_reason":"user_paused","candidates":[],"excluded":[],"open_items":[]}`)
+	res, err := s.PauseRunReport(ctx, runID, "user_paused", partial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status != "paused" || run.ControlState != "paused" || run.Generation != 1 || run.FinishedAt != nil || run.MaxCalls != 4 || run.MaxTokens != 1000 || run.PauseReason != "budget_exhausted" || run.ComposedGoal != "goal+focus" {
+	if run.Status != "paused" || run.ControlState != "paused" || run.Generation != 1 || run.FinishedAt != nil || run.PauseReason != "user_paused" || run.ComposedGoal != "goal+focus" {
 		t.Fatalf("unexpected paused run state: %+v", run)
 	}
 
@@ -75,29 +75,17 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 		t.Fatalf("unexpected task pause flags: %+v", tasks)
 	}
 
-	// 追加额度恢复。
-	resumed, err := s.ResumePausedRun(ctx, task.ID, runID, 6, 2000, false)
+	// 恢复运行（不设调用与 Token 上限）。
+	resumed, err := s.ResumePausedRun(ctx, task.ID, runID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resumed.Status != "running" || resumed.ControlState != "active" || resumed.Generation != 2 || resumed.MaxCalls != 10 || resumed.MaxTokens != 3000 || resumed.PauseReason != "" {
+	if resumed.Status != "running" || resumed.ControlState != "active" || resumed.Generation != 2 || resumed.MaxCalls != 0 || resumed.MaxTokens != 0 || resumed.PauseReason != "" {
 		t.Fatalf("unexpected resumed state: %+v", resumed)
 	}
 
-	// 再次暂停后选择不限额度恢复。
-	if _, err := s.PauseRunReport(ctx, runID, "budget_exhausted", partial); err != nil {
-		t.Fatal(err)
-	}
-	unlimited, err := s.ResumePausedRun(ctx, task.ID, runID, 0, 0, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unlimited.MaxCalls != 0 || unlimited.MaxTokens != 0 || unlimited.Status != "running" {
-		t.Fatalf("expected cleared limits after unlimited resume: %+v", unlimited)
-	}
-
 	// 再次暂停后选择就此结束。
-	if _, err := s.PauseRunReport(ctx, runID, "budget_exhausted", partial); err != nil {
+	if _, err := s.PauseRunReport(ctx, runID, "user_paused", partial); err != nil {
 		t.Fatal(err)
 	}
 	fin, err := s.FinalizePausedRun(ctx, task.ID, runID)

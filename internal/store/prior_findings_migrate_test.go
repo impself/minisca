@@ -39,22 +39,16 @@ func TestPriorFindingsColumnUpgrade(t *testing.T) {
 	if _, err := migrate(ctx, pool, ms[:idx28]); err != nil {
 		t.Fatalf("apply migrations before 028: %v", err)
 	}
-	st := &Store{pool: pool}
 
-	task, err := st.CreateTask(ctx, TaskInput{Goal: "线索拆分测试"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.MarkTaskReady(ctx, task.ID, "data/tasks/p/source", "digest-prior", 1); err != nil {
-		t.Fatal(err)
-	}
+	taskID := insertLegacyTask(t, pool, "线索拆分测试")
+	markLegacyTaskReady(t, pool, taskID, "data/tasks/p/source", "digest-prior")
 	// 用户原文引用了线索标题：标记之后是用户自己的约束。
-	quoted := insertRunWithGoal(t, pool, task.ID,
+	quoted := insertRunWithGoal(t, pool, taskID,
 		"检查登录接口 [上一轮审查线索] 之后的内容也要查，且必须核对鉴权中间件")
 	// 开发期按旧口径拼接的线索段：同样原样保留，新列为空。
-	spliced := insertRunWithGoal(t, pool, task.ID,
+	spliced := insertRunWithGoal(t, pool, taskID,
 		"目标原文\n\n[上一轮审查线索]\n以下是上一轮审查在同一快照上得到的候选与待核查事项\n1. 「注入」 a.go:1-2")
-	plain := insertRunWithGoal(t, pool, task.ID, "只有目标")
+	plain := insertRunWithGoal(t, pool, taskID, "只有目标")
 
 	if _, err := migrate(ctx, pool, ms); err != nil {
 		t.Fatalf("apply migration 028: %v", err)

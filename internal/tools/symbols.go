@@ -92,6 +92,12 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 
 	res := SymbolsResult{ToolVersion: TreeSitterVersion, Items: []SymbolItem{}}
 	defCounts := map[string]int{}
+	parsers := map[string]*sitter.Parser{}
+	defer func() {
+		for _, p := range parsers {
+			p.Close()
+		}
+	}()
 	for _, entry := range targets {
 		allowed, _ := s.scope.ReadAccess(entry.Path)
 		if !allowed {
@@ -111,7 +117,28 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 			}
 			return SymbolsResult{}, err
 		}
-		extracted := extractFileSymbols(entry.Path, spec, raw)
+		cacheKey := entry.Path + "\x00" + entry.SHA256
+		s.symbolMu.RLock()
+		extracted, cached := s.symbolCache[cacheKey]
+		s.symbolMu.RUnlock()
+		if !cached {
+			p := parsers[spec.name]
+			if p == nil {
+				p = sitter.NewParser()
+				if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+					p.Close()
+					continue
+				}
+				parsers[spec.name] = p
+			}
+			extracted = extractFileSymbolsWithParser(p, entry.Path, spec, raw)
+			s.symbolMu.Lock()
+			if s.symbolCache == nil {
+				s.symbolCache = make(map[string][]SymbolItem)
+			}
+			s.symbolCache[cacheKey] = extracted
+			s.symbolMu.Unlock()
+		}
 		for _, item := range extracted {
 			if item.Role == "definition" {
 				defCounts[item.Symbol]++
@@ -170,12 +197,7 @@ func symbolMatches(item SymbolItem, mode, wantSymbol string) bool {
 	return wantSymbol == "" || item.Symbol == wantSymbol
 }
 
-func extractFileSymbols(path string, spec langSpec, src []byte) []SymbolItem {
-	parser := sitter.NewParser()
-	defer parser.Close()
-	if err := parser.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
-		return nil
-	}
+func extractFileSymbolsWithParser(parser *sitter.Parser, path string, spec langSpec, src []byte) []SymbolItem {
 	tree := parser.Parse(src, nil)
 	if tree == nil {
 		return nil

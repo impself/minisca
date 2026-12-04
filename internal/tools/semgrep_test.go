@@ -143,3 +143,19 @@ func TestSemgrepPartialScanCountsActualPaths(t *testing.T) {
 		t.Fatalf("缺少 paths.scanned 字段应保留待扫描数：%#v", res4)
 	}
 }
+
+func TestSemgrepChildEnvBlocksSecrets(t *testing.T) {
+	t.Setenv("MINISCA_GATEWAY_TOKEN", "gw-secret-token")
+	t.Setenv("MINISCA_REDIS_ADDR", "redis:6379")
+	t.Setenv("MINISCA_API_KEY", "sk-secret")
+	t.Setenv("MINISCA_PG_DSN", "postgres://user:pass@db/minisca")
+
+	env, cleanup := semgrepChildEnv()
+	defer cleanup()
+	joined := strings.Join(env, "\n")
+	for _, secret := range []string{"MINISCA_GATEWAY_TOKEN", "gw-secret-token", "MINISCA_REDIS_ADDR", "MINISCA_API_KEY", "MINISCA_PG_DSN"} {
+		if strings.Contains(joined, secret) {
+			t.Fatalf("semgrepChildEnv leaked %q", secret)
+		}
+	}
+}

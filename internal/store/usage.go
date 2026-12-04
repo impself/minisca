@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -78,80 +79,132 @@ type UsageOverview struct {
 	RecentAnomalies []UsageAnomalyRow    `json:"recent_anomalies"`
 }
 
-// UsageOverviewStats 聚合 model_calls、agent_model_calls 与 review_runs 的全局用量。
+// UsageOverviewStats 并行聚合 model_calls、agent_model_calls 与 review_runs 的全局用量。
 func (s *Store) UsageOverviewStats(ctx context.Context) (UsageOverview, error) {
 	var out UsageOverview
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
-	if err := s.pool.QueryRow(ctx, `
-		SELECT
-			count(*)::int,
-			count(*) FILTER (WHERE status = 'completed')::int,
-			count(*) FILTER (WHERE status = 'unknown')::int,
-			count(*) FILTER (WHERE status = 'failed')::int,
-			count(*) FILTER (WHERE status = 'denied')::int,
-			count(*) FILTER (WHERE status IN ('authorized', 'sent'))::int,
-			COALESCE(SUM(prompt_tokens::bigint), 0)::bigint,
-			COALESCE(SUM(completion_tokens::bigint), 0)::bigint,
-			COALESCE(SUM(COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint), 0)::bigint,
-			COALESCE(SUM(reserved_tokens::bigint) FILTER (WHERE status IN ('authorized', 'sent', 'unknown')), 0)::bigint
-		FROM model_calls`).Scan(
-		&out.Summary.TotalCalls,
-		&out.Summary.CompletedCalls,
-		&out.Summary.UnknownCalls,
-		&out.Summary.FailedCalls,
-		&out.Summary.DeniedCalls,
-		&out.Summary.InFlightCalls,
-		&out.Summary.PromptTokens,
-		&out.Summary.CompletionTokens,
-		&out.Summary.TotalTokens,
-		&out.Summary.ReservedTokens,
-	); err != nil {
-		return UsageOverview{}, fmt.Errorf("usage call summary: %w", err)
+	var (
+		wg       sync.WaitGroup
+		errOnce  sync.Once
+		firstErr error
+	)
+	recordErr := func(err error) {
+		if err != nil {
+			errOnce.Do(func() {
+				firstErr = err
+				cancel()
+			})
+		}
+	}
+	run := func(fn func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			recordErr(fn())
+		}()
 	}
 
-	if err := s.pool.QueryRow(ctx, `
-		SELECT
-			count(*)::int,
-			COALESCE(SUM(COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint), 0)::bigint
-		FROM agent_model_calls`).Scan(
-		&out.Summary.AgentCalls,
-		&out.Summary.AgentTotalTokens,
-	); err != nil {
-		return UsageOverview{}, fmt.Errorf("usage agent summary: %w", err)
-	}
+	run(func() error {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				count(*)::int,
+				count(*) FILTER (WHERE status = 'completed')::int,
+				count(*) FILTER (WHERE status = 'unknown')::int,
+				count(*) FILTER (WHERE status = 'failed')::int,
+				count(*) FILTER (WHERE status = 'denied')::int,
+				count(*) FILTER (WHERE status IN ('authorized', 'sent'))::int,
+				COALESCE(SUM(prompt_tokens::bigint), 0)::bigint,
+				COALESCE(SUM(completion_tokens::bigint), 0)::bigint,
+				COALESCE(SUM(COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint), 0)::bigint,
+				COALESCE(SUM(reserved_tokens::bigint) FILTER (WHERE status IN ('authorized', 'sent', 'unknown')), 0)::bigint
+			FROM model_calls`).Scan(
+			&out.Summary.TotalCalls,
+			&out.Summary.CompletedCalls,
+			&out.Summary.UnknownCalls,
+			&out.Summary.FailedCalls,
+			&out.Summary.DeniedCalls,
+			&out.Summary.InFlightCalls,
+			&out.Summary.PromptTokens,
+			&out.Summary.CompletionTokens,
+			&out.Summary.TotalTokens,
+			&out.Summary.ReservedTokens,
+		); err != nil {
+			return fmt.Errorf("usage call summary: %w", err)
+		}
+		return nil
+	})
+	run(func() error {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				count(*)::int,
+				COALESCE(SUM(COALESCE(prompt_tokens, 0)::bigint + COALESCE(completion_tokens, 0)::bigint), 0)::bigint
+			FROM agent_model_calls`).Scan(
+			&out.Summary.AgentCalls,
+			&out.Summary.AgentTotalTokens,
+		); err != nil {
+			return fmt.Errorf("usage agent summary: %w", err)
+		}
+		return nil
+	})
+	run(func() error {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT
+				count(*)::int,
+				count(*) FILTER (WHERE status = 'completed')::int,
+				count(*) FILTER (WHERE status = 'failed')::int,
+				count(*) FILTER (WHERE status = 'running')::int
+			FROM review_runs`).Scan(
+			&out.Summary.TotalRuns,
+			&out.Summary.CompletedRuns,
+			&out.Summary.FailedRuns,
+			&out.Summary.RunningRuns,
+		); err != nil {
+			return fmt.Errorf("usage run summary: %w", err)
+		}
+		return nil
+	})
+	run(func() error {
+		rows, err := s.queryUsageByModel(ctx)
+		if err == nil {
+			out.ByModel = rows
+		}
+		return err
+	})
+	run(func() error {
+		rows, err := s.queryUsageByPurpose(ctx)
+		if err == nil {
+			out.ByPurpose = rows
+		}
+		return err
+	})
+	run(func() error {
+		rows, err := s.queryUsageByProject(ctx)
+		if err == nil {
+			out.ByProject = rows
+		}
+		return err
+	})
+	run(func() error {
+		rows, err := s.queryUsageStopReasons(ctx)
+		if err == nil {
+			out.StopReasons = rows
+		}
+		return err
+	})
+	run(func() error {
+		rows, err := s.queryUsageAnomalies(ctx)
+		if err == nil {
+			out.RecentAnomalies = rows
+		}
+		return err
+	})
 
-	if err := s.pool.QueryRow(ctx, `
-		SELECT
-			count(*)::int,
-			count(*) FILTER (WHERE status = 'completed')::int,
-			count(*) FILTER (WHERE status = 'failed')::int,
-			count(*) FILTER (WHERE status = 'running')::int
-		FROM review_runs`).Scan(
-		&out.Summary.TotalRuns,
-		&out.Summary.CompletedRuns,
-		&out.Summary.FailedRuns,
-		&out.Summary.RunningRuns,
-	); err != nil {
-		return UsageOverview{}, fmt.Errorf("usage run summary: %w", err)
+	wg.Wait()
+	if firstErr != nil {
+		return UsageOverview{}, firstErr
 	}
-
-	var err error
-	if out.ByModel, err = s.queryUsageByModel(ctx); err != nil {
-		return UsageOverview{}, err
-	}
-	if out.ByPurpose, err = s.queryUsageByPurpose(ctx); err != nil {
-		return UsageOverview{}, err
-	}
-	if out.ByProject, err = s.queryUsageByProject(ctx); err != nil {
-		return UsageOverview{}, err
-	}
-	if out.StopReasons, err = s.queryUsageStopReasons(ctx); err != nil {
-		return UsageOverview{}, err
-	}
-	if out.RecentAnomalies, err = s.queryUsageAnomalies(ctx); err != nil {
-		return UsageOverview{}, err
-	}
-
 	return out, nil
 }
 

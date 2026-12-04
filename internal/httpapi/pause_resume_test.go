@@ -11,30 +11,6 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-func TestBudgetValidationUnit(t *testing.T) {
-	if validBudgetBounds(-1, 0) || validBudgetBounds(0, -1) || validBudgetBounds(501, 0) || validBudgetBounds(0, 10_000_001) {
-		t.Fatal("expected out-of-range budget to be rejected")
-	}
-	if !validBudgetBounds(0, 0) || !validBudgetBounds(12, 100_000) || !validBudgetBounds(500, 10_000_000) {
-		t.Fatal("expected valid budget bounds to pass")
-	}
-	for _, tc := range []struct {
-		raw  string
-		want int
-		ok   bool
-	}{
-		{"", 0, true},
-		{"  15 ", 15, true},
-		{"-1", 0, false},
-		{"abc", 0, false},
-	} {
-		got, ok := parseOptionalNonNegInt(tc.raw)
-		if got != tc.want || ok != tc.ok {
-			t.Fatalf("parseOptionalNonNegInt(%q) = (%d, %v), want (%d, %v)", tc.raw, got, ok, tc.want, tc.ok)
-		}
-	}
-}
-
 func TestResumeStopRequestValidationUnit(t *testing.T) {
 	r := NewRouter(nil)
 	validID := "11111111-1111-4111-8111-111111111111"
@@ -43,10 +19,8 @@ func TestResumeStopRequestValidationUnit(t *testing.T) {
 		body string
 		code string
 	}{
-		{"/api/scans/bad/runs/" + validID + "/resume", `{"unlimited":true}`, "invalid_scan_id"},
-		{"/api/scans/" + validID + "/runs/bad/resume", `{"unlimited":true}`, "invalid_run_id"},
-		{"/api/scans/" + validID + "/runs/" + validID + "/resume", `{"add_calls":0,"add_tokens":0}`, "invalid_budget"},
-		{"/api/scans/" + validID + "/runs/" + validID + "/resume", `{"add_calls":501}`, "invalid_budget"},
+		{"/api/scans/bad/runs/" + validID + "/resume", `{}`, "invalid_scan_id"},
+		{"/api/scans/" + validID + "/runs/bad/resume", `{}`, "invalid_run_id"},
 		{"/api/scans/" + validID + "/runs/bad/stop", `{}`, "invalid_run_id"},
 	}
 	for _, tc := range cases {
@@ -70,12 +44,12 @@ func TestPauseStopHTTPIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	runID, err := svc.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{TaskID: imported.Task.ID, SnapshotDigest: *imported.Task.SourceDigest,
-		Model: "glm-test", ComposedGoal: "goal", MaxCalls: 2, MaxTokens: 1000})
+		Model: "glm-test", ComposedGoal: "goal"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	partial := []byte(`{"format_version":"1","stop_reason":"budget_exhausted","candidates":[],"excluded":[],"open_items":[]}`)
-	if _, err := svc.Store.PauseRunReport(ctx, runID, "budget_exhausted", partial); err != nil {
+	partial := []byte(`{"format_version":"1","stop_reason":"user_paused","candidates":[],"excluded":[],"open_items":[]}`)
+	if _, err := svc.Store.PauseRunReport(ctx, runID, "user_paused", partial); err != nil {
 		t.Fatal(err)
 	}
 
@@ -94,9 +68,9 @@ func TestPauseStopHTTPIntegration(t *testing.T) {
 		t.Fatalf("expected paused=true in /api/scans: %s", scansBody)
 	}
 
-	// /api/scans/:id 返回预算字段与 pause_reason。
+	// /api/scans/:id 返回 pause_reason 且不包含预算上限字段。
 	detailBody := getJSON(t, r, "/api/scans/"+imported.Task.ID, http.StatusOK)
-	if !strings.Contains(detailBody, `"max_calls":2`) || !strings.Contains(detailBody, `"pause_reason":"budget_exhausted"`) {
+	if !strings.Contains(detailBody, `"pause_reason":"user_paused"`) || strings.Contains(detailBody, `"max_calls"`) {
 		t.Fatalf("unexpected scan details: %s", detailBody)
 	}
 

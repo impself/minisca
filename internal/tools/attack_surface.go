@@ -1,0 +1,331 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	sitter "github.com/tree-sitter/go-tree-sitter"
+)
+
+const (
+	AttackSurfaceVersion  = "attack_surface@1"
+	MaxAttackSurfaceLimit = 100
+	maxAttackSurfaceHints = 8
+)
+
+type AttackSurfaceQuery struct {
+	Path  string `json:"path"`
+	Limit int    `json:"limit"`
+}
+
+type AttackSurfaceEntry struct {
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"`
+	Method        string   `json:"method"`
+	Route         string   `json:"route"`
+	HandlerSymbol string   `json:"handler_symbol"`
+	Path          string   `json:"path"`
+	Start         int      `json:"start"`
+	End           int      `json:"end"`
+	Role          string   `json:"role"`
+	AuthHints     []string `json:"auth_hints"`
+	ParamHints    []string `json:"param_hints"`
+}
+
+type AttackSurfaceNote struct {
+	Path   string `json:"path"`
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+	Reason string `json:"reason"`
+}
+
+type AttackSurfaceResult struct {
+	ToolVersion       string               `json:"tool_version"`
+	Entrypoints       []AttackSurfaceEntry `json:"entrypoints"`
+	Complete          bool                 `json:"complete"`
+	IncompleteReasons []string             `json:"incomplete_reasons"`
+	DynamicNotes      []AttackSurfaceNote  `json:"dynamic_notes"`
+	Truncated         bool                 `json:"truncated"`
+	SkippedDenied     int                  `json:"skipped_denied"`
+	UnsupportedFiles  int                  `json:"unsupported_files"`
+}
+
+// AttackSurface 只读结构导航。结果不登记读取证据，调用者仍需回读源码。
+func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (AttackSurfaceResult, error) {
+	limit := q.Limit
+	if limit == 0 {
+		limit = 50
+	}
+	if limit < 1 || limit > MaxAttackSurfaceLimit {
+		return AttackSurfaceResult{}, fmt.Errorf("attack_surface: limit=%d out of [1,%d]", limit, MaxAttackSurfaceLimit)
+	}
+	files, err := s.resolveTargetFiles(q.Path)
+	if err != nil {
+		return AttackSurfaceResult{}, err
+	}
+	result := AttackSurfaceResult{
+		ToolVersion: AttackSurfaceVersion, Entrypoints: []AttackSurfaceEntry{},
+		IncompleteReasons: []string{}, DynamicNotes: []AttackSurfaceNote{},
+	}
+	parsers := make(map[string]*sitter.Parser)
+	defer func() {
+		for _, parser := range parsers {
+			parser.Close()
+		}
+	}()
+	for _, file := range files {
+		if err := ctx.Err(); err != nil {
+			return AttackSurfaceResult{}, err
+		}
+		allowed, role := s.scope.ReadAccess(file.Path)
+		if !allowed {
+			result.SkippedDenied++
+			result.addReason("denied_files")
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(file.Path))
+		spec, supported := symbolLanguages[ext]
+		if !supported {
+			switch ext {
+			case ".js", ".jsx", ".mjs", ".cjs", ".kt", ".kts", ".rb", ".php", ".cs", ".rs", ".c", ".cc", ".cpp", ".swift", ".scala", ".vue", ".svelte":
+				result.UnsupportedFiles++
+				result.addReason("unsupported_files")
+			}
+			continue
+		}
+		raw, err := s.readVerifiedBytes(file)
+		if errors.Is(err, ErrNotText) {
+			result.UnsupportedFiles++
+			result.addReason("unsupported_files")
+			continue
+		}
+		if err != nil {
+			return AttackSurfaceResult{}, err
+		}
+		parser := parsers[spec.name]
+		if parser == nil {
+			parser = sitter.NewParser()
+			if err := parser.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+				parser.Close()
+				return AttackSurfaceResult{}, fmt.Errorf("attack_surface: %s: %w", spec.name, err)
+			}
+			parsers[spec.name] = parser
+		}
+		source := surfaceSource{raw: raw, path: file.Path, role: role.String(), limit: limit, result: &result}
+		source.scan(parser, spec.name)
+	}
+	slices.Sort(result.IncompleteReasons)
+	result.Complete = len(result.IncompleteReasons) == 0
+	return result, nil
+}
+
+func (r *AttackSurfaceResult) addReason(reason string) {
+	if !slices.Contains(r.IncompleteReasons, reason) {
+		r.IncompleteReasons = append(r.IncompleteReasons, reason)
+	}
+}
+
+func (r *AttackSurfaceResult) markTruncated() {
+	r.Truncated = true
+	r.addReason("truncated")
+}
+
+type surfaceSource struct {
+	raw           []byte
+	path          string
+	role          string
+	limit         int
+	result        *AttackSurfaceResult
+	imports       map[string]string
+	bindings      map[string]string
+	goPackageMain bool
+}
+
+func (s *surfaceSource) scan(parser *sitter.Parser, language string) {
+	tree := parser.Parse(s.raw, nil)
+	if tree == nil {
+		s.result.addReason("parse_error")
+		return
+	}
+	defer tree.Close()
+	root := tree.RootNode()
+	if root.HasError() {
+		s.result.addReason("parse_error")
+	}
+	s.imports = make(map[string]string)
+	s.bindings = make(map[string]string)
+	walkAST(root, func(n *sitter.Node) { s.indexImport(language, n) })
+	walkAST(root, func(n *sitter.Node) { s.indexBinding(language, n) })
+	walkAST(root, func(n *sitter.Node) {
+		if n.HasError() {
+			return
+		}
+		switch language {
+		case "go":
+			s.goEntry(n)
+		case "python":
+			s.pythonEntry(n)
+		case "java":
+			s.javaEntry(n)
+		case "typescript", "tsx":
+			s.typeScriptEntry(n)
+		}
+	})
+}
+
+func (s *surfaceSource) entry(n *sitter.Node, kind, method, route, handler string, hints ...string) {
+	if len(s.result.Entrypoints) == s.limit {
+		s.result.markTruncated()
+		return
+	}
+	auth := []string{}
+	for _, hint := range hints {
+		lower := strings.ToLower(hint)
+		if hint != "" && !slices.Contains(auth, hint) &&
+			(strings.Contains(lower, "auth") || strings.Contains(lower, "token") ||
+				strings.Contains(lower, "admin") || strings.Contains(lower, "permission") || strings.Contains(lower, "session")) {
+			if len(auth) == maxAttackSurfaceHints {
+				s.result.markTruncated()
+				break
+			}
+			auth = append(auth, hint)
+		}
+	}
+	params := surfaceRouteParams(route)
+	if len(params) > maxAttackSurfaceHints {
+		params = params[:maxAttackSurfaceHints]
+		s.result.markTruncated()
+	}
+	start, end := surfaceLines(n)
+	s.result.Entrypoints = append(s.result.Entrypoints, AttackSurfaceEntry{
+		ID: fmt.Sprintf("EP-%02d", len(s.result.Entrypoints)+1), Kind: kind, Method: method,
+		Route: route, HandlerSymbol: handler, Path: s.path, Start: start, End: end,
+		Role: s.role, AuthHints: auth, ParamHints: params,
+	})
+}
+
+func (s *surfaceSource) note(n *sitter.Node, reason string) {
+	s.result.addReason("dynamic_registration")
+	if len(s.result.DynamicNotes) == s.limit {
+		s.result.markTruncated()
+		return
+	}
+	start, end := surfaceLines(n)
+	s.result.DynamicNotes = append(s.result.DynamicNotes, AttackSurfaceNote{
+		Path: s.path, Start: start, End: end, Reason: reason,
+	})
+}
+
+func surfaceLines(n *sitter.Node) (int, int) {
+	start, end := int(n.StartPosition().Row)+1, int(n.EndPosition().Row)+1
+	if end > start && n.EndPosition().Column == 0 {
+		end--
+	}
+	return start, end
+}
+
+func (s *surfaceSource) text(n *sitter.Node) string {
+	if n == nil || n.EndByte()-n.StartByte() > 512 {
+		return ""
+	}
+	return n.Utf8Text(s.raw)
+}
+
+func (s *surfaceSource) field(n *sitter.Node, field string) string {
+	return s.text(n.ChildByFieldName(field))
+}
+
+func (s *surfaceSource) literal(n *sitter.Node) (string, bool) {
+	if n == nil {
+		return "", false
+	}
+	raw := s.text(n)
+	if len(raw) < 2 || strings.ContainsAny(raw, "\r\n\x00") {
+		return "", false
+	}
+	switch n.Kind() {
+	case "interpreted_string_literal", "raw_string_literal":
+		value, err := strconv.Unquote(raw)
+		return value, err == nil && !strings.ContainsAny(value, "\r\n\x00")
+	case "string", "string_literal", "template_string":
+		quote := raw[0]
+		if (quote == '\'' || quote == '"' || quote == '`') && raw[len(raw)-1] == quote &&
+			!strings.ContainsAny(raw[1:len(raw)-1], "\\") && !strings.Contains(raw, "${") &&
+			!strings.HasPrefix(raw, "\"\"\"") && !strings.HasPrefix(raw, "'''") {
+			return raw[1 : len(raw)-1], true
+		}
+	}
+	return "", false
+}
+
+func (s *surfaceSource) handler(n *sitter.Node) string {
+	if n == nil {
+		return ""
+	}
+	switch n.Kind() {
+	case "identifier", "property_identifier", "selector_expression", "member_expression", "attribute":
+		if n.EndByte()-n.StartByte() <= 120 {
+			return s.text(n)
+		}
+	case "object_creation_expression":
+		return s.field(n, "type")
+	case "func_literal", "function_expression", "arrow_function", "lambda":
+		return ""
+	case "call", "call_expression":
+		return s.handler(n.ChildByFieldName("function"))
+	}
+	return ""
+}
+
+func (s *surfaceSource) handlers(args []*sitter.Node) []string {
+	var hints []string
+	for _, arg := range args {
+		if name := s.handler(arg); name != "" {
+			hints = append(hints, name)
+		}
+	}
+	return hints
+}
+
+func surfaceArguments(n *sitter.Node) []*sitter.Node {
+	args := n.ChildByFieldName("arguments")
+	if args == nil {
+		return nil
+	}
+	var out []*sitter.Node
+	for i := range args.NamedChildCount() {
+		arg := args.NamedChild(i)
+		if arg.Kind() != "comment" && arg.Kind() != "line_comment" && arg.Kind() != "block_comment" {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
+func surfaceHTTPMethod(name string) string {
+	switch method := strings.ToUpper(name); method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE":
+		return method
+	case "ALL", "ANY", "*":
+		return "ANY"
+	}
+	return ""
+}
+
+var surfaceRouteParam = regexp.MustCompile(`[:{\[<](?:[.:]+|[a-zA-Z_]\w*:)?([a-zA-Z_]\w*)`)
+
+func surfaceRouteParams(route string) []string {
+	params := []string{}
+	for _, match := range surfaceRouteParam.FindAllStringSubmatch(route, -1) {
+		if !slices.Contains(params, match[1]) {
+			params = append(params, match[1])
+		}
+	}
+	return params
+}

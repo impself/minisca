@@ -69,16 +69,16 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 		}
 		return reportRef{EvidenceID: id, Path: path, Start: start, End: end}
 	}
-	submit := func(runID, version string, scope tools.Scope, candidates, excluded []reportFinding) map[string]any {
+	submit := func(runID, version string, scope tools.Scope, candidates, excluded []reportFinding, openItems ...reportOpenItem) map[string]any {
 		t.Helper()
 		report, err := jsonv1.Marshal(map[string]any{
 			"format_version": version, "stop_reason": "model_concluded",
-			"candidates": candidates, "excluded": excluded, "open_items": []string{},
+			"candidates": candidates, "excluded": excluded, "open_items": append([]reportOpenItem{}, openItems...),
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		handler := service.checkHandler(ctx, source, digest, scope, nil, scanID, runID, "", false, nil, new(atomic.Bool))
+		handler := service.checkHandler(ctx, source, digest, scope, nil, scanID, runID, "", nil, new(atomic.Bool))
 		return handler(map[string]jsonv1.RawMessage{"type": jsonv1.RawMessage(`"report.submit"`), "report": report})
 	}
 
@@ -148,7 +148,14 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 	excluded := reportFinding{RuleIDs: []string{"R1"}, Refs: []reportRef{step}, TraceSteps: []reportTraceStep{
 		{reportRef: step, Description: "这里仅整理状态显示"},
 	}}
-	if res := submit(run.ID, "2", scope, []reportFinding{finding}, []reportFinding{excluded}); res["type"] != "report.accepted" {
+	openItem := reportOpenItem{Kind: "open", Detail: "缺少归档策略", RuleIDs: []string{"R1"}}
+	unknownRule := openItem
+	unknownRule.RuleIDs = []string{"R9"}
+	res := submit(run.ID, "2", scope, []reportFinding{finding}, []reportFinding{excluded}, unknownRule)
+	if res["type"] != "error" || res["error"] != "open item 0 references an unknown business rule" {
+		t.Fatalf("应拒绝引用未知业务条款的未决项：%v", res)
+	}
+	if res := submit(run.ID, "2", scope, []reportFinding{finding}, []reportFinding{excluded}, openItem); res["type"] != "report.accepted" {
 		t.Fatalf("补全独立读取后应保存报告：%v", res)
 	}
 	saved, err := service.Store.GetRun(ctx, scanID, run.ID)
@@ -156,13 +163,17 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output struct {
-		Candidates []reportFinding `json:"candidates"`
+		Candidates []reportFinding  `json:"candidates"`
+		OpenItems  []reportOpenItem `json:"open_items"`
 	}
 	if err := jsonv1.Unmarshal(saved.Report, &output); err != nil {
 		t.Fatal(err)
 	}
 	if saved.Status != "completed" || len(output.Candidates) != 1 {
 		t.Fatalf("业务报告未完成保存：%s %s", saved.Status, saved.Report)
+	}
+	if len(output.OpenItems) != 1 || len(output.OpenItems[0].RuleIDs) != 1 || output.OpenItems[0].RuleIDs[0] != "R1" {
+		t.Fatalf("业务未决项未保存条款编号：%s", saved.Report)
 	}
 	actual := output.Candidates[0]
 	if len(actual.RuleIDs) != 1 || actual.RuleIDs[0] != "R1" || len(actual.TraceSteps) != 1 ||
@@ -192,6 +203,7 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 	}
 	for _, want := range []string{
 		"## 用户业务规则", "已关闭订单应显示为归档。", "- 适用业务规则：R1", "双方独立确认",
+		"缺少归档策略（适用业务规则：R1）",
 		"显示函数返回原状态 · `rules.go:3-5`", "这里仅整理状态显示 · `rules.go:3-5`",
 		"`handler.go:3-5`（证据编号：`" + target.EvidenceID + "`）",
 		"`rules.go:3-5`（证据编号：`" + step.EvidenceID + "`）",

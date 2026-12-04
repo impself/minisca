@@ -1,0 +1,181 @@
+rules:
+  - id: minisca.java.cwe78-runtime-exec
+    languages: [java]
+    severity: ERROR
+    message: "检测到执行外部系统命令（CWE-78），须回读命令与参数来源。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec(...)
+          - pattern: new ProcessBuilder(...)
+
+  - id: minisca.java.cwe89-jdbc-sql-concat
+    languages: [java]
+    severity: ERROR
+    message: "检测到 JDBC SQL 语句拼接（CWE-89），须回读是否使用 PreparedStatement 参数绑定。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: $STMT.executeQuery($A + $B)
+          - pattern: $STMT.executeUpdate($A + $B)
+          - pattern: $STMT.execute($A + $B)
+
+  - id: minisca.java.cwe22-file-path-dynamic
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到以动态参数构造文件路径（CWE-22），须回读 normalize 与基目录边界校验。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: new File($A, $B)
+          - pattern: Paths.get($A, $B)
+          - pattern: Path.of($A, $B)
+      - pattern-not: new File("...", "...")
+      - pattern-not: Paths.get("...", "...")
+      - pattern-not: Path.of("...", "...")
+
+  - id: minisca.java.cwe918-url-open-connection
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到向动态地址发起出站连接（CWE-918），须回读主机白名单与 SSRF 防护。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: new URL($U).openConnection()
+          - pattern: HttpRequest.newBuilder(URI.create($U))
+      - pattern-not: new URL("...").openConnection()
+      - pattern-not: HttpRequest.newBuilder(URI.create("..."))
+
+  - id: minisca.java.cwe611-xxe-xml-factory
+    languages: [java]
+    severity: ERROR
+    message: "检测到创建 XML 解析工厂（CWE-611），须回读是否禁用外部实体（DOCTYPE/External Entities）。"
+    metadata:
+      cwe: "CWE-611"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: DocumentBuilderFactory.newInstance()
+          - pattern: SAXParserFactory.newInstance()
+          - pattern: XMLInputFactory.newInstance()
+
+  - id: minisca.java.cwe327-weak-sha1-des
+    languages: [java]
+    severity: WARNING
+    message: "检测到使用弱加密或弱摘要算法 SHA-1/DES/RC4（CWE-327），须核查安全用途。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: MessageDigest.getInstance("SHA-1")
+          - pattern: MessageDigest.getInstance("SHA1")
+          - pattern: Cipher.getInstance("DES")
+          - pattern: Cipher.getInstance("RC4")
+
+  - id: minisca.java.cwe330-java-util-random
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到使用非密码学安全随机数 java.util.Random（CWE-330），须核查是否用于令牌或密钥。"
+    metadata:
+      cwe: "CWE-330"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: new Random(...)
+          - pattern: new java.util.Random(...)
+
+  - id: minisca.java.cwe329-static-iv
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到使用 IvParameterSpec 构造加密初始向量（CWE-329），须回读 IV 是否每次随机生成。"
+    metadata:
+      cwe: "CWE-329"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    pattern: new IvParameterSpec(...)
+
+  - id: minisca.java.cwe208-string-equals-secret
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到对敏感凭据/签名使用 String.equals 而非常量时间比较（CWE-208）。"
+    metadata:
+      cwe: "CWE-208"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: $A.equals($B)
+      - metavariable-regex:
+          metavariable: $A
+          regex: (?i).*(token|secret|signature|hmac|mac|hash|password).*
+
+  - id: minisca.java.cwe79-response-write-dynamic
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到直接向 HTTP 响应体写入字节或文本（CWE-79），须回读 Content-Type 与转义。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: $EX.getResponseBody().write($DATA)
+          - pattern: $WRITER.println($DATA)
+      - pattern-not: $WRITER.println("...")
+      - pattern-not: System.out.println(...)
+      - pattern-not: System.err.println(...)
+
+  - id: minisca.java.cwe532-stdout-logging
+    languages: [java]
+    severity: WARNING
+    message: "高噪线索：检测到向标准输出/错误打印动态信息（CWE-532），须核查是否泄露凭据或令牌。"
+    metadata:
+      cwe: "CWE-532"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: System.out.println($MSG)
+          - pattern: System.err.println($MSG)
+      - pattern-not: System.out.println("...")
+      - pattern-not: System.err.println("...")
+
+  - id: minisca.java.cwe295-insecure-hostname-verifier
+    languages: [java]
+    severity: ERROR
+    message: "检测到设置自定义 HostnameVerifier 或 SSLSocketFactory（CWE-295），须回读证书校验逻辑。"
+    metadata:
+      cwe: "CWE-295"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: HttpsURLConnection.setDefaultHostnameVerifier(...)
+          - pattern: $CONN.setHostnameVerifier(...)
+
+  - id: minisca.java.cwe470-dynamic-class-forname
+    languages: [java]
+    severity: WARNING
+    message: "检测到动态反射加载类 Class.forName（CWE-470），须回读类名来源与白名单校验。"
+    metadata:
+      cwe: "CWE-470"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern: Class.forName($CLS)
+      - pattern-not: Class.forName("...")

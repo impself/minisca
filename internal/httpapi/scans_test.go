@@ -630,7 +630,7 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 		t.Fatalf("浏览不应登记证据: %d", evidences)
 	}
 	toolsBody := getJSON(t, r, "/api/tools", http.StatusOK)
-	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep"} {
+	for _, name := range []string{"tree", "search", "read", "symbols", "semgrep", "attack_surface"} {
 		if !strings.Contains(toolsBody, `"name":"`+name+`"`) {
 			t.Fatalf("工具注册表缺少 %s: %s", name, toolsBody)
 		}
@@ -830,5 +830,24 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 	calls, err := svc.Store.AgentModelCalls(t.Context(), session.ID, 10)
 	if err != nil || len(calls) != 1 || calls[0].ID != callID {
 		t.Fatalf("应保留原调用记录，得到 %+v: %v", calls, err)
+	}
+}
+
+func TestSetAgentSessionProjectRouteParam(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := NewRouter(&app.Service{})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/agent/sessions/11111111-1111-1111-1111-111111111111/project",
+		strings.NewReader("not-json"),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"invalid_body"`) {
+		t.Fatalf("路由参数 :id 解析失败，预期 invalid_body，实际: %s", rec.Body.String())
 	}
 }

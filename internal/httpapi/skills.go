@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/skillpkg"
 	"github.com/impself/minisca/internal/store"
 )
@@ -19,12 +22,14 @@ const (
 )
 
 type skillWriteBody struct {
-	Slug         string `json:"slug"`
-	Title        string `json:"title"`
-	Description  string `json:"description"`
-	Instructions string `json:"instructions"`
-	SkillMD      string `json:"skill_md"`
-	IconKey      string `json:"icon_key"`
+	Slug         string   `json:"slug"`
+	Title        string   `json:"title"`
+	Description  string   `json:"description"`
+	Instructions string   `json:"instructions"`
+	SkillMD      string   `json:"skill_md"`
+	IconKey      string   `json:"icon_key"`
+	Tags         []string `json:"tags"`
+	SourceRunID  string   `json:"source_run_id"`
 }
 
 type skillFileWriteBody struct {
@@ -67,6 +72,10 @@ func (a api) createSkill(c *gin.Context) {
 	}
 	id, err := a.svc.Store.CreateSkill(c.Request.Context(), sk)
 	if err != nil {
+		if errors.Is(err, store.ErrSourceRunNotFound) {
+			respondError(c, http.StatusBadRequest, "invalid_source_run", "指定的来源运行不存在")
+			return
+		}
 		respondInternal(c, err)
 		return
 	}
@@ -167,6 +176,7 @@ func (a api) importSkill(c *gin.Context) {
 		Instructions: pkg.Instructions,
 		SkillMD:      pkg.SkillMD,
 		IconKey:      pkg.IconKey,
+		Tags:         pkg.Tags,
 	}
 	files := make([]store.SkillFile, 0, len(pkg.Files))
 	for _, f := range pkg.Files {
@@ -361,7 +371,16 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 		return store.Skill{}, false
 	}
 
-	// 优先采用标准 SKILL.md 文本：自动提取 frontmatter（name/title/description）与正文指令。
+	var sourceRunID *string
+	if trimmed := strings.TrimSpace(body.SourceRunID); trimmed != "" {
+		if !validUUID(trimmed) {
+			respondError(c, http.StatusBadRequest, "invalid_source_run", "来源运行编号须为 36 位 UUID")
+			return store.Skill{}, false
+		}
+		sourceRunID = &trimmed
+	}
+
+	// 优先采用标准 SKILL.md 文本：自动提取 frontmatter（name/title/description/tags）与正文指令。
 	if strings.TrimSpace(body.SkillMD) != "" {
 		fallback := strings.TrimSpace(body.Slug)
 		if fallback == "" {
@@ -388,6 +407,10 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 		if ik := normalizeSkillIcon(body.IconKey); ik != "" {
 			icon = ik
 		}
+		tags := parsed.Tags
+		if body.Tags != nil {
+			tags = skillpkg.NormalizeTags(body.Tags)
+		}
 		if title == "" || utf8.RuneCountInString(title) > maxSkillTitleRunes || utf8.RuneCountInString(desc) > maxSkillDescRunes {
 			respondError(c, http.StatusBadRequest, "invalid_skill", "技能名称不超过 80 字，说明不超过 300 字")
 			return store.Skill{}, false
@@ -399,6 +422,8 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 			Instructions: parsed.Body,
 			SkillMD:      parsed.Raw,
 			IconKey:      icon,
+			Tags:         tags,
+			SourceRunID:  sourceRunID,
 		}, true
 	}
 
@@ -421,14 +446,71 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 	if icon == "" {
 		icon = "custom"
 	}
+	tags := skillpkg.NormalizeTags(body.Tags)
 	return store.Skill{
 		Slug:         slug,
 		Title:        title,
 		Description:  desc,
 		Instructions: inst,
-		SkillMD:      skillpkg.BuildSkillMD(slug, title, desc, inst),
+		SkillMD:      skillpkg.BuildSkillMD(slug, title, desc, inst, tags...),
 		IconKey:      icon,
+		Tags:         tags,
+		SourceRunID:  sourceRunID,
 	}, true
+}
+
+// createFindingSkillDraft 处理 POST /api/scans/:id/runs/:run_id/findings/:index/skill-draft：
+// 严格要求对应漏洞候选的人工判定为 verdict=confirmed，仅用预定义模板与技术栈标签组装 SKILL.md 草稿。
+func (a api) createFindingSkillDraft(c *gin.Context) {
+	scanID := c.Param("id")
+	runID := c.Param("run_id")
+	if !validUUID(scanID) || !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_id", "会话或运行编号须为 36 位 UUID")
+		return
+	}
+	index, err := strconv.Atoi(c.Param("index"))
+	if err != nil || index < 0 {
+		respondError(c, http.StatusBadRequest, "invalid_index", "候选下标须为非负整数")
+		return
+	}
+	var body struct {
+		Category string `json:"category"`
+	}
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&body); err != nil && !errors.Is(err, io.EOF) {
+			respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+			return
+		}
+	}
+	draft, err := a.svc.BuildFindingSkillDraft(c.Request.Context(), scanID, runID, index, body.Category)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, draft)
+	case errors.Is(err, store.ErrEvidenceNotFound):
+		respondError(c, http.StatusNotFound, "finding_not_found", "运行不存在或漏洞候选下标超出范围")
+	case errors.Is(err, app.ErrFindingNotConfirmed):
+		respondError(c, http.StatusConflict, "finding_not_confirmed", "仅人工确认为已确认（verdict=confirmed）的漏洞候选可生成技能草稿")
+	case errors.Is(err, app.ErrInvalidSkillCategory):
+		respondError(c, http.StatusBadRequest, "invalid_category", "指定的漏洞模板类别不受支持")
+	default:
+		respondInternal(c, err)
+	}
+}
+
+// recommendSkills 处理 GET /api/scans/:id/recommended-skills：
+// 只读提取就绪快照的语言与框架标签，匹配已有技能的 tags 并排序返回；由用户点击后显式加入审查。
+func (a api) recommendSkills(c *gin.Context) {
+	scanID := c.Param("id")
+	if !validUUID(scanID) {
+		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	out, err := a.svc.RecommendSkills(c.Request.Context(), scanID)
+	if err != nil {
+		respondScanOrInternal(c, err)
+		return
+	}
+	respondJSON(c, http.StatusOK, out)
 }
 
 func normalizeSkillIcon(raw string) string {

@@ -21,7 +21,7 @@ class _FakeChannel:
         self.calls.append({"type": type_, **fields})
         if type_ == "model.request":
             if not self.llm_script:
-                return {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"}
+                return {"ok": False, "reason": "user_paused", "error": "user paused"}
             return self.llm_script.pop(0)
         if type_ == "tool.request":
             tool = fields.get("tool")
@@ -111,7 +111,6 @@ class ResumeCheckpointTests(unittest.TestCase):
             ToolDispatcher(ch),
             LLMClient(ch),
             "查命令注入",
-            max_rounds=4,
             resume_state=prior,
         )
         report = agent.run()
@@ -144,7 +143,7 @@ class ResumeCheckpointTests(unittest.TestCase):
                 ),
             },
             # 3. Worker round 2: budget exhausted
-            {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"},
+            {"ok": False, "reason": "user_paused", "error": "user paused"},
         ]
         ch1 = _FakeChannel(phase1_script, files)
         ScanPipeline(
@@ -154,7 +153,7 @@ class ResumeCheckpointTests(unittest.TestCase):
 
         cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
         self.assertEqual(cp1["stage"], "worker")
-        self.assertEqual(cp1["stop_reason"], "budget_exhausted")
+        self.assertEqual(cp1["stop_reason"], "user_paused")
         self.assertTrue(cp1["investigation"]["read_spans"])
 
         phase2_script = [
@@ -327,7 +326,7 @@ class ResumeCheckpointTests(unittest.TestCase):
             {"ok": True, "content": json.dumps({"verdict": {"decision": "support", "path": "a.py", "start": 1, "end": 1, "reason": "ok"}})},
             # Verifier 2 已取证 b.py，下一次模型请求因预算被拒
             {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "b.py", "start": 1, "end": 1}]})},
-            {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"},
+            {"ok": False, "reason": "user_paused", "error": "user paused"},
         ]
         ch1 = _FakeChannel(phase1_script, files)
         ScanPipeline(
@@ -337,7 +336,7 @@ class ResumeCheckpointTests(unittest.TestCase):
 
         cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
         self.assertEqual(cp1["stage"], "verifier")
-        self.assertEqual(cp1["stop_reason"], "budget_exhausted")
+        self.assertEqual(cp1["stop_reason"], "user_paused")
         self.assertEqual(cp1["report_draft"]["candidates"][0]["verification_review"]["status"], "confirmed_both")
         self.assertEqual(cp1["report_draft"]["candidates"][1]["verification_review"]["status"], "unverified")
         vc2_state = next(v for v in cp1["verifier_snapshots"] if v.get("work_id") == "V-C2")
@@ -385,7 +384,7 @@ class ResumeCheckpointTests(unittest.TestCase):
                 {"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}], "note": "规划探测"}
             )},
             # Planner round 2: budget exhausted before plan
-            {"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"},
+            {"ok": False, "reason": "user_paused", "error": "user paused"},
         ]
         ch1 = _FakeChannel(phase1_script, files)
         ScanPipeline(
@@ -395,14 +394,15 @@ class ResumeCheckpointTests(unittest.TestCase):
 
         cp1 = next(c for c in ch1.calls if c["type"] == "checkpoint.save")["params"]["state"]
         self.assertEqual(cp1["stage"], "planner")
-        self.assertEqual(cp1["stop_reason"], "budget_exhausted")
+        self.assertEqual(cp1["stop_reason"], "user_paused")
         self.assertTrue(cp1["planner"]["read_spans"])
 
         # 规划上限是 2 轮且第 1 轮已完成：恢复后只剩 1 轮（重做被拒的那轮）。
         # 两条回复都要求继续探测：若恢复后仍拿到完整 2 轮，就会发出两次 plan
         # 请求——规划请求数是区分「轮次上限是否被放宽」的唯一判据。
         probe = json.dumps({"actions": [{"tool": "search", "needle": "system"}]})
-        ch2 = _FakeChannel([{"ok": True, "content": probe}, {"ok": True, "content": probe}], files)
+        plan_reply = json.dumps({"plan": {"work_items": [{"work_id": "W1", "open_question": "查命令注入"}]}})
+        ch2 = _FakeChannel([{"ok": True, "content": probe}, {"ok": True, "content": plan_reply}], files)
         ScanPipeline(
             ch2,
             {
@@ -414,28 +414,25 @@ class ResumeCheckpointTests(unittest.TestCase):
             },
         ).run()
 
-        self.assertEqual([c.get("purpose") for c in ch2.calls if c["type"] == "model.request"].count("plan"), 1)
-        # 被拒的那一轮没有模型回复，不计入已用：恢复后重做的仍是第 2 轮，
-        # 回复后即为本阶段最后一轮，按轮次用尽收尾。
+        self.assertEqual([c.get("purpose") for c in ch2.calls if c["type"] == "model.request"].count("plan"), 2)
         plan_rounds = [
             (c["round"], c["status"]) for c in ch2.calls
             if c["type"] == "round.report" and c.get("role") == "planner"
         ]
-        self.assertEqual(plan_rounds, [(2, "ok"), (2, "rounds_exhausted")])
+        self.assertEqual(plan_rounds, [(2, "ok"), (3, "concluded")])
         # 材料沿用已保存的快照布局与第 1 轮取证：不重读文件树，也不重复布局。
         plan_req = next(c for c in ch2.calls if c.get("purpose") == "plan")
         self.assertIn("os.system(user_cmd)", plan_req["materials"])
         self.assertIn("规划探测", plan_req["materials"])
         self.assertEqual(plan_req["materials"].count("快照布局："), 1)
         self.assertEqual([c.get("tool") for c in ch2.calls if c.get("tool") == "tree"], [])
-        # 轮次用尽后按既有口径回退全量审查。
         cp2 = next(c for c in ch2.calls if c["type"] == "checkpoint.save")["params"]["state"]
         self.assertEqual(cp2["handoffs"][0]["work_id"], "W1")
 
-    def test_pipeline_verify_planner_resumes_with_full_rounds_when_none_done(self):
-        # 第 1 轮规划请求就被拒：没有任何已完成的轮次，恢复后仍有完整的 2 轮。
+    def test_pipeline_verify_planner_resumes_when_none_done(self):
+        # 第 1 轮规划请求即暂停：恢复后从第 1 轮继续且不受固定轮次上限限制。
         files = {"a.py": ["import os", "os.system(user_cmd)"]}
-        ch1 = _FakeChannel([{"ok": False, "reason": "budget_exhausted", "error": "budget exhausted"}], files)
+        ch1 = _FakeChannel([{"ok": False, "reason": "user_paused", "error": "user paused"}], files)
         ScanPipeline(
             ch1,
             {"goal": "查命令注入", "run_id": "run-4", "snapshot_id": "snap-4", "pipeline_mode": "verify"},
@@ -445,7 +442,7 @@ class ResumeCheckpointTests(unittest.TestCase):
 
         ch2 = _FakeChannel([
             {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}]})},
-            {"ok": True, "content": json.dumps({"actions": [{"tool": "read", "path": "a.py", "start": 1, "end": 2}]})},
+            {"ok": True, "content": json.dumps({"plan": {"work_items": [{"work_id": "W1", "open_question": "查命令注入"}]}})},
         ], files)
         ScanPipeline(
             ch2,

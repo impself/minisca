@@ -14,10 +14,8 @@ import (
 // 走与上传完全相同的导入、校验与自动执行路径；重复请求返回原任务。
 func (a api) createSample(c *gin.Context) {
 	var body struct {
-		Sample    string `json:"sample"`
-		Goal      string `json:"goal"`
-		MaxCalls  int    `json:"max_calls"`
-		MaxTokens int    `json:"max_tokens"`
+		Sample string `json:"sample"`
+		Goal   string `json:"goal"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Sample == "" {
 		respondError(c, http.StatusBadRequest, "invalid_sample", "需要样例名称")
@@ -27,11 +25,7 @@ func (a api) createSample(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_prompt", "需求说明必须是 UTF-8 文本且不超过长度限制")
 		return
 	}
-	if !validBudgetBounds(body.MaxCalls, body.MaxTokens) {
-		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
-		return
-	}
-	result, err := a.svc.ImportSample(c.Request.Context(), body.Sample, body.Goal, body.MaxCalls, body.MaxTokens)
+	result, err := a.svc.ImportSample(c.Request.Context(), body.Sample, body.Goal)
 	switch {
 	case err == nil:
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})

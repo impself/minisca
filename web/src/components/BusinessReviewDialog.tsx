@@ -32,7 +32,7 @@ export function BusinessReviewDialog({ scanId, open, blocked, onClose, onStarted
     setSubmitting(true);
     setError(null);
     try {
-      const runId = await startRun(scanId, requestedFocus, pendingRequest.current.key, [], undefined, false, rules);
+      const runId = await startRun(scanId, requestedFocus, pendingRequest.current.key, [], false, rules);
       pendingRequest.current = null;
       setDraft('');
       setFocus('');

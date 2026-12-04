@@ -32,12 +32,26 @@ type GatewayModelMeta struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
+const maxResponseBytes = 16 << 20
+
+func readBoundedBody(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("response body exceeds %d bytes limit", maxResponseBytes)
+	}
+	return body, nil
+}
+
 func New(cfg config.LLMConfig) *Client {
 	return &Client{
 		llmConfig: cfg,
 		client: http.Client{
+			Transport: defaultTransport,
 			// 不设置单次 HTTP 总超时，避免长思维链流式输出中途被截断；
-			// 取消完全由调用方 ctx 控制。
+			// 取消完全由调用方 ctx 控制，首字节响应由 Transport.ResponseHeaderTimeout 兜底。
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -60,6 +74,7 @@ func (c *Client) WithGatewayModel(meta GatewayModelMeta) *Client {
 		profileID:     strings.TrimSpace(meta.ProfileID),
 		configVersion: strings.TrimSpace(meta.ConfigVersion),
 		client: http.Client{
+			Transport: gatewayTransport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -252,7 +267,7 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutput
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readBoundedBody(resp.Body)
 	if err != nil {
 		return Reply{}, fmt.Errorf("read response: %w", err)
 	}
@@ -291,7 +306,7 @@ func (c *Client) completeStream(ctx context.Context, messages []chatMessage, max
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := readBoundedBody(resp.Body)
 		if readErr != nil {
 			return Reply{}, fmt.Errorf("read error response: %w", readErr)
 		}
@@ -300,7 +315,7 @@ func (c *Client) completeStream(ctx context.Context, messages []chatMessage, max
 
 	// 部分兼容端点忽略 stream:true 直接返回 JSON，平滑回退。
 	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json") {
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := readBoundedBody(resp.Body)
 		if readErr != nil {
 			return Reply{}, fmt.Errorf("read response: %w", readErr)
 		}

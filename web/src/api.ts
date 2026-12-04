@@ -1,10 +1,34 @@
 // API 入口：fetch 封装、外部数据校验与错误结构。内部组件只消费
 // 这里确定的类型；服务端错误按 {error:{code,message}} 结构解析。
 
+export interface AffectedEntrypoint {
+  id: string;
+  kind: string;
+  method?: string;
+  route: string;
+  handler_symbol?: string;
+  path: string;
+  start: number;
+  end: number;
+}
+
+export interface SnapshotDiffSummary {
+  base_task_id: string;
+  base_commit?: string;
+  head_commit?: string;
+  added: string[];
+  modified: string[];
+  deleted: string[];
+  affected_entrypoints?: AffectedEntrypoint[];
+}
+
 export interface ScanItem {
   id: string;
   goal: string;
   import_status: 'importing' | 'ready' | 'failed';
+  source_kind?: 'zip' | 'git';
+  git_commit?: string;
+  base_task_id?: string;
   created_at: string;
   project_id?: string;
   running?: boolean;
@@ -26,6 +50,11 @@ export type WorkItemStatus =
   | 'skipped'
   | 'cancelled';
 
+export interface WorkEdge {
+  upstream_id: string;
+  downstream_id: string;
+}
+
 export interface WorkItem {
   id: string;
   kind: WorkItemKind;
@@ -37,6 +66,46 @@ export interface WorkItem {
   max_attempts: number;
   owner_id?: string;
   updated_at: string;
+  started_at?: string;
+  finished_at?: string;
+  duration_ms?: number;
+  evidence_count: number;
+  call_count: number;
+  total_tokens: number;
+}
+
+export interface WorkItemEvidence {
+  evidence_id: string;
+  path: string;
+  start: number;
+  end: number;
+  role: string;
+  content_sha256: string;
+}
+
+export interface WorkItemCall {
+  call_id: string;
+  purpose: string;
+  status: string;
+  model_name: string;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  created_at: string;
+}
+
+export interface WorkItemDetail {
+  work_item: WorkItem;
+  evidence: WorkItemEvidence[];
+  model_calls: WorkItemCall[];
+}
+
+export interface StageTiming {
+  stage: WorkItemKind;
+  item_count: number;
+  known_count: number;
+  duration_ms?: number;
+  call_count: number;
+  total_tokens: number;
 }
 
 export interface ScanRun {
@@ -45,13 +114,13 @@ export interface ScanRun {
   generation: number;
   control_state: RunControlState;
   focus?: string;
-  max_calls?: number;
-  max_tokens?: number;
   used_calls?: number;
   used_tokens?: number;
   pause_reason?: string;
   business_context?: BusinessContext;
   work_items: WorkItem[];
+  work_edges: WorkEdge[];
+  stage_timings: StageTiming[];
   started_at: string;
   finished_at?: string;
 }
@@ -72,12 +141,10 @@ export interface ScanFlowControlState {
   control_state: RunControlState;
 }
 
-export interface RunBudgetOption {
-  maxCalls?: number;
-  maxTokens?: number;
-}
-
 export interface ScanDetail extends ScanItem {
+  git_url?: string;
+  git_ref?: string;
+  diff_summary?: SnapshotDiffSummary;
   import_error?: string;
   snapshot_digest?: string;
   file_count?: number;
@@ -149,10 +216,14 @@ function parseScanItem(data: unknown): ScanItem {
   if (!importStatuses.includes(status)) {
     throw new ApiError('invalid_response', `未知导入状态 ${status}`, 0);
   }
+  const sourceKind = optionalString(data, 'source_kind');
   return {
     id: requireString(data, 'id'),
     goal: requireString(data, 'goal'),
     import_status: status as ScanItem['import_status'],
+    source_kind: sourceKind === 'git' ? 'git' : 'zip',
+    git_commit: optionalString(data, 'git_commit'),
+    base_task_id: optionalString(data, 'base_task_id'),
     created_at: requireString(data, 'created_at'),
     project_id: optionalString(data, 'project_id'),
     running: data.running === true,
@@ -224,7 +295,91 @@ function parseWorkItem(data: unknown, invalidMessage?: string): WorkItem {
     max_attempts: typeof data.max_attempts === 'number' ? data.max_attempts : 0,
     owner_id: optionalString(data, 'owner_id'),
     updated_at: requireString(data, 'updated_at', invalidMessage),
+    started_at: optionalString(data, 'started_at'),
+    finished_at: optionalString(data, 'finished_at'),
+    duration_ms: typeof data.duration_ms === 'number' && data.duration_ms >= 0 ? data.duration_ms : undefined,
+    evidence_count: typeof data.evidence_count === 'number' ? data.evidence_count : 0,
+    call_count: typeof data.call_count === 'number' ? data.call_count : 0,
+    total_tokens: typeof data.total_tokens === 'number' ? data.total_tokens : 0,
   };
+}
+
+function parseWorkEdges(value: unknown, invalidMessage?: string): WorkEdge[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ApiError('invalid_response', invalidMessage ?? '工作项依赖响应无效', 0);
+  }
+  return value.map((item) => {
+    if (!isObject(item)) throw new ApiError('invalid_response', invalidMessage ?? '工作项依赖条目无效', 0);
+    return {
+      upstream_id: requireString(item, 'upstream_id', invalidMessage),
+      downstream_id: requireString(item, 'downstream_id', invalidMessage),
+    };
+  });
+}
+
+function parseWorkItemEvidence(data: unknown): WorkItemEvidence {
+  if (!isObject(data)) throw new ApiError('invalid_response', '工作项证据条目无效', 0);
+  if (typeof data.start !== 'number' || typeof data.end !== 'number') {
+    throw new ApiError('invalid_response', '工作项证据行范围无效', 0);
+  }
+  return {
+    evidence_id: requireString(data, 'evidence_id', '工作项证据响应无效'),
+    path: requireString(data, 'path', '工作项证据响应无效'),
+    start: data.start,
+    end: data.end,
+    role: optionalString(data, 'role') ?? '',
+    content_sha256: optionalString(data, 'content_sha256') ?? '',
+  };
+}
+
+function parseWorkItemCall(data: unknown): WorkItemCall {
+  if (!isObject(data)) throw new ApiError('invalid_response', '工作项模型调用条目无效', 0);
+  return {
+    call_id: requireString(data, 'call_id', '工作项模型调用响应无效'),
+    purpose: optionalString(data, 'purpose') ?? '',
+    status: requireString(data, 'status', '工作项模型调用响应无效'),
+    model_name: optionalString(data, 'model_name') ?? '',
+    prompt_tokens: typeof data.prompt_tokens === 'number' ? data.prompt_tokens : null,
+    completion_tokens: typeof data.completion_tokens === 'number' ? data.completion_tokens : null,
+    created_at: requireString(data, 'created_at', '工作项模型调用响应无效'),
+  };
+}
+
+export function getWorkItemDetail(scanId: string, runId: string, workId: string): Promise<WorkItemDetail> {
+  const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/work-items/${encodeURIComponent(workId)}`;
+  return getJSON(path, (data) => {
+    if (!isObject(data) || !Array.isArray(data.evidence) || !Array.isArray(data.model_calls)) {
+      throw new ApiError('invalid_response', '工作项详情响应无效', 0);
+    }
+    return {
+      work_item: parseWorkItem(data.work_item, '工作项详情响应无效'),
+      evidence: data.evidence.map(parseWorkItemEvidence),
+      model_calls: data.model_calls.map(parseWorkItemCall),
+    };
+  });
+}
+
+function parseStageTimings(value: unknown, invalidMessage?: string): StageTiming[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) {
+    throw new ApiError('invalid_response', invalidMessage ?? '阶段耗时响应无效', 0);
+  }
+  return value.map((item) => {
+    if (!isObject(item)) throw new ApiError('invalid_response', invalidMessage ?? '阶段耗时条目无效', 0);
+    const stage = requireString(item, 'stage', invalidMessage);
+    if (!workItemKinds.includes(stage as WorkItemKind)) {
+      throw new ApiError('invalid_response', invalidMessage ?? `未知阶段 ${stage}`, 0);
+    }
+    return {
+      stage: stage as WorkItemKind,
+      item_count: typeof item.item_count === 'number' ? item.item_count : 0,
+      known_count: typeof item.known_count === 'number' ? item.known_count : 0,
+      duration_ms: typeof item.duration_ms === 'number' && item.duration_ms >= 0 ? item.duration_ms : undefined,
+      call_count: typeof item.call_count === 'number' ? item.call_count : 0,
+      total_tokens: typeof item.total_tokens === 'number' ? item.total_tokens : 0,
+    };
+  });
 }
 
 function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
@@ -242,15 +397,42 @@ function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
     generation: parseGeneration(data.generation, invalidMessage),
     control_state: parseControlState(data.control_state, invalidMessage),
     focus: optionalString(data, 'focus'),
-    max_calls: typeof data.max_calls === 'number' ? data.max_calls : undefined,
-    max_tokens: typeof data.max_tokens === 'number' ? data.max_tokens : undefined,
     used_calls: typeof data.used_calls === 'number' ? data.used_calls : undefined,
     used_tokens: typeof data.used_tokens === 'number' ? data.used_tokens : undefined,
     pause_reason: optionalString(data, 'pause_reason'),
     business_context: parseBusinessContext(data.business_context),
     work_items: workItems,
+    work_edges: parseWorkEdges(data.work_edges, invalidMessage),
+    stage_timings: parseStageTimings(data.stage_timings, invalidMessage),
     started_at: requireString(data, 'started_at', invalidMessage),
     finished_at: optionalString(data, 'finished_at'),
+  };
+}
+
+function parseDiffSummary(data: unknown): SnapshotDiffSummary | undefined {
+  if (data == null) return undefined;
+  if (!isObject(data)) throw new ApiError('invalid_response', '增量差异摘要无效', 0);
+  const parseList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+  const affected: AffectedEntrypoint[] = Array.isArray(data.affected_entrypoints)
+    ? data.affected_entrypoints.filter(isObject).map((ep) => ({
+      id: optionalString(ep, 'id') ?? '',
+      kind: optionalString(ep, 'kind') ?? '',
+      method: optionalString(ep, 'method'),
+      route: optionalString(ep, 'route') ?? '',
+      handler_symbol: optionalString(ep, 'handler_symbol'),
+      path: optionalString(ep, 'path') ?? '',
+      start: typeof ep.start === 'number' ? ep.start : 0,
+      end: typeof ep.end === 'number' ? ep.end : 0,
+    }))
+    : [];
+  return {
+    base_task_id: requireString(data, 'base_task_id', '增量差异基线缺失'),
+    base_commit: optionalString(data, 'base_commit'),
+    head_commit: optionalString(data, 'head_commit'),
+    added: parseList(data.added),
+    modified: parseList(data.modified),
+    deleted: parseList(data.deleted),
+    affected_entrypoints: affected.length > 0 ? affected : undefined,
   };
 }
 
@@ -261,6 +443,9 @@ export function getScan(id: string): Promise<ScanDetail> {
     }
     return {
       ...parseScanItem(data),
+      git_url: optionalString(data, 'git_url'),
+      git_ref: optionalString(data, 'git_ref'),
+      diff_summary: parseDiffSummary(data.diff_summary),
       import_error: optionalString(data, 'import_error'),
       snapshot_digest: optionalString(data, 'snapshot_digest'),
       file_count: typeof data.file_count === 'number' ? data.file_count : undefined,
@@ -294,7 +479,7 @@ export async function createScan(
   skillIds: string[] = [],
   projectId?: string,
   sourceScope?: { analyze: string[]; denyRead: string[] },
-  budget?: RunBudgetOption,
+  baseTaskId?: string,
 ): Promise<CreateScanResult> {
   const form = new FormData();
   form.append('archive', archive);
@@ -307,14 +492,11 @@ export async function createScan(
   if (projectId) {
     form.append('project_id', projectId);
   }
+  if (baseTaskId) {
+    form.append('base_task_id', baseTaskId);
+  }
   sourceScope?.analyze.forEach((path) => form.append('analyze_paths', path));
   sourceScope?.denyRead.forEach((path) => form.append('deny_read_paths', path));
-  if (budget?.maxCalls && budget.maxCalls > 0) {
-    form.append('max_calls', String(budget.maxCalls));
-  }
-  if (budget?.maxTokens && budget.maxTokens > 0) {
-    form.append('max_tokens', String(budget.maxTokens));
-  }
   const resp = await fetch('/api/scans', {
     method: 'POST',
     headers: { 'Idempotency-Key': idempotencyKey },
@@ -323,6 +505,44 @@ export async function createScan(
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
     throw responseError(resp, body, '提交失败');
+  }
+  if (!isObject(body) || typeof body.scan_id !== 'string') {
+    throw new ApiError('invalid_response', '提交响应无效', 0);
+  }
+  return { scanId: body.scan_id };
+}
+
+export async function createGitScan(input: {
+  gitUrl: string;
+  ref?: string;
+  prompt?: string;
+  idempotencyKey: string;
+  skillIds?: string[];
+  projectId?: string;
+  baseTaskId?: string;
+  sourceScope?: { analyze: string[]; denyRead: string[] };
+}): Promise<CreateScanResult> {
+  const payload: Record<string, unknown> = {
+    git_url: input.gitUrl,
+    prompt: input.prompt ?? '',
+  };
+  if (input.ref) payload.ref = input.ref;
+  if (input.projectId) payload.project_id = input.projectId;
+  if (input.baseTaskId) payload.base_task_id = input.baseTaskId;
+  if (input.skillIds && input.skillIds.length > 0) payload.skill_ids = input.skillIds;
+  if (input.sourceScope?.analyze.length) payload.analyze_paths = input.sourceScope.analyze;
+  if (input.sourceScope?.denyRead.length) payload.deny_read_paths = input.sourceScope.denyRead;
+  const resp = await fetch('/api/scans/git', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': input.idempotencyKey,
+    },
+    body: JSON.stringify(payload),
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw responseError(resp, body, 'Git 仓库导入失败');
   }
   if (!isObject(body) || typeof body.scan_id !== 'string') {
     throw new ApiError('invalid_response', '提交响应无效', 0);
@@ -397,8 +617,37 @@ interface ScanReportBody {
   stop_reason: string;
   candidates: ReportCandidate[];
   excluded: Array<ReportFindingEvidence & { title: string; reason: string }>;
-  open_items: Array<{ kind: string; detail: string }>;
+  open_items: Array<{ kind: string; detail: string; rule_ids?: string[]; entrypoint_id?: string }>;
   coverage: CoverageBody;
+  attack_surface?: AttackSurfaceInventory;
+}
+
+export type EntrypointCoverage = 'covered' | 'read_unconcluded' | 'unread';
+
+export interface AttackSurfaceLocation {
+  path: string;
+  start: number;
+  end: number;
+}
+
+export interface AttackSurfaceEntry extends AttackSurfaceLocation {
+  id: string;
+  kind: string;
+  method: string;
+  route: string;
+  handler_symbol: string;
+  role: 'primary' | 'auxiliary';
+  auth_hints: string[];
+  param_hints: string[];
+  coverage_status: EntrypointCoverage;
+}
+
+export interface AttackSurfaceInventory {
+  complete: boolean;
+  incomplete_reasons: string[];
+  entrypoints: AttackSurfaceEntry[];
+  dynamic_notes: Array<AttackSurfaceLocation & { reason: string }>;
+  gap_summary: Record<EntrypointCoverage, number>;
 }
 
 // CoverageFile 是单文件的覆盖状态：已读区间、行数与未读原因。
@@ -500,6 +749,39 @@ function parseProbeReport(report: Record<string, unknown>): ProbeReportBody | nu
   };
 }
 
+function isSourceLocation(value: unknown): value is Record<string, unknown> & AttackSurfaceLocation {
+  return isObject(value) && typeof value.path === 'string' && value.path !== ''
+    && typeof value.start === 'number' && Number.isSafeInteger(value.start) && value.start > 0
+    && typeof value.end === 'number' && Number.isSafeInteger(value.end) && value.end >= value.start;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isAttackSurfaceEntry(value: unknown): value is AttackSurfaceEntry {
+  return isSourceLocation(value) && typeof value.id === 'string' && value.id !== ''
+    && typeof value.kind === 'string' && typeof value.method === 'string' && typeof value.route === 'string'
+    && typeof value.handler_symbol === 'string' && (value.role === 'primary' || value.role === 'auxiliary')
+    && isStringArray(value.auth_hints) && isStringArray(value.param_hints)
+    && (value.coverage_status === 'covered' || value.coverage_status === 'read_unconcluded'
+      || value.coverage_status === 'unread');
+}
+
+function parseAttackSurface(value: unknown): AttackSurfaceInventory | undefined {
+  if (value === undefined) return undefined;
+  if (!isObject(value) || typeof value.complete !== 'boolean' || !isStringArray(value.incomplete_reasons)
+    || !Array.isArray(value.entrypoints) || !value.entrypoints.every(isAttackSurfaceEntry)
+    || !Array.isArray(value.dynamic_notes)
+    || !value.dynamic_notes.every((note) => isSourceLocation(note) && typeof note.reason === 'string')
+    || !isObject(value.gap_summary)
+    || ![value.gap_summary.covered, value.gap_summary.read_unconcluded, value.gap_summary.unread]
+      .every((count) => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)) {
+    throw new ApiError('invalid_response', '攻击面清单响应无效', 0);
+  }
+  return value as unknown as AttackSurfaceInventory;
+}
+
 // getReport 读取一次运行的持久报告与调用账本（与下载同一份 JSON 导出；
 // /report 端点是扁平 run 行，形状不同）。coverage.files 的 ranges 在
 // Go 端未读取时序列化为 null，这里归一化为空数组，内部组件不再判空。
@@ -547,7 +829,16 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
           throw new ApiError('invalid_response', '报告证据字段无效', 0);
         }
       }
-      return { ...data, run: { ...runMeta, probe_report: null } } as unknown as RunReport;
+      for (const item of report.open_items) {
+        if (!isObject(item) || (item.entrypoint_id !== undefined && typeof item.entrypoint_id !== 'string')) {
+          throw new ApiError('invalid_response', '待核查入口编号无效', 0);
+        }
+      }
+      const attackSurface = parseAttackSurface(report.attack_surface);
+      return {
+        ...data,
+        run: { ...runMeta, report: { ...report, attack_surface: attackSurface }, probe_report: null },
+      } as unknown as RunReport;
     },
   );
 }
@@ -580,11 +871,8 @@ export async function getEvidence(scanId: string, runId: string, evidenceId: str
 }
 
 // createSampleScan 从服务端公开样例一键导入（重复请求返回原任务）。
-// 预算与 ZIP 提交同口径：同键换额度会被服务端按不同提交内容拒绝。
-export async function createSampleScan(sample: string, goal = '', budget?: RunBudgetOption): Promise<CreateScanResult> {
+export async function createSampleScan(sample: string, goal = ''): Promise<CreateScanResult> {
   const payload: Record<string, unknown> = { sample, goal };
-  if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
-  if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
   const resp = await fetch('/api/scans/sample', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -604,22 +892,16 @@ export async function createSampleScan(sample: string, goal = '', budget?: RunBu
   return { scanId: body.scan_id };
 }
 
-// startRun 在既有会话上按补充重点发起一次新的审查。idempotencyKey 绑定
-// 本次提交内容：内容不变的重试复用同键（服务端返回原运行）；每次成功
-// 提交后调用方应换新键，让同文字的下一次发送也按新的明确提交执行。
-// carryContext 为真时把最近一次已完成运行的候选与待核查事项作为本轮线索。
+// startRun 在既有会话上按补充重点发起一次新的审查。
 export async function startRun(
   scanId: string,
   focus: string,
   idempotencyKey: string,
   skillIds: string[] = [],
-  budget?: RunBudgetOption,
   carryContext = false,
   businessRules?: string[],
 ): Promise<string> {
   const payload: Record<string, unknown> = { focus, skill_ids: skillIds };
-  if (budget?.maxCalls && budget.maxCalls > 0) payload.max_calls = budget.maxCalls;
-  if (budget?.maxTokens && budget.maxTokens > 0) payload.max_tokens = budget.maxTokens;
   if (carryContext) payload.carry_context = true;
   if (businessRules) payload.business_context = { rules: businessRules };
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs`, {
@@ -637,16 +919,11 @@ export async function startRun(
   return body.run_id;
 }
 
-export async function resumeRun(
-  scanId: string,
-  runId: string,
-  // keepBudget 仅对手动暂停的运行合法：按当前额度直接继续，不追加预算。
-  payload: { add_calls?: number; add_tokens?: number; unlimited?: boolean; keep_budget?: boolean },
-): Promise<ScanRun> {
+export async function resumeRun(scanId: string, runId: string): Promise<ScanRun> {
   const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/resume`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: '{}',
   });
   const body = await resp.json().catch(() => null);
   if (!resp.ok) {
@@ -706,8 +983,35 @@ export interface Skill {
   instructions: string;
   skill_md: string;
   icon_key: string;
+  tags: string[];
+  source_run_id?: string;
   file_count: number;
   has_scripts: boolean;
+}
+
+export interface SkillDraft {
+  category: string;
+  category_label: string;
+  slug: string;
+  title: string;
+  description: string;
+  icon_key: string;
+  tags: string[];
+  source_run_id: string;
+  check_steps: string[];
+  false_positive_exclusions: string[];
+  skill_md: string;
+}
+
+export interface SkillRecommendation {
+  skill: Skill;
+  matched_tags: string[];
+  score: number;
+}
+
+export interface SkillRecommendations {
+  detected_tags: string[];
+  recommendations: SkillRecommendation[];
 }
 
 export interface SkillFileMeta {
@@ -732,6 +1036,8 @@ export interface SkillWriteInput {
   instructions?: string;
   skill_md?: string;
   icon_key?: string;
+  tags?: string[];
+  source_run_id?: string;
 }
 
 export interface SnapshotFile {
@@ -800,6 +1106,8 @@ function parseSkill(item: unknown): Skill {
     instructions: item.instructions,
     skill_md: typeof item.skill_md === 'string' ? item.skill_md : '',
     icon_key: typeof item.icon_key === 'string' ? item.icon_key : 'custom',
+    tags: Array.isArray(item.tags) ? item.tags.filter((x): x is string => typeof x === 'string') : [],
+    source_run_id: optionalString(item, 'source_run_id'),
     file_count: typeof item.file_count === 'number' ? item.file_count : 0,
     has_scripts: Boolean(item.has_scripts),
   };
@@ -831,6 +1139,62 @@ export async function listSkills(): Promise<Skill[]> {
 
 export async function getSkill(id: string): Promise<SkillDetail> {
   return getJSON(`/api/skills/${encodeURIComponent(id)}`, parseSkillDetail);
+}
+
+export async function generateSkillDraft(
+  scanId: string,
+  runId: string,
+  findingIndex: number,
+  category?: string,
+): Promise<SkillDraft> {
+  const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/findings/${findingIndex}/skill-draft`;
+  const resp = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(category ? { category } : {}),
+  });
+  const body = await resp.json().catch(() => null);
+  if (!resp.ok) {
+    throw responseError(resp, body, '生成技能草稿失败');
+  }
+  if (!isObject(body) || !Array.isArray(body.tags) || !Array.isArray(body.check_steps)
+    || !Array.isArray(body.false_positive_exclusions)) {
+    throw new ApiError('invalid_response', '技能草稿响应无效', 0);
+  }
+  return {
+    category: requireString(body, 'category', '技能草稿响应无效'),
+    category_label: requireString(body, 'category_label', '技能草稿响应无效'),
+    slug: requireString(body, 'slug', '技能草稿响应无效'),
+    title: requireString(body, 'title', '技能草稿响应无效'),
+    description: optionalString(body, 'description') ?? '',
+    icon_key: optionalString(body, 'icon_key') ?? 'custom',
+    tags: body.tags.filter((x): x is string => typeof x === 'string'),
+    source_run_id: requireString(body, 'source_run_id', '技能草稿响应无效'),
+    check_steps: body.check_steps.filter((x): x is string => typeof x === 'string'),
+    false_positive_exclusions: body.false_positive_exclusions.filter((x): x is string => typeof x === 'string'),
+    skill_md: requireString(body, 'skill_md', '技能草稿响应无效'),
+  };
+}
+
+export async function getRecommendedSkills(scanId: string): Promise<SkillRecommendations> {
+  return getJSON(`/api/scans/${encodeURIComponent(scanId)}/recommended-skills`, (data) => {
+    if (!isObject(data) || !Array.isArray(data.detected_tags) || !Array.isArray(data.recommendations)) {
+      throw new ApiError('invalid_response', '推荐技能响应无效', 0);
+    }
+    return {
+      detected_tags: data.detected_tags.filter((x): x is string => typeof x === 'string'),
+      recommendations: data.recommendations.map((item) => {
+        if (!isObject(item) || !Array.isArray(item.matched_tags)) {
+          throw new ApiError('invalid_response', '推荐技能条目无效', 0);
+        }
+        return {
+          skill: parseSkill(item.skill),
+          matched_tags: item.matched_tags.filter((x): x is string => typeof x === 'string'),
+          score: typeof item.score === 'number' ? item.score : 0,
+        };
+      }),
+    };
+  });
 }
 
 async function mutateJSON(method: 'POST' | 'PUT' | 'DELETE', path: string, failure: string, body?: unknown): Promise<void> {

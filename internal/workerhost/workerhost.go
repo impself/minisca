@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strings"
@@ -20,7 +21,10 @@ import (
 )
 
 // ProtocolVersion 与 Python 端 minisca_agent.PROTOCOL_VERSION 保持一致。
-const ProtocolVersion = "1"
+const (
+	ProtocolVersion = "1"
+	maxMessageBytes = 1 << 20
+)
 
 var (
 	ErrHandshake  = errors.New("handshake failed")
@@ -37,7 +41,6 @@ type Config struct {
 	RequestTimeout   time.Duration   // 单次请求期限（<= 0 表示不限制）
 	Args             []string        // 固定为 -m minisca_agent；测试注入脚本覆盖
 	PipelineMode     string          // 可选："verify" | "single"
-	MaxRounds        int             // 可选：单会话轮次上限覆盖
 	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
 	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
 	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
@@ -60,6 +63,7 @@ type Host struct {
 	stderr   []string
 
 	upHandler  func(map[string]json.RawMessage) map[string]any
+	upSem      chan struct{}
 	Events     chan map[string]json.RawMessage
 	executorID string
 	runID      string
@@ -133,6 +137,7 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 		executorID:   executorID,
 		runID:        runID,
 		upHandler:    upHandler,
+		upSem:        make(chan struct{}, 16),
 		Events:       make(chan map[string]json.RawMessage, 16),
 		stdoutCloser: stdout,
 		stderrCloser: stderr,
@@ -144,7 +149,10 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 		defer stop()
 		state, err := cmd.Process.Wait()
 		h.procTree.Close()
-		h.exited <- exitAsError(state, err)
+		select {
+		case h.exited <- exitAsError(state, err):
+		default:
+		}
 	}()
 	go h.consumeLogs(stderr)
 	go h.dispatch(stdout)
@@ -287,7 +295,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 	scanner := bufio.NewScanner(stdout)
 	// 单条协议消息上限 1 MiB（UTF-8 字节）：超限触发 Scan 错误，
 	// 终止分发并以错误结束本 Host。
-	scanner.Buffer(make([]byte, 0, 1<<20), 1<<20)
+	scanner.Buffer(make([]byte, 0, maxMessageBytes), maxMessageBytes)
 	for scanner.Scan() {
 		var head struct {
 			ProtocolVersion string `json:"protocol_version"`
@@ -326,8 +334,19 @@ func (h *Host) dispatch(stdout io.Reader) {
 				h.writeError(head.RequestID, "bad_request")
 				continue
 			}
+			h.upSem <- struct{}{}
 			go func(id string, msg map[string]json.RawMessage) {
-				response := h.upHandler(msg)
+				defer func() { <-h.upSem }()
+				var response map[string]any
+				func() {
+					defer func() {
+						if r := recover(); r != nil {
+							log.Printf("workerhost: upHandler panic (request_id=%s): %v", id, r)
+							response = map[string]any{"type": "error", "code": "handler_panic"}
+						}
+					}()
+					response = h.upHandler(msg)
+				}()
 				if response == nil {
 					response = map[string]any{"type": "error", "code": "handler_panic"}
 				}
@@ -370,11 +389,19 @@ func (h *Host) writeError(requestID, code string) {
 	_ = h.writeLine(raw)
 }
 
+const maxStderrLines = 1000
+
 func (h *Host) consumeLogs(stderr io.Reader) {
 	scanner := bufio.NewScanner(stderr)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxMessageBytes)
 	for scanner.Scan() {
 		h.stderrMu.Lock()
-		h.stderr = append(h.stderr, scanner.Text())
+		if len(h.stderr) >= maxStderrLines {
+			copy(h.stderr, h.stderr[1:])
+			h.stderr[len(h.stderr)-1] = scanner.Text()
+		} else {
+			h.stderr = append(h.stderr, scanner.Text())
+		}
 		h.stderrMu.Unlock()
 	}
 	h.recordScanError("stderr", scanner.Err())
@@ -482,9 +509,6 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Confi
 	}
 	if cfg.SourceProbePath != "" {
 		message["source_probe_path"] = cfg.SourceProbePath
-	}
-	if cfg.MaxRounds > 0 {
-		message["max_rounds"] = cfg.MaxRounds
 	}
 	if cfg.MaxContextTokens > 0 {
 		message["max_context_tokens"] = cfg.MaxContextTokens

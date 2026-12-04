@@ -20,20 +20,17 @@ func TestBusinessContextMigrationPreservesTechnicalRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Store{pool: pool}
-	task, err := s.CreateTask(ctx, TaskInput{Goal: "旧技术运行"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	taskID := insertLegacyTask(t, pool, "旧技术运行")
 	var id string
 	if err := pool.QueryRow(ctx, `
 		INSERT INTO review_runs(task_id,snapshot_digest,model,status,report,finished_at)
-		VALUES ($1,'digest','historical','completed','{"marker":"original"}',now()) RETURNING id`, task.ID).Scan(&id); err != nil {
+		VALUES ($1,'digest','historical','completed','{"marker":"original"}',now()) RETURNING id`, taskID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	run, err := s.GetRun(ctx, task.ID, id)
+	run, err := s.GetRun(ctx, taskID, id)
 	if err != nil {
 		t.Fatal(err)
 	}

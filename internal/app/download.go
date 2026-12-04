@@ -86,11 +86,9 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 					RuleIDs    []string          `json:"rule_ids"`
 					TraceSteps []reportTraceStep `json:"trace_steps"`
 				} `json:"excluded"`
-				OpenItems []struct {
-					Kind   string `json:"kind"`
-					Detail string `json:"detail"`
-				} `json:"open_items"`
-				Coverage struct {
+				OpenItems     []reportOpenItem     `json:"open_items"`
+				AttackSurface *reportAttackSurface `json:"attack_surface"`
+				Coverage      struct {
 					Files     []CoverageFile `json:"files"`
 					FilesRead []string       `json:"files_read"`
 					Note      string         `json:"note"`
@@ -182,7 +180,14 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	}
 	fmt.Fprintf(&b, "\n## 未决（%d）\n\n", len(rep.OpenItems))
 	for _, item := range rep.OpenItems {
-		fmt.Fprintf(&b, "- 【%s】%s\n", item.Kind, item.Detail)
+		fmt.Fprintf(&b, "- 【%s】%s", item.Kind, item.Detail)
+		if item.EntrypointID != "" {
+			fmt.Fprintf(&b, "（入口：%s）", item.EntrypointID)
+		}
+		if len(item.RuleIDs) > 0 {
+			fmt.Fprintf(&b, "（适用业务规则：%s）", strings.Join(item.RuleIDs, "、"))
+		}
+		b.WriteByte('\n')
 	}
 
 	fmt.Fprintf(&b, "\n## 覆盖\n\n")
@@ -196,6 +201,9 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	} else if len(rep.Coverage.FilesRead) > 0 {
 		// 旧格式报告只有已读文件概要。
 		fmt.Fprintf(&b, "已读文件：%s\n", strings.Join(rep.Coverage.FilesRead, "、"))
+	}
+	if rep.AttackSurface != nil {
+		rep.AttackSurface.writeMarkdown(&b)
 	}
 
 	var calls, prompt, completion, unknown int

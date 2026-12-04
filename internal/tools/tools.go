@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/workspace"
@@ -36,12 +38,15 @@ var (
 // Service 面向一份固定快照提供查询；files 必须是清单的字典序副本。
 // coveragePath 非空时读取记录跨进程持久化到该文件（加载并集，读取后写回）。
 type Service struct {
-	root    *os.Root
-	files   []workspace.FileEntry
-	byPath  map[string]workspace.FileEntry
-	scope   Scope
-	cov     *Coverage
-	covPath string
+	root        *os.Root
+	files       []workspace.FileEntry
+	byPath      map[string]workspace.FileEntry
+	scope       Scope
+	cov         *Coverage
+	covPath     string
+	covWriteMu  sync.Mutex
+	symbolMu    sync.RWMutex
+	symbolCache map[string][]SymbolItem
 }
 
 // NewService 装配查询服务。范围条目必须能在快照清单中定位（精确文件
@@ -69,17 +74,38 @@ func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coverag
 
 func (s *Service) Close() error { return s.root.Close() }
 
-// saveCoverage 把当前覆盖写回磁盘。覆盖记录是累加的审计材料，保存
+// saveCoverage 把当前覆盖原子写回磁盘。覆盖记录是累加的审计材料，保存
 // 失败随读取错误返回，由调用方决定暴露方式，不得静默丢弃。
 func (s *Service) saveCoverage() error {
 	if s.covPath == "" {
 		return nil
 	}
+	s.covWriteMu.Lock()
+	defer s.covWriteMu.Unlock()
 	data, err := s.cov.MarshalCoverage()
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.covPath, data, 0o644)
+	dir := filepath.Dir(s.covPath)
+	tmp, err := os.CreateTemp(dir, ".coverage-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, s.covPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // Coverage 返回本次服务的覆盖记录；读取动作实时写入。

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Empty, Input, Popconfirm, Segmented, Skeleton, Space, Tree } from 'antd';
+import { Alert, App as AntApp, Button, Empty, Input, Popconfirm, Segmented, Select, Skeleton, Space, Tree } from 'antd';
 import type { TreeDataNode } from 'antd';
 import { DeleteOutlined, DownloadOutlined, FolderOpenOutlined, PlusOutlined, UploadOutlined } from '@ant-design/icons';
 import {
@@ -44,6 +44,8 @@ export function SkillManager() {
   const [binary, setBinary] = useState(false);
   const [content, setContent] = useState('');
   const [original, setOriginal] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [originalTags, setOriginalTags] = useState<string[]>([]);
   const [preview, setPreview] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const assetPicker = useRef<HTMLInputElement>(null);
@@ -64,6 +66,9 @@ export function SkillManager() {
   function openPackage(value: SkillDetail | null) {
     setOpened(true);
     setDetail(value);
+    const nextTags = value?.tags ?? [];
+    setTags(nextTags);
+    setOriginalTags(nextTags);
     showFile(mainFile, value?.skill_md ?? template);
   }
 
@@ -76,7 +81,8 @@ export function SkillManager() {
   }
 
   function navigate(action: () => void) {
-    if (opened && (content !== original || (adding && path))) {
+    const tagsChanged = tags.join(',') !== originalTags.join(',');
+    if (opened && (content !== original || tagsChanged || (adding && path))) {
       modal.confirm({ title: '放弃当前文件未保存的修改？', okText: '放弃修改', cancelText: '继续编辑', onOk: action });
     } else action();
   }
@@ -88,8 +94,8 @@ export function SkillManager() {
 
   async function save() {
     if (!detail || (!adding && path === mainFile)) {
-      const value = detail ? await updateSkill(detail.id, { skill_md: content })
-        : await getSkill(await createSkill({ skill_md: content }));
+      const value = detail ? await updateSkill(detail.id, { skill_md: content, tags })
+        : await getSkill(await createSkill({ skill_md: content, tags }));
       remember(value);
       openPackage(value);
     } else {
@@ -103,8 +109,8 @@ export function SkillManager() {
     message.success('文件已保存');
   }
 
-  return <div className="ms-workpage">
-    <header className="ms-workpage-head"><h2>审查技能</h2>
+  return <div className="ms-workpage ms-skill-page" role="region" aria-labelledby="ms-skill-page-title" tabIndex={0}>
+    <header className="ms-workpage-head"><h2 id="ms-skill-page-title">审查技能</h2>
       <p>使用 SKILL.md 编写审查步骤。脚本和参考资料可随 ZIP 一起导入，审查时只读查阅。</p>
     </header>
     {error && <Alert type="error" showIcon message={error} />}
@@ -123,7 +129,15 @@ export function SkillManager() {
     <ul className="ms-skill-list">{skills?.map(skill =>
       <li key={skill.id} className="ms-skill-row">
         <span className="ms-skill-icon">{presetIcon(skill.icon_key)}</span>
-        <span className="ms-skill-main"><strong>{skill.title}</strong><span className="ms-skill-desc">{skill.description}</span></span>
+        <span className="ms-skill-main">
+          <strong>{skill.title}</strong>
+          <span className="ms-skill-desc">{skill.description}</span>
+          {skill.tags.length > 0 && (
+            <span className="ms-skill-tags">
+              {skill.tags.map(tag => <span key={tag} className="ms-badge ms-mono">{tag}</span>)}
+            </span>
+          )}
+        </span>
         <span>{skill.file_count + 1} 个文件</span>
         <Button disabled={busy} icon={<FolderOpenOutlined />} onClick={() => navigate(() => void perform(async () => openPackage(await getSkill(skill.id))))}>打开</Button>
         <Button href={skillExportUrl(skill.id)} download icon={<DownloadOutlined />}>导出 ZIP</Button>
@@ -150,6 +164,22 @@ export function SkillManager() {
         <div className="ms-package-editor">
           {adding ? <Input aria-label="文件路径" value={path} disabled={busy} placeholder="如 scripts/check.py 或 references/guide.md" onChange={e => setPath(e.target.value)} />
             : <strong>{path}</strong>}
+          {!adding && path === mainFile && (
+            <div className="ms-skill-tag-editor">
+              <span className="ms-skill-draft-label">技术标签：</span>
+              <Select
+                mode="tags"
+                size="small"
+                className="ms-skill-draft-tags"
+                aria-label="技能技术标签"
+                placeholder="输入语言、框架或漏洞标签（如 go、gin、authz）"
+                disabled={busy}
+                value={tags}
+                onChange={vals => setTags(vals.slice(0, 16))}
+                tokenSeparators={[',', ' ']}
+              />
+            </div>
+          )}
           {binary ? <p>二进制资源 · {Math.floor(content.length * 3 / 4) - (content.match(/=*$/)?.[0].length ?? 0)} 字节，可替换文件或导出 ZIP 查看。</p> :
             <><Segmented options={['编辑', '预览']} value={preview ? '预览' : '编辑'} onChange={v => setPreview(v === '预览')} />
               {preview ? (/\.(md|markdown)$/i.test(path) ? <AgentMarkdown content={content} /> : <pre>{content}</pre>)

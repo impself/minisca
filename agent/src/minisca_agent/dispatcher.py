@@ -34,6 +34,10 @@ class ToolDispatcher:
         return self._channel.call("tool.request", timeout=90.0, tool="semgrep",
                                   params={"path": path, "limit": limit})
 
+    def attack_surface(self, path: str = "", limit: int = 0) -> dict:
+        return self._channel.call("tool.request", tool="attack_surface",
+                                  params={"path": path, "limit": limit})
+
     def skill_read(self, skill_id: str, path: str, start: int = 1, end: int = 120) -> dict:
         return self._channel.call("tool.request", tool="skill_read",
                                   params={"skill_id": skill_id, "path": path,

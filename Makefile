@@ -1,4 +1,4 @@
-.PHONY: migrate build build-web run test test-race vet fmt fmt-check agent-check eval-check web-check doccheck check clean
+.PHONY: migrate build build-web run test test-race vet fmt fmt-check agent-check eval-check web-check semgrep-check doccheck check clean
 
 build:
 	go build -o main.exe ./cmd/minisca
@@ -38,10 +38,13 @@ eval-check:
 web-check:
 	cd web && npm run typecheck
 
+semgrep-check:
+	PYTHONUTF8=1 semgrep scan --metrics=off --test rules/semgrep
+
 doccheck: AGENTS.md README.md prd.md arch.md DESIGN.md HANDOFF.md docs/PROGRESS.md
 	$(if $(filter 1,$(words $(wildcard docs/outputs/CodeScan-Distributed-*.md))),$(info docs OK),$(error Expected one development plan in docs/outputs))
 
-check: fmt-check vet agent-check eval-check web-check test doccheck
+check: fmt-check vet agent-check eval-check web-check build-web test-race doccheck
 
 clean:
 	rm -f main.exe

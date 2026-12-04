@@ -45,11 +45,30 @@ class BusinessEvidenceTest(unittest.TestCase):
                 report = agent._final_report({**proposal, "candidates": [{**candidate, **fields}]})
                 self.assertEqual(report["candidates"], [])
                 self.assertIn(detail, report["open_items"][0]["detail"])
+                self.assertEqual(report["open_items"][0].get("rule_ids"), None if "rule_ids" in fields else ["R1"])
         report = agent._final_report({**proposal, "excluded": [{**excluded, "rule_ids": ["R9"]}]})
         self.assertEqual(report["excluded"], [])
         self.assertIn("有效业务规则编号", report["open_items"][0]["detail"])
         malformed = {**candidate, "trace_steps": [{**STEP, "description": ""}]}
         self.assertIsNone(parse_decision(json.dumps({"report": {**proposal, "candidates": [malformed]}})))
+
+    def test_open_items_keep_only_explicit_business_rules(self):
+        agent = BaseAgent(None, None, None, "检查订单显示", business_rules=RULES)
+        proposal = {"candidates": [], "excluded": [], "coverage_note": "缺少部署材料", "open_items": [
+            {"kind": "open", "detail": "缺少归档策略", "rule_ids": ["R1"]},
+            {"kind": "open", "detail": "缺少历史订单样本", "rule_ids": ["R9"]},
+            {"kind": "open", "detail": "报告正文提到 R1"},
+        ]}
+        parsed = parse_decision(json.dumps({"report": proposal}))
+        self.assertIsNotNone(parsed)
+        report = agent._final_report(parsed["report"])
+        self.assertEqual(report["open_items"], [
+            {"kind": "open", "detail": "缺少归档策略", "rule_ids": ["R1"]},
+            {"kind": "open", "detail": "缺少历史订单样本"},
+            {"kind": "open", "detail": "报告正文提到 R1"},
+        ])
+        proposal["open_items"][0]["rule_ids"] = "R1"
+        self.assertIsNone(parse_decision(json.dumps({"report": proposal})))
 
     def test_verifier_gets_locations_and_needs_its_own_cross_file_reads(self):
         blind = build_blind_verifier_input({

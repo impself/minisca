@@ -26,7 +26,7 @@ var sampleNames = map[string]bool{"dropnote": true, "logdigest": true, "tokenvau
 // 校验与自动执行）。同一演示样例使用固定幂等键：同内容重复请求返回原
 // 任务；换重点或换预算属于不同提交内容，返回 ErrIdempotencyConflict 并
 // 带回已有任务，由调用方引导用户打开该会话后按新额度明确提交续审。
-func (s *Service) ImportSample(ctx context.Context, name, goal string, maxCalls, maxTokens int) (ImportResult, error) {
+func (s *Service) ImportSample(ctx context.Context, name, goal string) (ImportResult, error) {
 	if !sampleNames[name] {
 		return ImportResult{}, fmt.Errorf("%w: %q", ErrUnknownSample, name)
 	}
@@ -39,7 +39,7 @@ func (s *Service) ImportSample(ctx context.Context, name, goal string, maxCalls,
 		return ImportResult{}, err
 	}
 	return s.ImportTask(ctx, path.Name(), ScanInput{
-		Goal: goal, Key: "demo:" + name, MaxCalls: maxCalls, MaxTokens: maxTokens,
+		Goal: goal, Key: "demo:" + name,
 	})
 }
 
@@ -114,9 +114,10 @@ func contentDigest(zipPath string, input ScanInput) (string, error) {
 			return "", err
 		}
 	}
-	var budget [16]byte
-	binary.BigEndian.PutUint64(budget[:8], uint64(input.MaxCalls))
-	binary.BigEndian.PutUint64(budget[8:], uint64(input.MaxTokens))
-	h.Write(budget[:])
+	if input.SourceKind == "git" || input.BaseTaskID != "" {
+		if err := json.NewEncoder(h).Encode([]string{input.SourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID}); err != nil {
+			return "", err
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

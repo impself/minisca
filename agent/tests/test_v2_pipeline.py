@@ -176,7 +176,7 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         self.assertIn("format_error", statuses)
         self.assertIn("concluded", statuses)
 
-    def test_planner_unfixable_plan_records_rounds_exhausted_and_falls_back(self):
+    def test_planner_unfixable_plan_records_format_error_and_falls_back(self):
         file_lines = {"cli.py": ["x = 1"]}
         llm_script = [
             {"ok": True, "content": json.dumps({"plan": {"work_items": "still-not-a-list"}})},
@@ -190,7 +190,7 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         self.assertEqual(packets[0].work_id, "W1")
         self.assertEqual(packets[0].open_question, "全量审查目标")
         statuses = [c.get("status") for c in ch.calls if c["type"] == "round.report"]
-        self.assertIn("rounds_exhausted", statuses)
+        self.assertIn("format_error", statuses)
 
     def test_verifier_affirm_requires_independent_target_read(self):
         # Verifier 只读了 two.go 就 support one.go 的目标：不得计为双方独立确认。
@@ -244,7 +244,7 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         for read in reads:
             self.assertEqual((read["role"], read["work_id"]), ("verifier", "V-C1"))
 
-    def test_verifier_budget_exhausted_records_run_level_stop(self):
+    def test_verifier_user_paused_records_run_level_stop(self):
         file_lines = {"cli.py": ["import subprocess", "subprocess.call(cmd, shell=True)"]}
         llm_script = [
             {"ok": True, "content": json.dumps({"plan": {"work_items": [
@@ -255,7 +255,7 @@ class V2PipelineAndRolesTest(unittest.TestCase):
                 "candidates": [{"title": "命令注入", "path": "cli.py", "start": 1, "end": 2,
                                 "description": "shell=True", "impact": "rce"}],
                 "excluded": [], "open_items": [], "coverage_note": "done"}})},
-            {"ok": False, "reason": "budget_exhausted", "error": "run model budget exhausted"},
+            {"ok": False, "reason": "user_paused", "error": "user requested pause"},
         ]
         ch = FakeChannel(llm_script, file_lines)
         pipe = ScanPipeline(ch, {"goal": "审查 cli.py", "run_id": "r1", "snapshot_id": "s1",
@@ -263,8 +263,8 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         pipe.run()
         submits = [c for c in ch.calls if c["type"] == "report.submit"]
         report = submits[0]["report"]
-        self.assertEqual(report["stop_reason"], "budget_exhausted")
+        self.assertEqual(report["stop_reason"], "user_paused")
         self.assertEqual(report["candidates"][0]["verification_review"]["status"], "unverified")
-        self.assertIn("budget_exhausted", report["candidates"][0]["verification_review"]["reason"])
+        self.assertIn("user_paused", report["candidates"][0]["verification_review"]["reason"])
         kinds = [item["kind"] for item in report["open_items"]]
         self.assertIn("verification_stopped", kinds)

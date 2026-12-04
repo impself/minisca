@@ -2,8 +2,39 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 )
+
+// FindingDraftSource 是技能草稿生成所需的持久化候选摘要与人工判定（单次只读查询）。
+type FindingDraftSource struct {
+	CandidateRaw []byte
+	Verdict      string
+}
+
+// FindingForSkillDraft 查询指定运行的第 index 条候选及其人工判定；
+// 运行不匹配或报告缺少该下标时返回 ErrEvidenceNotFound。
+func (s *Store) FindingForSkillDraft(ctx context.Context, scanID, runID string, index int) (FindingDraftSource, error) {
+	var raw []byte
+	var verdict string
+	err := s.pool.QueryRow(ctx, `
+		SELECT r.report->'candidates'->$3::int,
+		       COALESCE(a.verdict, '')
+		FROM review_runs r
+		LEFT JOIN candidate_annotations a
+		  ON a.run_id = r.id AND a.kind = 'candidate' AND a.item_index = $3::int
+		WHERE r.id = $1::uuid AND r.task_id = $2::uuid`,
+		runID, scanID, index).Scan(&raw, &verdict)
+	if errors.Is(err, pgx.ErrNoRows) || len(raw) == 0 {
+		return FindingDraftSource{}, fmt.Errorf("%w: finding %d of run %s", ErrEvidenceNotFound, index, runID)
+	}
+	if err != nil {
+		return FindingDraftSource{}, fmt.Errorf("load finding %d of run %s: %w", index, runID, err)
+	}
+	return FindingDraftSource{CandidateRaw: raw, Verdict: verdict}, nil
+}
 
 // Annotation 是一条人工判定：候选（确认／误报）或排除项（排除正确／
 // 有误）。同键重复提交覆盖原判定。

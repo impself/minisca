@@ -164,117 +164,11 @@ func TestConcurrentSameRequestIDRegistersOnce(t *testing.T) {
 	}
 }
 
-func TestBudgetHelperAndPurposes(t *testing.T) {
+func TestAllowedPurposes(t *testing.T) {
 	for _, p := range []string{"plan", "investigate", "verify", "summarize", "format"} {
 		if !purposes[p] {
 			t.Fatalf("缺少允许用途 %s", p)
 		}
-	}
-	if budgetExceeded(1, 500, 2, 1000) {
-		t.Fatal("未超预算不应触发超限")
-	}
-	if !budgetExceeded(2, 500, 2, 0) {
-		t.Fatal("达到最大调用数应触发超限")
-	}
-	if !budgetExceeded(1, 1000, 0, 1000) {
-		t.Fatal("达到最大 Token 应触发超限")
-	}
-}
-
-func TestRunBudgetExhaustedIntegration(t *testing.T) {
-	baseGate, scanID := newGate(t)
-	ctx := t.Context()
-	var runID string
-	if err := baseGate.pool.QueryRow(ctx,
-		`INSERT INTO review_runs (task_id, snapshot_digest, model, status) VALUES ($1::uuid, 'd', 'm', 'running') RETURNING id::text`,
-		scanID).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	budgetGate := NewWithBudget(baseGate.pool, 2, 0)
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-1", "plan", 0, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-2", "investigate", 0, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := budgetGate.Authorize(ctx, scanID, runID, "b-3", "verify", 0, "", ""); !errors.Is(err, ErrBudgetExhausted) {
-		t.Fatalf("第 3 次请求应触发 ErrBudgetExhausted，实际 %v", err)
-	}
-}
-
-// TestRunBudgetReservesInputAndCapsOutput：发送前按输入预留 + 允许输出
-// 占用预算；完成结算后由真实用量取代预留，结果未知的调用保留预留。
-func TestRunBudgetReservesInputAndCapsOutput(t *testing.T) {
-	baseGate, scanID := newGate(t)
-	ctx := t.Context()
-	var runID string
-	if err := baseGate.pool.QueryRow(ctx,
-		`INSERT INTO review_runs (task_id, snapshot_digest, model, status) VALUES ($1::uuid, 'd', 'm', 'running') RETURNING id::text`,
-		scanID).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	gate := NewWithBudget(baseGate.pool, 0, 1000)
-	d1, err := gate.Authorize(ctx, scanID, runID, "in-1", "investigate", 300, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d1.AllowedOutputTokens != 700 {
-		t.Fatalf("首次调用允许输出应为 700，实际 %d", d1.AllowedOutputTokens)
-	}
-	var reserved int
-	if err := gate.pool.QueryRow(ctx,
-		`SELECT reserved_tokens FROM model_calls WHERE call_id=$1::uuid`, d1.CallID).Scan(&reserved); err != nil {
-		t.Fatal(err)
-	}
-	if reserved != 1000 {
-		t.Fatalf("在途预留应登记 1000，实际 %d", reserved)
-	}
-	// 预留在途占满预算：结算前不得再发新请求。
-	if _, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
-		t.Fatalf("预留 1000 后应无剩余预算，实际 %v", err)
-	}
-	// 完成结算后由真实用量（150）取代预留。
-	pt, ct := 100, 50
-	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err != nil {
-		t.Fatal(err)
-	}
-	d2, err := gate.Authorize(ctx, scanID, runID, "in-2", "investigate", 100, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d2.AllowedOutputTokens != 750 {
-		t.Fatalf("结算 150 后允许输出应为 750，实际 %d", d2.AllowedOutputTokens)
-	}
-	// 结果未知：预留继续占用，后续请求被拒。
-	if err := gate.MarkUnknownAfterAuthorize(ctx, d2.CallID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gate.Authorize(ctx, scanID, runID, "in-3", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
-		t.Fatalf("未知调用保留预留后应拒绝第三次请求，实际 %v", err)
-	}
-}
-
-// TestCompleteWithoutUsageKeepsReservation：回复成功但供应商未返回 usage
-// 时（Complete(nil,nil)），调用已完成、用量未确认，预留不释放。
-func TestCompleteWithoutUsageKeepsReservation(t *testing.T) {
-	baseGate, scanID := newGate(t)
-	ctx := t.Context()
-	var runID string
-	if err := baseGate.pool.QueryRow(ctx,
-		`INSERT INTO review_runs (task_id, snapshot_digest, model, status) VALUES ($1::uuid, 'd', 'm', 'running') RETURNING id::text`,
-		scanID).Scan(&runID); err != nil {
-		t.Fatal(err)
-	}
-	gate := NewWithBudget(baseGate.pool, 0, 1000)
-	d1, err := gate.Authorize(ctx, scanID, runID, "no-usage", "investigate", 300, "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := gate.Complete(ctx, d1.CallID, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gate.Authorize(ctx, scanID, runID, "next", "investigate", 100, "", ""); !errors.Is(err, ErrBudgetExhausted) {
-		t.Fatalf("用量未确认应保留预留并拒绝后续请求，实际 %v", err)
 	}
 }
 

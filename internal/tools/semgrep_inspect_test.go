@@ -10,25 +10,28 @@ import (
 
 func TestInspectSemgrepRepoRules(t *testing.T) {
 	inv := InspectSemgrep(context.Background(), SemgrepOptions{})
-	if inv.RuleFilesCount != 4 || inv.RuleCount != 11 {
-		t.Fatalf("expected 4 rule files and 11 rules, got files=%d rules=%d err=%q",
+	if inv.RuleFilesCount != 8 || inv.RuleCount != 68 {
+		t.Fatalf("expected 8 rule files and 68 rules, got files=%d rules=%d err=%q",
 			inv.RuleFilesCount, inv.RuleCount, inv.Error)
 	}
-	if inv.RulesDir != DefaultSemgrepRulesDir || inv.RulesDigest == "" {
-		t.Fatalf("unexpected rules_dir=%q digest=%q", inv.RulesDir, inv.RulesDigest)
+	if inv.RulesDir != DefaultSemgrepRulesDir || inv.RulesDigest == "" || inv.RulesVersion != SemgrepRulesVersion {
+		t.Fatalf("unexpected rules_dir=%q version=%q digest=%q", inv.RulesDir, inv.RulesVersion, inv.RulesDigest)
 	}
 	wantLangs := []string{"go", "java", "javascript", "python", "typescript"}
 	if !reflect.DeepEqual(inv.Languages, wantLangs) {
 		t.Fatalf("languages = %v, want %v", inv.Languages, wantLangs)
 	}
-	var foundGoRule bool
+	var foundGoRule, foundExtendedRule bool
 	for _, r := range inv.Rules {
 		if r.ID == "minisca.go.cwe598-token-in-query" && r.File == "go-security.yaml" && r.CWE == "CWE-598" {
 			foundGoRule = true
 		}
+		if r.ID == "minisca.go.cwe22-filepath-join-read" && r.File == "go/extended.yaml" && r.CWE == "CWE-22" {
+			foundExtendedRule = true
+		}
 	}
-	if !foundGoRule {
-		t.Fatalf("expected minisca.go.cwe598-token-in-query with file=go-security.yaml and CWE-598 in %+v", inv.Rules)
+	if !foundGoRule || !foundExtendedRule {
+		t.Fatalf("expected both core and extended Go rules in inventory (core=%v extended=%v)", foundGoRule, foundExtendedRule)
 	}
 	if _, err := resolveSemgrepBin(SemgrepOptions{}); err == nil {
 		if !inv.Available || inv.Status != "available" || inv.EngineVersion == "" {

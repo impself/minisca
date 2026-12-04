@@ -38,7 +38,7 @@ const claimMatches = `status = 'running' AND generation = $2 AND fencing_token =
 // currentClaim 在 claimMatches 之上还要求运行仍在执行、工作项属于运行的当前代次，用于没有
 // 先锁定运行行的语句。暂停或恢复到新代次之后，旧领取即失效。
 const currentClaim = claimMatches + `
-	 AND run_id IN (SELECT id FROM review_runs WHERE status = 'running' AND generation = $2)`
+	 AND run_id IN (SELECT id FROM review_runs WHERE status = 'running' AND control_state = 'active' AND generation = $2)`
 
 // Service 是 Worker 侧入口：领取、续租、生效与失败处理，每个方法自行管理事务。
 type Service struct {
@@ -90,6 +90,7 @@ func LockVerificationClaim(ctx context.Context, tx pgx.Tx, lease Lease) error {
 // Claim 领取工作项并返回本次领取的资格。已被领取且租约未过期、尚未进入 ready、运行已
 // 暂停或结束、工作项属于旧代次时不能领取，返回 ErrNotClaimable。
 // 租约已过期且尝试次数用尽时不再领取，而是在同一事务内结束运行，返回 ErrAttemptsExhausted。
+// fencing_token 为零表示当前代次从未领取；旧记录重试时不会补写未知的首次领取时间。
 func (s *Service) Claim(ctx context.Context, workID string, expectedGen int, ownerID string, leaseTTL time.Duration) (Lease, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -103,6 +104,7 @@ func (s *Service) Claim(ctx context.Context, workID string, expectedGen int, own
 		`UPDATE work_items w
 		 SET status = 'running', owner_id = $3, fencing_token = w.fencing_token + 1,
 		     attempt = w.attempt + 1, lease_until = now() + $4::bigint * interval '1 microsecond',
+		     started_at = CASE WHEN w.fencing_token = 0 THEN clock_timestamp() ELSE w.started_at END,
 		     updated_at = clock_timestamp()
 		 FROM review_runs r
 		 WHERE w.id = $1::uuid AND w.run_id = r.id
@@ -266,7 +268,8 @@ func (s *Service) CommitEffect(ctx context.Context, lease Lease, effectID string
 		return nil, false, fmt.Errorf("record effect %s: %w", effectID, err)
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE work_items SET status = 'succeeded', result = $2::jsonb, updated_at = now() WHERE id = $1::uuid`,
+		`UPDATE work_items SET status = 'succeeded', result = $2::jsonb, updated_at = now(), finished_at = clock_timestamp()
+		 WHERE id = $1::uuid`,
 		lease.WorkID, result); err != nil {
 		return nil, false, fmt.Errorf("succeed work %s: %w", lease.WorkID, err)
 	}
@@ -380,7 +383,8 @@ func failRun(ctx context.Context, tx pgx.Tx, run Run, workID, workKey, reason st
 		return err
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE work_items SET status = 'failed', result = $2::jsonb, updated_at = now() WHERE id = $1::uuid`,
+		`UPDATE work_items SET status = 'failed', result = $2::jsonb, updated_at = now(), finished_at = clock_timestamp()
+		 WHERE id = $1::uuid`,
 		workID, failure); err != nil {
 		return fmt.Errorf("fail work %s of run %s: %w", workID, run.RunID, err)
 	}
@@ -390,7 +394,7 @@ func failRun(ctx context.Context, tx pgx.Tx, run Run, workID, workKey, reason st
 		return err
 	}
 	if _, err := tx.Exec(ctx,
-		`UPDATE work_items SET status = 'skipped', result = $3::jsonb, updated_at = now()
+		`UPDATE work_items SET status = 'skipped', result = $3::jsonb, updated_at = now(), finished_at = clock_timestamp()
 		 WHERE run_id = $1::uuid AND generation = $2 AND work_key = $4
 		   AND status IN ('waiting_deps', 'ready', 'running', 'retry_wait')`,
 		run.RunID, run.Generation, skipped, finalizeKey); err != nil {
@@ -398,7 +402,7 @@ func failRun(ctx context.Context, tx pgx.Tx, run Run, workID, workKey, reason st
 	}
 
 	if _, err := tx.Exec(ctx,
-		`UPDATE work_items SET status = 'cancelled', updated_at = now()
+		`UPDATE work_items SET status = 'cancelled', updated_at = now(), finished_at = clock_timestamp()
 		 WHERE run_id = $1::uuid AND generation = $2
 		   AND status IN ('waiting_deps', 'ready', 'running', 'retry_wait')`,
 		run.RunID, run.Generation); err != nil {

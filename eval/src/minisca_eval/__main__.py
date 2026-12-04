@@ -5,6 +5,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
+from .business_review import prepare_blind_review
 from .scorer import load_labels, render_comparison_markdown, score_report
 
 
@@ -28,11 +29,19 @@ def main(argv: list[str] | None = None) -> int:
     p_fetch.add_argument("--repo-root", default=".", help="MiniSCA 仓库根目录（CLI 模式使用）")
     p_fetch.add_argument("--out", required=True, help="保存导出 JSON 文件路径")
 
+    p_blind = sub.add_parser("blind-business", help="核对两组业务运行的条件，生成匿名人工评审材料")
+    p_blind.add_argument("--single", required=True, type=Path, help="单 Agent 组的持久化报告")
+    p_blind.add_argument("--verify", required=True, type=Path, help="独立复核组的持久化报告")
+    p_blind.add_argument("--out", required=True, type=Path, help="保存评审材料和分组对照表的新目录")
+
     args = parser.parse_args(argv)
     if args.command == "score":
         return _cmd_score(args)
     if args.command == "fetch":
         return _cmd_fetch(args)
+    if args.command == "blind-business":
+        prepare_blind_review(args.single, args.verify, args.out)
+        return 0
     return 2
 
 

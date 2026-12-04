@@ -96,7 +96,7 @@ func TestSkillVersionsAcrossResume(t *testing.T) {
 	if err := s.Store.DeleteSkill(ctx, second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Store.ResumePausedRun(ctx, taskA, runA, 0, 0, true); err != nil {
+	if _, err := s.Store.ResumePausedRun(ctx, taskA, runA); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]string{runA: "original", runB: "revised"} {

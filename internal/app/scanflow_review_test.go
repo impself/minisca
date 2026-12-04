@@ -159,4 +159,37 @@ func testSourceReviewAuthorization(t *testing.T, status string) {
 		WHERE run_id = $1::uuid`, run).Scan(&calls, &storedStatus); err != nil || calls != 1 || storedStatus != status {
 		t.Fatalf("同一工作项只应保留原模型请求：%d, %s, %v", calls, storedStatus, err)
 	}
+	detail, err := s.Store.InspectWorkItem(ctx, task, run, resumed.WorkID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.WorkItem.CallCount != 1 || len(detail.ModelCalls) != 1 || detail.ModelCalls[0].CallID != firstCall.CallID ||
+		detail.ModelCalls[0].Status != status || detail.ModelCalls[0].Purpose != "verify" {
+		t.Fatalf("恢复后的复核项应查询到原账本记录：%+v", detail)
+	}
+	call := detail.ModelCalls[0]
+	if status == "completed" {
+		if detail.WorkItem.TotalTokens != 62 || call.PromptTokens == nil || *call.PromptTokens != 50 ||
+			call.CompletionTokens == nil || *call.CompletionTokens != 12 {
+			t.Fatalf("应聚合已结算的 Token：%+v", detail)
+		}
+	} else if detail.WorkItem.TotalTokens != 0 || call.PromptTokens != nil || call.CompletionTokens != nil {
+		t.Fatalf("未知的 Token 应保留缺失状态：%+v", detail)
+	}
+	runs, err := s.Store.TaskRuns(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var matching int
+	for _, item := range runs[0].WorkItems {
+		if item.ID == resumed.WorkID && item.CallCount == 1 && item.TotalTokens == detail.WorkItem.TotalTokens {
+			matching++
+		} else if item.CallCount != 0 || item.TotalTokens != 0 {
+			t.Fatalf("非所属工作项不得计入模型请求：%+v", item)
+		}
+	}
+	if matching != 1 {
+		t.Fatalf("会话统计缺少拥有模型记录的复核项：%+v", runs[0].WorkItems)
+	}
+	t.Logf("状态 %s，恢复后仍有 %d 条原账本记录，已知 Token 为 %d", status, detail.WorkItem.CallCount, detail.WorkItem.TotalTokens)
 }

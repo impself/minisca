@@ -46,6 +46,7 @@ type Package struct {
 	Title        string
 	Description  string
 	IconKey      string
+	Tags         []string
 	Instructions string
 	SkillMD      string
 	Files        []File
@@ -57,6 +58,7 @@ type ParsedMD struct {
 	Title       string
 	Description string
 	IconKey     string
+	Tags        []string
 	Body        string
 	Raw         string
 }
@@ -98,17 +100,19 @@ func ParseSkillMD(raw string, fallbackName string) (ParsedMD, error) {
 		Title:       truncateRunes(title, 80),
 		Description: truncateRunes(desc, 300),
 		IconKey:     iconKey,
+		Tags:        NormalizeTags(fm.Tags),
 		Body:        bodyTrim,
 		Raw:         raw,
 	}, nil
 }
 
 // BuildSkillMD 用给定字段构造标准 SKILL.md（含 YAML frontmatter）。
-func BuildSkillMD(slug, title, description, instructions string) string {
+func BuildSkillMD(slug, title, description, instructions string, tags ...string) string {
 	slug = NormalizeSlug(firstNonEmpty(slug, title))
 	title = strings.TrimSpace(title)
 	desc := strings.TrimSpace(strings.ReplaceAll(description, "\n", " "))
 	body := strings.TrimSpace(strings.ReplaceAll(instructions, "\r\n", "\n"))
+	cleanTags := NormalizeTags(tags)
 	var b strings.Builder
 	b.WriteString("---\n")
 	b.WriteString("name: ")
@@ -123,6 +127,14 @@ func BuildSkillMD(slug, title, description, instructions string) string {
 		b.WriteString("description: ")
 		b.WriteString(yamlScalar(desc))
 		b.WriteString("\n")
+	}
+	if len(cleanTags) > 0 {
+		b.WriteString("tags:\n")
+		for _, tag := range cleanTags {
+			b.WriteString("  - ")
+			b.WriteString(yamlScalar(tag))
+			b.WriteString("\n")
+		}
 	}
 	b.WriteString("---\n\n")
 	if body != "" {
@@ -151,6 +163,7 @@ func ParseMarkdownFile(filename string, content []byte) (Package, error) {
 		Title:        parsed.Title,
 		Description:  parsed.Description,
 		IconKey:      parsed.IconKey,
+		Tags:         parsed.Tags,
 		Instructions: parsed.Body,
 		SkillMD:      parsed.Raw,
 	}, nil
@@ -265,6 +278,7 @@ func ParseZip(data []byte, archiveName string) (Package, error) {
 		Title:        parsed.Title,
 		Description:  parsed.Description,
 		IconKey:      parsed.IconKey,
+		Tags:         parsed.Tags,
 		Instructions: parsed.Body,
 		SkillMD:      parsed.Raw,
 		Files:        files,
@@ -317,7 +331,7 @@ func ExportZip(pkg Package) ([]byte, error) {
 
 	skillMD := pkg.SkillMD
 	if strings.TrimSpace(skillMD) == "" {
-		skillMD = BuildSkillMD(slug, pkg.Title, pkg.Description, pkg.Instructions)
+		skillMD = BuildSkillMD(slug, pkg.Title, pkg.Description, pkg.Instructions, pkg.Tags...)
 	}
 	if err := writeZipEntry(zw, slug+"/SKILL.md", skillMD); err != nil {
 		return nil, err
@@ -378,7 +392,7 @@ func NormalizeSlug(raw string) string {
 }
 
 func readZipEntry(zf *zip.File, rel string, totalBytes *int64) (string, error) {
-	if int64(zf.UncompressedSize64) > MaxFileBytes {
+	if zf.UncompressedSize64 > uint64(MaxFileBytes) {
 		return "", fmt.Errorf("%w: 文件 %q 超过 2 MiB 上限", ErrInvalidPackage, rel)
 	}
 	rc, err := zf.Open()
@@ -442,11 +456,67 @@ func detectCommonTopDir(paths []string) string {
 }
 
 type metadata struct {
-	Name        string `yaml:"name"`
-	Title       string `yaml:"title"`
-	Description string `yaml:"description"`
-	Icon        string `yaml:"icon"`
-	IconKey     string `yaml:"icon_key"`
+	Name        string   `yaml:"name"`
+	Title       string   `yaml:"title"`
+	Description string   `yaml:"description"`
+	Icon        string   `yaml:"icon"`
+	IconKey     string   `yaml:"icon_key"`
+	Tags        []string `yaml:"tags"`
+}
+
+const (
+	MaxSkillTags   = 16
+	MaxSkillTagLen = 32
+)
+
+// NormalizeTags 规整技能技术标签为去重后的小写标识，过滤空白与非法字符。
+func NormalizeTags(raw []string) []string {
+	if len(raw) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		tag := normalizeTag(item)
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+		if len(out) >= MaxSkillTags {
+			break
+		}
+	}
+	return out
+}
+
+func normalizeTag(raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	lastDash := false
+	for _, r := range raw {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '.' || r == '+':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '/' || unicode.IsSpace(r):
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	out := strings.Trim(b.String(), "-_.")
+	if out == "" {
+		return ""
+	}
+	if len(out) > MaxSkillTagLen {
+		out = out[:MaxSkillTagLen]
+	}
+	return out
 }
 
 func parseFrontmatter(text string) (metadata, string, error) {

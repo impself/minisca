@@ -1,4 +1,4 @@
-import type { CoverageFile, RunControlState, ScanItem, WorkItemKind, WorkItemStatus } from './api';
+import type { CoverageFile, EntrypointCoverage, RunControlState, ScanItem, WorkItemKind, WorkItemStatus } from './api';
 import type { ScanEventMsg } from './events';
 
 // 所有状态只在这里定义中文标签、语义色和可选圆点色；组件只消费结果。
@@ -90,6 +90,12 @@ export const coverageRoleLabel: Record<string, string> = {
   primary: '分析对象',
   auxiliary: '辅助取证',
   denied: '禁止读取',
+};
+
+export const entrypointCoverageView: Record<EntrypointCoverage, StatusView> = {
+  covered: { label: '已有证据关联的结论', tone: 'info' },
+  read_unconcluded: { label: '已读待核对', tone: 'warn' },
+  unread: { label: '未读', tone: 'muted' },
 };
 
 export function coverageStatusView(file: CoverageFile): StatusView {

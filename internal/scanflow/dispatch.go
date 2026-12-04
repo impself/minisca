@@ -41,14 +41,19 @@ func (d *Dispatcher) Close() error {
 	return d.client.Close()
 }
 
-// DispatchOnce 按序号派发最多 dispatchBatchSize 条事件，返回本次派发的条数。
-// 遇到失败即停止，未派发的事件由后续轮次处理。
-//
-// 每条事件的派发结果单独提交，所以进程退出时最多只有一条已投递但未记录的事件。
+// DispatchOnce 在事务内使用 FOR UPDATE SKIP LOCKED 领取最多 dispatchBatchSize 条未派发事件，
+// 防止多 Worker 实例并发重复入队同一事件；若中途入队失败，先提交已成功入队的序号，避免重复投递。
 func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
-	rows, err := d.pool.Query(ctx,
+	tx, err := d.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin dispatch outbox tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	rows, err := tx.Query(ctx,
 		`SELECT seq, work_id::text, generation, topic FROM outbox_events
-		 WHERE dispatched_at IS NULL ORDER BY seq LIMIT $1`, dispatchBatchSize)
+		 WHERE dispatched_at IS NULL ORDER BY seq LIMIT $1
+		 FOR UPDATE SKIP LOCKED`, dispatchBatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("read undispatched outbox events: %w", err)
 	}
@@ -72,32 +77,47 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("read undispatched outbox events: %w", err)
 	}
 	rows.Close()
+	if len(events) == 0 {
+		return 0, nil
+	}
 
-	dispatched := 0
+	var dispatchedSeqs []int64
+	var enqueueErr error
 	for _, ev := range events {
 		payload, err := json.Marshal(Message{Seq: ev.seq, WorkID: ev.workID, Generation: ev.generation})
 		if err != nil {
-			return dispatched, err
+			enqueueErr = err
+			break
 		}
 		if _, err := d.client.EnqueueContext(ctx, asynq.NewTask(ev.topic, payload),
 			asynq.Queue(ev.topic), asynq.MaxRetry(messageMaxRetry), asynq.Timeout(messageTimeout)); err != nil {
-			return dispatched, fmt.Errorf("enqueue outbox event %d: %w", ev.seq, err)
+			enqueueErr = fmt.Errorf("enqueue outbox event %d: %w", ev.seq, err)
+			break
 		}
-		if _, err := d.pool.Exec(ctx,
-			`UPDATE outbox_events SET dispatched_at = now() WHERE seq = $1 AND dispatched_at IS NULL`, ev.seq); err != nil {
-			return dispatched, fmt.Errorf("mark outbox event %d dispatched: %w", ev.seq, err)
-		}
-		dispatched++
+		dispatchedSeqs = append(dispatchedSeqs, ev.seq)
 	}
-	return dispatched, nil
+	if len(dispatchedSeqs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE outbox_events SET dispatched_at = now() WHERE seq = ANY($1::bigint[]) AND dispatched_at IS NULL`,
+			dispatchedSeqs); err != nil {
+			return len(dispatchedSeqs), fmt.Errorf("mark outbox events dispatched: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return len(dispatchedSeqs), fmt.Errorf("commit dispatch outbox tx: %w", err)
+		}
+	}
+	return len(dispatchedSeqs), enqueueErr
 }
 
-// Run 立即派发一次，之后按固定间隔重复，直到 ctx 结束。派发失败不中断循环：失败的事件
-// 保持未派发，下一轮重试。
+// Run 立即派发（批量满额时连续排空），之后按固定间隔重复，直到 ctx 结束。
 func (d *Dispatcher) Run(ctx context.Context, interval time.Duration) error {
 	return every(ctx, interval, "dispatch outbox", func(ctx context.Context) error {
-		_, err := d.DispatchOnce(ctx)
-		return err
+		for {
+			n, err := d.DispatchOnce(ctx)
+			if err != nil || n < dispatchBatchSize {
+				return err
+			}
+		}
 	})
 }
 

@@ -4,6 +4,7 @@ import type { InputRef, MenuProps } from 'antd';
 import {
   AppstoreOutlined,
   BugOutlined,
+  BulbOutlined,
   CaretRightOutlined,
   CodeOutlined,
   DeleteOutlined,
@@ -111,6 +112,7 @@ const viewGroups: Array<{ label: string; items: Array<{ key: WorkspaceView; labe
     items: [
       { key: 'code', label: '代码包', icon: <CodeOutlined /> },
       { key: 'skills', label: '审查技能', icon: <ThunderboltOutlined /> },
+      { key: 'prompts', label: '提示词模板', icon: <BulbOutlined /> },
       { key: 'projects', label: '项目', icon: <AppstoreOutlined /> },
       { key: 'models', label: '模型与用量', icon: <RobotOutlined /> },
     ],

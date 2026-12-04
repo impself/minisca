@@ -1,0 +1,193 @@
+rules:
+  - id: minisca.python.cwe78-os-system-popen
+    languages: [python]
+    severity: ERROR
+    message: "检测到使用 os.system/os.popen 执行外部命令（CWE-78），须回读参数是否可控。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern-either:
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+
+  - id: minisca.python.cwe94-eval-exec
+    languages: [python]
+    severity: ERROR
+    message: "检测到使用 eval/exec 动态执行代码（CWE-94），须回读表达式来源。"
+    metadata:
+      cwe: "CWE-94"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: exec(...)
+
+  - id: minisca.python.cwe502-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: "检测到 yaml.load 未限定 SafeLoader（CWE-502），存在反序列化执行风险。"
+    metadata:
+      cwe: "CWE-502"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern: yaml.load(...)
+      - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+      - pattern-not: yaml.load(..., Loader=SafeLoader, ...)
+
+  - id: minisca.python.cwe22-open-dynamic-path
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到以动态路径调用 open()（CWE-22），须回读路径规范化与目录边界检查。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: open($PATH, ...)
+      - pattern-not: open("...", ...)
+
+  - id: minisca.python.cwe22-path-join-dynamic
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到使用 os.path.join 拼接动态路径（CWE-22），须核查是否防范绝对路径与 .. 穿越。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: os.path.join($BASE, $PART, ...)
+      - pattern-not: os.path.join("...", "...")
+
+  - id: minisca.python.cwe918-http-dynamic-url
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到向动态地址发起 HTTP 请求（CWE-918），须回读目标地址白名单与 SSRF 防护。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: urllib.request.urlopen($URL, ...)
+          - pattern: requests.get($URL, ...)
+          - pattern: requests.post($URL, ...)
+      - pattern-not: urllib.request.urlopen("...", ...)
+      - pattern-not: requests.get("...", ...)
+      - pattern-not: requests.post("...", ...)
+
+  - id: minisca.python.cwe79-html-format-string
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到通过字符串格式化拼接 HTML 片段（CWE-79），须回读是否执行 html.escape。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: |
+          $S.format(...)
+      - metavariable-regex:
+          metavariable: $S
+          regex: (?i).*<(div|span|p|a|td|tr|li|h[1-6]|html|body|script|img|pre)\b.*
+
+  - id: minisca.python.cwe327-weak-hashlib
+    languages: [python]
+    severity: WARNING
+    message: "检测到使用弱哈希算法 MD5/SHA1（CWE-327），须回读是否用于凭据或签名。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.md5(...)
+          - pattern: hashlib.sha1(...)
+
+  - id: minisca.python.cwe330-insecure-random
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到使用非密码学随机模块 random（CWE-330），须回读是否用于安全令牌。"
+    metadata:
+      cwe: "CWE-330"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: random.choice(...)
+          - pattern: random.randint(...)
+          - pattern: random.random()
+
+  - id: minisca.python.cwe377-tempfile-mktemp
+    languages: [python]
+    severity: WARNING
+    message: "检测到使用不安全临时文件接口 tempfile.mktemp（CWE-377），存在竞态劫持风险。"
+    metadata:
+      cwe: "CWE-377"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    pattern: tempfile.mktemp(...)
+
+  - id: minisca.python.cwe295-requests-verify-false
+    languages: [python]
+    severity: ERROR
+    message: "检测到关闭 HTTPS 证书校验 verify=False（CWE-295），存在中间人攻击风险。"
+    metadata:
+      cwe: "CWE-295"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern-either:
+          - pattern: requests.get(..., verify=False, ...)
+          - pattern: requests.post(..., verify=False, ...)
+          - pattern: requests.request(..., verify=False, ...)
+
+  - id: minisca.python.cwe798-hardcoded-secret
+    languages: [python]
+    severity: ERROR
+    message: "检测到疑似硬编码敏感凭据（CWE-798），须回读配置来源。"
+    metadata:
+      cwe: "CWE-798"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern: $VAR = "$VAL"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(secret|token|api_key|apikey|password|passwd).*
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: .{6,}
+
+  - id: minisca.python.cwe611-xml-etree-parse
+    languages: [python]
+    severity: WARNING
+    message: "检测到标准库 xml.etree 解析 XML（CWE-611），须核查输入是否来自不可信来源。"
+    metadata:
+      cwe: "CWE-611"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: xml.etree.ElementTree.parse(...)
+          - pattern: xml.etree.ElementTree.fromstring(...)
+          - pattern: ET.parse(...)
+          - pattern: ET.fromstring(...)
+
+  - id: minisca.python.cwe89-sql-string-format
+    languages: [python]
+    severity: WARNING
+    message: "高噪线索：检测到以字符串格式化构造 SQL 文本（CWE-89），须回读执行点与参数来源。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: |
+          $Q.format(...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?i).*(SELECT|INSERT|UPDATE|DELETE)\s+.*

@@ -6,6 +6,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -35,15 +36,11 @@ type AgentCheckResult struct {
 // 时遵守，Go 入口兜底。
 const materialsByteLimit = 150_000
 
-// RunOptions 控制审查模式、预算与检查点恢复。零值使用默认设置。
+// RunOptions 控制审查模式与检查点恢复。零值使用默认设置，不设调用或轮次上限。
 // PriorFindings 是续审带入的上一轮线索，只提供给规划与调查，不进入独立复核。
 type RunOptions struct {
 	PipelineMode     string
-	MaxCalls         int
-	MaxTokens        int
-	MaxRounds        int
 	MaxContextTokens int
-	PauseOnBudget    bool
 	ResumeCheckpoint json.RawMessage
 	ResumeReport     []byte
 	PriorFindings    string
@@ -73,7 +70,7 @@ func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDi
 			runErr = errors.Join(runErr, saveErr)
 		}
 	}()
-	gate := modelgate.NewWithBudget(s.Store.Pool(), opts.MaxCalls, opts.MaxTokens)
+	gate := modelgate.New(s.Store.Pool())
 	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
 		startTimeout, requestTimeout, runID, gate, opts, settled)
 }
@@ -139,7 +136,6 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		StartTimeout:     startTimeout,
 		RequestTimeout:   requestTimeout,
 		PipelineMode:     opts.PipelineMode,
-		MaxRounds:        opts.MaxRounds,
 		MaxContextTokens: opts.MaxContextTokens,
 		ResumeCheckpoint: opts.ResumeCheckpoint,
 		PriorFindings:    opts.PriorFindings,
@@ -161,7 +157,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		mode = "run"
 	}
 	host, err := workerhost.Start(ctx, cfg, executorID, cmp.Or(taskID, "check-scan"), cmp.Or(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, executorID, opts.PauseOnBudget, opts.ResumeReport, settled))
+		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, executorID, opts.ResumeReport, settled))
 	if err != nil {
 		return nil, err
 	}
@@ -236,15 +232,17 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 	}
 }
 
-// toolHandler 返回 Python 上行请求的执行器：工具调用经正式 tools.Service，
-// 读取成功登记 evidence；无快照的诊断场景返回明确错误。runCov 从空开始
-// 只记录本次运行的读取——任务级 coverage.json 跨运行累积，不能充当单次
-// 运行的覆盖依据。effScope 是报告保存入口核对候选位置的生效范围。
-func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID, executorID string, pauseOnBudget bool, resumeReport []byte, settled *atomic.Bool) func(map[string]json.RawMessage) map[string]any {
-	var runCov *tools.Coverage
+type runSourceState struct {
+	coverage *tools.Coverage
+	surface  *tools.AttackSurfaceResult
+}
+
+// 任务级 coverage.json 跨运行累积，本次报告只用工作进程确认的读取区间。
+func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshotDigest string, effScope tools.Scope, gate *modelgate.Service, scanID, runID, executorID string, resumeReport []byte, settled *atomic.Bool) func(map[string]json.RawMessage) map[string]any {
+	var sourceState *runSourceState
 	if svc != nil {
-		runCov = svc.FreshCoverage()
-		restoreCoverageFromReport(runCov, resumeReport)
+		sourceState = &runSourceState{coverage: svc.FreshCoverage()}
+		restoreCoverageFromReport(sourceState.coverage, resumeReport)
 	}
 	return func(msg map[string]json.RawMessage) map[string]any {
 		switch rawString(msg, "type") {
@@ -255,13 +253,13 @@ func (s *Service) checkHandler(ctx context.Context, svc *tools.Service, snapshot
 		case "round.report":
 			return s.handleRoundReport(ctx, scanID, runID, msg)
 		case "report.submit", "run.finish":
-			return s.handleRunFinish(ctx, scanID, runID, effScope, runCov, pauseOnBudget, settled, msg)
+			return s.handleRunFinish(ctx, scanID, runID, effScope, sourceState, settled, msg)
 		default:
 			live := s.liveRun(scanID, runID, executorID)
 			if runID != "" {
 				live.startTool(liveToolOf(msg))
 			}
-			result := s.handleToolRequest(ctx, svc, snapshotDigest, runID, runCov, msg)
+			result := s.handleToolRequest(ctx, svc, snapshotDigest, runID, sourceState, msg)
 			if runID != "" {
 				live.finishTool()
 			}
@@ -326,8 +324,6 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		reason := "send_failed"
 		if errors.Is(err, modelgate.ErrDuplicateRequest) {
 			reason = "duplicate"
-		} else if errors.Is(err, modelgate.ErrBudgetExhausted) {
-			reason = "budget_exhausted"
 		}
 		return map[string]any{"type": "model.result", "ok": false, "reason": reason,
 			"error": err.Error(), "call_id": decision.CallID}
@@ -434,9 +430,8 @@ func (s *Service) handleRoundReport(ctx context.Context, scanID, runID string, m
 // （模型不可用、轮次用尽等中止不得标成功），报告与原因原样保留。
 // 候选位置须属于分析对象（effScope 内 role=primary）且被引用证据覆盖；
 // confirmed_both 的复核引用还须由该复核工作项（role=verifier）亲自读取
-// 并覆盖候选位置。open_items 只要求是对象列表，条目字段由 Python 侧入
-// 口校验。
-func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, runCov *tools.Coverage, pauseOnBudget bool, settled *atomic.Bool, msg map[string]json.RawMessage) map[string]any {
+// 并覆盖候选位置。未决项可以引用本次运行保存的业务条款。
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, sourceState *runSourceState, settled *atomic.Bool, msg map[string]json.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -445,31 +440,34 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		return map[string]any{"type": "run.finish.ack"}
 	}
 	var report struct {
-		FormatVersion string            `json:"format_version"`
-		StopReason    string            `json:"stop_reason"`
-		Candidates    []reportFinding   `json:"candidates"`
-		Excluded      []reportFinding   `json:"excluded"`
-		OpenItems     []json.RawMessage `json:"open_items"`
+		FormatVersion string           `json:"format_version"`
+		StopReason    string           `json:"stop_reason"`
+		Candidates    []reportFinding  `json:"candidates"`
+		Excluded      []reportFinding  `json:"excluded"`
+		OpenItems     []reportOpenItem `json:"open_items"`
+		AttackSurface json.RawMessage  `json:"attack_surface"`
 	}
-	if err := json.Unmarshal(msg["report"], &report); err != nil ||
+	if err := jsonv2.Unmarshal(msg["report"], &report); err != nil ||
 		(report.FormatVersion != "1" && report.FormatVersion != "2") || report.StopReason == "" ||
 		report.Candidates == nil || report.Excluded == nil || report.OpenItems == nil {
 		return failResult("report requires version 1 or 2, stop_reason and result lists")
 	}
-	if err := s.validateReportEvidence(ctx, scanID, runID, effScope, report.Candidates, report.Excluded); err != nil {
+	if len(report.AttackSurface) != 0 {
+		return failResult("attack_surface is generated by the host")
+	}
+	if err := s.validateReportEvidence(ctx, scanID, runID, effScope, report.Candidates, report.Excluded, report.OpenItems); err != nil {
 		return failResult(err.Error())
 	}
 	out := msg["report"]
-	if runCov != nil {
-		injected, err := injectRunCoverage(out, runCov)
+	if sourceState != nil {
+		injected, err := sourceState.attach(out, report.FormatVersion, report.Candidates, report.Excluded)
 		if err != nil {
 			return failResult(err.Error())
 		}
 		out = injected
 	}
-	// 两种暂停都先保存检查点再提交阶段报告：用户手动暂停，以及开启预算暂停时的
-	// 预算耗尽。暂停原因即停止原因，供恢复时判断是否需要追加额度。
-	if report.StopReason == "user_paused" || (pauseOnBudget && report.StopReason == "budget_exhausted") {
+	// 用户手动暂停：保存阶段报告与检查点，供后续从断点恢复继续。
+	if report.StopReason == "user_paused" {
 		result, err := s.Store.PauseRunReport(ctx, runID, report.StopReason, out)
 		if err != nil {
 			return failResult(err.Error())
@@ -520,10 +518,10 @@ func restoreCoverageFromReport(cov *tools.Coverage, report []byte) {
 	}
 }
 
-// injectRunCoverage 把单运行覆盖清单写进报告 coverage 字段：逐文件给出
+// attach 把单运行覆盖清单写进报告 coverage 字段：逐文件给出
 // 角色、已读区间与未读原因，模型填写的 note 保留；files_read 概要
 // 被逐文件清单取代。
-func injectRunCoverage(report json.RawMessage, cov *tools.Coverage) (json.RawMessage, error) {
+func (state *runSourceState) attach(report json.RawMessage, version string, candidates, excluded []reportFinding) (json.RawMessage, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(report, &doc); err != nil {
 		return nil, err
@@ -535,7 +533,7 @@ func injectRunCoverage(report json.RawMessage, cov *tools.Coverage) (json.RawMes
 		}
 	}
 	files := make([]map[string]any, 0)
-	for _, f := range cov.Report() {
+	for _, f := range state.coverage.Report() {
 		entry := map[string]any{
 			"path": f.Path, "role": f.Role.String(),
 			"ranges": f.Ranges, "read_lines": f.ReadLines,
@@ -550,10 +548,13 @@ func injectRunCoverage(report json.RawMessage, cov *tools.Coverage) (json.RawMes
 		files = append(files, entry)
 	}
 	doc["coverage"] = map[string]any{"files": files, "note": note}
+	if version == "2" && state.surface != nil {
+		state.attachAttackSurface(doc, candidates, excluded)
+	}
 	return json.Marshal(doc)
 }
 
-func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest, runID string, runCov *tools.Coverage, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest, runID string, sourceState *runSourceState, msg map[string]json.RawMessage) map[string]any {
 	var tool string
 	if err := json.Unmarshal(msg["tool"], &tool); err != nil {
 		return failResult("bad tool name")
@@ -624,8 +625,8 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
-		if runCov != nil {
-			runCov.Record(result.Path, result.Start, result.End, result.TotalLines)
+		if sourceState != nil {
+			sourceState.coverage.Record(result.Path, result.Start, result.End, result.TotalLines)
 		}
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "read",
 			"path": result.Path, "start": result.Start, "end": result.End,
@@ -656,6 +657,26 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"tool_version": result.ToolVersion, "items": result.Items,
 			"ambiguous": result.Ambiguous, "truncated": result.Truncated,
 			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles}
+	case "attack_surface":
+		if svc == nil {
+			return failResult("no snapshot bound for tool probes")
+		}
+		var params tools.AttackSurfaceQuery
+		if err := json.Unmarshal(msg["params"], &params); err != nil {
+			return failResult("bad attack_surface params")
+		}
+		result, err := svc.AttackSurface(ctx, params)
+		if err != nil {
+			return failResult(err.Error())
+		}
+		// 只有全快照预检可成为报告清单；按路径或带自定义上限的查询不会替换它。
+		if runID != "" && sourceState != nil && sourceState.surface == nil && params == (tools.AttackSurfaceQuery{}) {
+			sourceState.surface = &result
+		}
+		return map[string]any{"type": "tool.result", "ok": true, "tool": "attack_surface",
+			"tool_version": result.ToolVersion, "entrypoints": result.Entrypoints, "complete": result.Complete,
+			"incomplete_reasons": result.IncompleteReasons, "dynamic_notes": result.DynamicNotes,
+			"truncated": result.Truncated, "skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles}
 	case "semgrep":
 		if svc == nil {
 			return failResult("no snapshot bound for tool probes")

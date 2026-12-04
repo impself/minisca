@@ -1,0 +1,212 @@
+rules:
+  - id: minisca.ts.cwe78-child-process-exec
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到经 shell 执行外部命令（CWE-78），须回读参数是否可控。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: exec($CMD, ...)
+          - pattern: execSync($CMD, ...)
+          - pattern: |
+              spawn(..., { ..., shell: true, ... })
+      - pattern-not: exec("...", ...)
+      - pattern-not: execSync("...", ...)
+
+  - id: minisca.ts.cwe94-eval-new-function
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到 eval/new Function 动态执行代码（CWE-94），须回读输入来源。"
+    metadata:
+      cwe: "CWE-94"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern-either:
+          - pattern: eval(...)
+          - pattern: new Function(...)
+
+  - id: minisca.ts.cwe89-sql-concat
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到 SQL 查询使用字符串拼接或模板插值（CWE-89），须回读是否使用参数化绑定。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query($A + $B, ...)
+          - pattern: $DB.execute($A + $B, ...)
+          - pattern: $DB.query(`...${$X}...`, ...)
+          - pattern: $DB.execute(`...${$X}...`, ...)
+
+  - id: minisca.ts.cwe22-fs-dynamic-path
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到以动态路径访问文件系统（CWE-22），须回读目录边界校验。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: fs.readFile($P, ...)
+          - pattern: fs.readFileSync($P, ...)
+          - pattern: fs.writeFileSync($P, ...)
+      - pattern-not: fs.readFile("...", ...)
+      - pattern-not: fs.readFileSync("...", ...)
+      - pattern-not: fs.writeFileSync("...", ...)
+
+  - id: minisca.ts.cwe22-path-join-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到使用 path.join/path.resolve 拼接动态路径（CWE-22），须回读路径穿越防护。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: path.join($A, $B, ...)
+          - pattern: path.resolve($A, $B, ...)
+      - pattern-not: path.join("...", "...")
+      - pattern-not: path.resolve("...", "...")
+
+  - id: minisca.ts.cwe79-dom-innerhtml
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到直接写入 HTML（innerHTML / document.write，CWE-79），须回读转义与净化。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $V
+          - pattern: document.write($V)
+      - pattern-not: $EL.innerHTML = "..."
+
+  - id: minisca.ts.cwe79-res-send-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到直接向 HTTP 响应发送动态内容（CWE-79），须回读 Content-Type 与转义。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: $RES.send($X)
+          - pattern: $RES.end($X)
+      - pattern-not: $RES.send("...")
+      - pattern-not: $RES.end("...")
+      - pattern-not: $RES.end()
+
+  - id: minisca.ts.cwe918-http-request-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到向动态地址发起 HTTP/HTTPS 请求（CWE-918），须回读 SSRF 校验。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: http.request($U, ...)
+          - pattern: https.request($U, ...)
+          - pattern: axios.get($U, ...)
+          - pattern: axios.post($U, ...)
+      - pattern-not: http.request("...", ...)
+      - pattern-not: https.request("...", ...)
+      - pattern-not: axios.get("...", ...)
+      - pattern-not: axios.post("...", ...)
+
+  - id: minisca.ts.cwe327-weak-crypto-hash
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "检测到使用弱哈希算法 MD5/SHA1（CWE-327），须回读是否用于凭据或签名。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: crypto.createHash("md5")
+          - pattern: crypto.createHash("sha1")
+
+  - id: minisca.ts.cwe330-math-random
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到使用 Math.random()（CWE-330），须回读是否用于安全令牌或密钥。"
+    metadata:
+      cwe: "CWE-330"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    pattern: Math.random()
+
+  - id: minisca.ts.cwe295-tls-reject-unauthorized
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: "检测到关闭 TLS 证书校验 rejectUnauthorized: false（CWE-295）。"
+    metadata:
+      cwe: "CWE-295"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    pattern: |
+      { ..., rejectUnauthorized: false, ... }
+
+  - id: minisca.ts.cwe1321-object-assign-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到使用 Object.assign 合并外部对象（CWE-1321），须回读是否过滤 __proto__/constructor 键。"
+    metadata:
+      cwe: "CWE-1321"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: Object.assign($DST, $SRC)
+      - pattern-not: Object.assign($DST, { ... })
+
+  - id: minisca.ts.cwe601-res-redirect-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "检测到使用动态地址执行重定向（CWE-601），须回读同源或白名单校验。"
+    metadata:
+      cwe: "CWE-601"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern: $RES.redirect($U)
+      - pattern-not: $RES.redirect("...")
+
+  - id: minisca.ts.cwe532-console-log-dynamic
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到向控制台日志输出动态对象或请求上下文（CWE-532），须回读是否泄露凭据。"
+    metadata:
+      cwe: "CWE-532"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: console.log(..., $V, ...)
+          - pattern: console.error(..., $V, ...)
+      - metavariable-regex:
+          metavariable: $V
+          regex: (?i).*(token|secret|auth|header|key|password|req).*
+
+  - id: minisca.ts.cwe1333-dynamic-regexp
+    languages: [typescript, javascript]
+    severity: WARNING
+    message: "高噪线索：检测到以动态模式构造 RegExp（CWE-1333），须回读输入长度限制与 ReDoS 风险。"
+    metadata:
+      cwe: "CWE-1333"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern: new RegExp($P, ...)
+      - pattern-not: new RegExp("...", ...)

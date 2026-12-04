@@ -1,12 +1,20 @@
-import type { RunControlState, WorkItem, WorkItemKind } from '../api';
+import { useState } from 'react';
+import { Segmented } from 'antd';
+import type { RunControlState, StageTiming, WorkEdge, WorkItem } from '../api';
 import type { ScanEventMsg } from '../events';
-import { formatClock, formatTime } from '../format';
-import { scanEventView, workItemKindLabels, workItemStatusView, type StatusView } from '../status';
+import { formatClock, formatDurationMs, formatTime } from '../format';
+import { scanEventView, workItemKindLabels } from '../status';
 import { MsLoader } from './MsLoader';
+import type { CodeInspectionTarget } from './ReportView';
 import { StatusChip } from './StatusChip';
+import {
+  WorkItemDag,
+  WorkItemInspector,
+  effectiveWorkStatus,
+  formatWorkDuration,
+  stageOrder,
+} from './WorkItemDag';
 import './ExecutionTimeline.css';
-
-const stageOrder: readonly WorkItemKind[] = ['plan', 'investigate', 'verify', 'finalize'];
 
 const roleLabels: Record<string, string> = {
   planner: '规划',
@@ -45,14 +53,12 @@ function eventSummary(event: ScanEventMsg): string {
     return `${round}${role}${status}${actions ? ` · ${actions}` : ''}`;
   }
   if (event.type === 'run.paused') {
-    const reason = payload.reason === 'user_paused' ? '用户手动暂停' : '达到单次预算提醒';
+    const reason = payload.reason === 'user_paused' ? '用户手动暂停' : '运行已暂停';
     return [gen, reason].filter(Boolean).join(' · ');
   }
   if (event.type === 'run.resumed') {
     if (gen) return `进入${gen}，保留已提交结果`;
-    const calls = typeof payload.max_calls === 'number' && payload.max_calls > 0 ? `调用上限 ${payload.max_calls}` : '';
-    const tokens = typeof payload.max_tokens === 'number' && payload.max_tokens > 0 ? `Token 上限 ${payload.max_tokens.toLocaleString('zh-CN')}` : '';
-    return [calls, tokens].filter(Boolean).join(' · ') || '已恢复审查';
+    return '已从检查点恢复审查';
   }
   if (event.type === 'run.finished') {
     if (payload.control_state === 'cancelled') {
@@ -79,15 +85,6 @@ function eventSummary(event: ScanEventMsg): string {
   return '';
 }
 
-const pausedRunningWorkView: StatusView = { label: '暂停挂起', tone: 'warn' };
-
-function effectiveWorkStatus(item: WorkItem, controlState?: RunControlState): { view: StatusView; active: boolean } {
-  if (item.status === 'running' && controlState === 'paused') {
-    return { view: pausedRunningWorkView, active: false };
-  }
-  return { view: workItemStatusView[item.status], active: item.status === 'running' };
-}
-
 function summarizeWorkItems(workItems: WorkItem[], controlState?: RunControlState): string {
   const succeeded = workItems.filter((item) => item.status === 'succeeded').length;
   const running = workItems.filter((item) => item.status === 'running').length;
@@ -107,14 +104,27 @@ function summarizeWorkItems(workItems: WorkItem[], controlState?: RunControlStat
 export function ExecutionTimeline({
   events,
   workItems = [],
+  workEdges = [],
+  stageTimings = [],
+  scanId,
+  runId,
   generation,
   controlState,
+  onInspectTarget,
 }: {
   events: ScanEventMsg[];
   workItems?: WorkItem[];
+  workEdges?: WorkEdge[];
+  stageTimings?: StageTiming[];
+  scanId?: string;
+  runId?: string;
   generation?: number;
   controlState?: RunControlState;
+  onInspectTarget?: (target: CodeInspectionTarget) => void;
 }) {
+  const [viewMode, setViewMode] = useState<'dag' | 'list'>('dag');
+  const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
+
   if (events.length === 0 && workItems.length === 0) {
     return <p className="ms-chat-meta">暂无执行事件。</p>;
   }
@@ -126,6 +136,9 @@ export function ExecutionTimeline({
     }))
     .filter((group) => group.items.length > 0);
   const displayGen = generation ?? workItems[0]?.generation;
+  const activeWorkItem = selectedWorkId
+    ? workItems.find((item) => item.id === selectedWorkId) ?? null
+    : null;
 
   return (
     <div className="ms-timeline-wrap">
@@ -135,45 +148,114 @@ export function ExecutionTimeline({
             <span className="ms-timeline-section-title">工作项分项</span>
             {displayGen !== undefined && <span className="ms-badge ms-mono">第 {displayGen} 代</span>}
             <span className="ms-timeline-section-meta ms-mono">{summarizeWorkItems(workItems, controlState)}</span>
+            <Segmented
+              size="small"
+              aria-label="工作项视图切换"
+              value={viewMode}
+              onChange={(val) => setViewMode(val as 'dag' | 'list')}
+              options={[
+                { label: '并行 DAG', value: 'dag' },
+                { label: '列表', value: 'list' },
+              ]}
+            />
           </div>
-          <div className="ms-timeline-stage-list">
-            {stageGroups.map((group) => (
-              <div key={group.kind} className="ms-timeline-stage">
-                <div className="ms-timeline-stage-head">
-                  <span className="ms-timeline-stage-name">{workItemKindLabels[group.kind]}</span>
-                  <span className="ms-timeline-stage-count ms-mono">{group.items.length} 项</span>
+
+          {stageTimings.length > 0 && (
+            <div className="ms-stage-timings" role="region" aria-label="阶段耗时摘要">
+              {stageTimings.map((st) => (
+                <div key={st.stage} className="ms-stage-timing-card">
+                  <div className="ms-stage-timing-head">
+                    <span className="ms-stage-timing-name">{workItemKindLabels[st.stage]}</span>
+                    <span className="ms-stage-timing-count ms-mono">{st.item_count} 项</span>
+                  </div>
+                  <div className="ms-stage-timing-val ms-mono">
+                    {st.duration_ms !== undefined ? formatDurationMs(st.duration_ms) : '耗时未知'}
+                  </div>
+                  <div className="ms-stage-timing-meta ms-mono">
+                    {st.known_count > 0 && st.known_count < st.item_count && (
+                      <span>已计时 {st.known_count}/{st.item_count}</span>
+                    )}
+                    <span>调用 {st.call_count}</span>
+                    {st.total_tokens > 0 && <span>{st.total_tokens.toLocaleString('zh-CN')} tok</span>}
+                  </div>
                 </div>
-                <ol className="ms-timeline-work-list">
-                  {group.items.map((item) => {
-                    const { view: statusView, active } = effectiveWorkStatus(item, controlState);
-                    return (
-                      <li key={item.id} className="ms-timeline-work-item">
-                        <span className="ms-timeline-work-key ms-mono" title={item.id}>{item.work_key}</span>
-                        <span className="ms-timeline-work-status">
-                          {active && <MsLoader kind="dots" label={statusView.label} />}
-                          <StatusChip view={statusView} />
-                        </span>
-                        <span className="ms-timeline-work-meta ms-mono">
-                          {item.pending_deps > 0 && <span>待前置 {item.pending_deps}</span>}
-                          {item.attempt > 0 && (
-                            <span>尝试 {item.attempt}{item.max_attempts > 0 ? `/${item.max_attempts}` : ''}</span>
-                          )}
-                          {item.owner_id && (
-                            <span className="ms-timeline-work-owner" title={`执行者 ${item.owner_id}`}>
-                              {item.owner_id}
+              ))}
+            </div>
+          )}
+
+          {viewMode === 'dag' ? (
+            <WorkItemDag
+              workItems={workItems}
+              workEdges={workEdges}
+              selectedWorkId={activeWorkItem?.id ?? null}
+              controlState={controlState}
+              onSelect={setSelectedWorkId}
+            />
+          ) : (
+            <div className="ms-timeline-stage-list">
+              {stageGroups.map((group) => (
+                <div key={group.kind} className="ms-timeline-stage">
+                  <div className="ms-timeline-stage-head">
+                    <span className="ms-timeline-stage-name">{workItemKindLabels[group.kind]}</span>
+                    <span className="ms-timeline-stage-count ms-mono">{group.items.length} 项</span>
+                  </div>
+                  <ol className="ms-timeline-work-list">
+                    {group.items.map((item) => {
+                      const { view: statusView, active } = effectiveWorkStatus(item, controlState);
+                      const selected = activeWorkItem?.id === item.id;
+                      const durationText = formatWorkDuration(item, controlState);
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className={`ms-timeline-work-item${selected ? ' ms-timeline-work-item--selected' : ''}`}
+                            aria-pressed={selected}
+                            onClick={() => setSelectedWorkId(selected ? null : item.id)}
+                          >
+                            <span className="ms-timeline-work-key ms-mono" title={item.id}>{item.work_key}</span>
+                            <span className="ms-timeline-work-status">
+                              {active && <MsLoader kind="dots" label={statusView.label} />}
+                              <StatusChip view={statusView} />
                             </span>
-                          )}
-                        </span>
-                        <time className="ms-mono ms-timeline-work-time" title={formatTime(item.updated_at)}>
-                          {formatClock(new Date(item.updated_at))}
-                        </time>
-                      </li>
-                    );
-                  })}
-                </ol>
-              </div>
-            ))}
-          </div>
+                            <span className="ms-timeline-work-meta ms-mono">
+                              <span>{durationText}</span>
+                              {item.pending_deps > 0 && <span>待前置 {item.pending_deps}</span>}
+                              {item.attempt > 0 && (
+                                <span>尝试 {item.attempt}{item.max_attempts > 0 ? `/${item.max_attempts}` : ''}</span>
+                              )}
+                              {item.owner_id && (
+                                <span className="ms-timeline-work-owner" title={`执行方 ${item.owner_id}`}>
+                                  {item.owner_id}
+                                </span>
+                              )}
+                              <span>证据 {item.evidence_count}</span>
+                              <span>调用 {item.call_count}</span>
+                            </span>
+                            <time className="ms-mono ms-timeline-work-time" title={formatTime(item.updated_at)}>
+                              {formatClock(new Date(item.updated_at))}
+                            </time>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeWorkItem && (
+            <WorkItemInspector
+              scanId={scanId}
+              runId={runId}
+              item={activeWorkItem}
+              workItems={workItems}
+              workEdges={workEdges}
+              controlState={controlState}
+              onSelectWorkItem={setSelectedWorkId}
+              onInspectTarget={onInspectTarget}
+            />
+          )}
         </section>
       )}
 

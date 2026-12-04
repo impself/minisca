@@ -40,30 +40,20 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 		}
 		return id
 	}
-	pausedTask, err := st.CreateTask(ctx, TaskInput{Goal: "迁移前超预算暂停的运行"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	pausedTaskID := insertLegacyTask(t, pool, "迁移前超预算暂停的运行")
 	const pausedDigest = "sha256:scanflow-paused"
-	if err := st.MarkTaskReady(ctx, pausedTask.ID, "/tmp/src-paused", pausedDigest, 1); err != nil {
-		t.Fatal(err)
-	}
-	pausedRun := insertRun(pausedTask.ID, pausedDigest)
+	markLegacyTaskReady(t, pool, pausedTaskID, "/tmp/src-paused", pausedDigest)
+	pausedRun := insertRun(pausedTaskID, pausedDigest)
 	if _, err := pool.Exec(ctx, `UPDATE review_runs
 		SET status='paused', pause_reason='budget_exhausted', report='{"stop_reason":"budget_exhausted"}'::jsonb
 		WHERE id=$1::uuid`, pausedRun); err != nil {
 		t.Fatalf("pause run before 029: %v", err)
 	}
 
-	doneTask, err := st.CreateTask(ctx, TaskInput{Goal: "迁移前已完成的运行"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	doneTaskID := insertLegacyTask(t, pool, "迁移前已完成的运行")
 	const doneDigest = "sha256:scanflow-done"
-	if err := st.MarkTaskReady(ctx, doneTask.ID, "/tmp/src-done", doneDigest, 1); err != nil {
-		t.Fatal(err)
-	}
-	doneRun := insertRun(doneTask.ID, doneDigest)
+	markLegacyTaskReady(t, pool, doneTaskID, "/tmp/src-done", doneDigest)
+	doneRun := insertRun(doneTaskID, doneDigest)
 	if _, err := st.FinishRunReport(ctx, doneRun, "completed", []byte(`{}`), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -98,18 +88,18 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO work_items (scan_id, run_id, kind, work_key, generation, status)
 		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 1, 'waiting_deps') RETURNING id::text`,
-		pausedTask.ID, pausedRun).Scan(&finalID); err != nil {
+		pausedTaskID, pausedRun).Scan(&finalID); err != nil {
 		t.Fatalf("insert finalize of generation 1: %v", err)
 	}
 	_, err = pool.Exec(ctx,
 		`INSERT INTO work_items (scan_id, run_id, kind, work_key, generation, status)
-		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 1, 'waiting_deps')`, pausedTask.ID, pausedRun)
+		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 1, 'waiting_deps')`, pausedTaskID, pausedRun)
 	if err == nil || !strings.Contains(err.Error(), "work_items_run_generation_key_uidx") {
 		t.Fatalf("want unique violation on the second finalize of one generation, got %v", err)
 	}
 	if _, err := pool.Exec(ctx,
 		`INSERT INTO work_items (scan_id, run_id, kind, work_key, generation, status)
-		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 2, 'waiting_deps')`, pausedTask.ID, pausedRun); err != nil {
+		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 2, 'waiting_deps')`, pausedTaskID, pausedRun); err != nil {
 		t.Fatalf("insert finalize of generation 2: %v", err)
 	}
 
@@ -118,7 +108,7 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 	if err := pool.QueryRow(ctx,
 		`INSERT INTO work_items (scan_id, run_id, kind, work_key, generation, status)
 		 VALUES ($1::uuid, $2::uuid, 'plan', 'plan', 1, 'succeeded') RETURNING id::text`,
-		pausedTask.ID, pausedRun).Scan(&planID); err != nil {
+		pausedTaskID, pausedRun).Scan(&planID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx,
@@ -153,10 +143,10 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 		t.Errorf("已有事件应保持已派发，且没有补偿标识：dispatched=%t original=%t", dispatched, original)
 	}
 
-	if err := st.DeleteTask(ctx, pausedTask.ID); err != nil {
+	if err := st.DeleteTask(ctx, pausedTaskID); err != nil {
 		t.Fatalf("delete task with V3 rows: %v", err)
 	}
-	if _, err := st.GetTask(ctx, pausedTask.ID); !errors.Is(err, ErrTaskNotFound) {
+	if _, err := st.GetTask(ctx, pausedTaskID); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("task should be gone, got err=%v", err)
 	}
 	for _, table := range []string{"work_items", "work_deps", "outbox_events", "work_effects"} {

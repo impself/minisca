@@ -406,6 +406,24 @@ func TestVerifyFailureEndsRun(t *testing.T) {
 	if state := f.runState(t, run); !strings.Contains(state.failure, cause) || !sameJSON(state.report, string(report)) {
 		t.Errorf("运行应保存失败原因与报告材料，实际 failure=%q report=%s", state.failure, state.report)
 	}
+	for _, tc := range []struct {
+		key     string
+		started bool
+	}{
+		{"inv-1/V-C1", true},
+		{"inv-1/V-C2", true},
+		{"finalize", false},
+	} {
+		var started, finished *time.Time
+		if err := f.pool.QueryRow(ctx, `SELECT started_at, finished_at FROM work_items
+			WHERE run_id = $1::uuid AND generation = $2 AND work_key = $3`,
+			run.RunID, run.Generation, tc.key).Scan(&started, &finished); err != nil {
+			t.Fatal(err)
+		}
+		if finished == nil || (started != nil) != tc.started || (started != nil && finished.Before(*started)) {
+			t.Errorf("%s 的终态时间不符：开始 %v，结束 %v", tc.key, started, finished)
+		}
+	}
 
 	// B 用原来的 fencing_token 续租和提交新结果：都被拒绝。
 	if err := f.svc.Renew(ctx, bLease, longLease); !errors.Is(err, scanflow.ErrStaleLeaseToken) {

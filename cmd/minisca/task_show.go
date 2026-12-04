@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/impself/minisca/internal/app"
@@ -14,11 +15,7 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
-// runTaskShow 实现会话详情与源码查询。主动作六选一：默认详情、--tree
-// 分页目录、--search 文本检索、--file 分段原文、--coverage 覆盖报告、
-// --symbols 结构导航、--semgrep 本地规则线索；--symbols/--semgrep 可选
-// 搭配 --file 限定文件或目录前缀。--focus/--analyze/--deny-read 构造
-// 本次查询的读取范围。
+// --symbols、--semgrep 和 --attack-surface 可搭配 --file 限定查询路径。
 func runTaskShow(args []string) error {
 	if len(args) < 1 || !isUUIDText(args[0]) {
 		return fmt.Errorf("%w: 需要 task show <任务编号> [查询参数]", errUsage)
@@ -41,6 +38,8 @@ func runTaskShow(args []string) error {
 		symbol     = fs.String("symbol", "", "按精确符号名过滤")
 		symbolMode = fs.String("symbol-mode", "all", "导航角色：all|definitions|references")
 		semgrep    = fs.Bool("semgrep", false, "Semgrep 固定本地规则扫描")
+		rulesDir   = fs.String("rules-dir", "", "Semgrep 自定义本地规则目录（仅配合 --semgrep）")
+		surface    = fs.Bool("attack-surface", false, "以 JSON 输出 HTTP 与命令行入口清单")
 		asJSON     = fs.Bool("json", false, "以 JSON 输出 --semgrep 规则扫描结果")
 		focus      = fs.String("focus", "", "审查重点（不改变读取范围）")
 		analyze    []string
@@ -51,13 +50,19 @@ func runTaskShow(args []string) error {
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
-	readMode := *file != "" && !*symbols && !*semgrep
-	actions := countTrue(*tree, *search != "", readMode, *coverage, *symbols, *semgrep)
+	readMode := *file != "" && !*symbols && !*semgrep && !*surface
+	actions := countTrue(*tree, *search != "", readMode, *coverage, *symbols, *semgrep, *surface)
 	if actions > 1 {
-		return fmt.Errorf("%w: --tree/--search/--file/--coverage/--symbols/--semgrep 一次只能一个", errUsage)
+		return fmt.Errorf("%w: 一次只能执行一种源码查询", errUsage)
 	}
 	if *asJSON && !*semgrep {
 		return fmt.Errorf("%w: --json 仅支持配合 --semgrep 使用", errUsage)
+	}
+	if *rulesDir != "" && !*semgrep {
+		return fmt.Errorf("%w: --rules-dir 仅支持配合 --semgrep 使用", errUsage)
+	}
+	if *surface && (*limit < 1 || *limit > tools.MaxAttackSurfaceLimit) {
+		return fmt.Errorf("%w: --attack-surface 的 limit 必须在 1–%d 之间", errUsage, tools.MaxAttackSurfaceLimit)
 	}
 
 	cfg, err := config.Load()
@@ -90,7 +95,15 @@ func runTaskShow(args []string) error {
 	case *symbols:
 		return printSymbols(svc, tools.SymbolsQuery{Path: *file, Symbol: *symbol, Mode: *symbolMode, Limit: *limit})
 	case *semgrep:
-		return printSemgrep(ctx, svc, tools.SemgrepOptions{Path: *file, Limit: *limit}, *asJSON)
+		return printSemgrep(ctx, svc, tools.SemgrepOptions{Path: *file, Limit: *limit, RulesDir: *rulesDir}, *asJSON)
+	case *surface:
+		result, err := svc.AttackSurface(ctx, tools.AttackSurfaceQuery{Path: *file, Limit: *limit})
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(result)
 	case *file != "":
 		end := *endLine
 		if end == 0 {

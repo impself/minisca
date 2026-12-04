@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -53,6 +52,8 @@ type Service struct {
 		mu sync.Mutex
 		m  map[string]context.CancelFunc
 	}
+	// runWg 跟踪后台异步执行的审查任务，供服务优雅退出时等待进程回收。
+	runWg sync.WaitGroup
 }
 
 // ErrRunNotRunning 表示目标运行未处于 running 状态，不能执行手动中止。
@@ -86,6 +87,53 @@ func (s *Service) triggerRunCancel(runID string) {
 	if ctrl != nil {
 		ctrl.cancel()
 	}
+}
+
+// Shutdown 取消本进程内所有在途审查与通用对话调用，并在 ctx 期限内等待后台任务回收子进程。
+func (s *Service) Shutdown(ctx context.Context) {
+	s.runCancels.mu.Lock()
+	var runCancels []context.CancelFunc
+	for id, ctrl := range s.runCancels.m {
+		if ctrl != nil {
+			runCancels = append(runCancels, ctrl.cancel)
+		}
+		delete(s.runCancels.m, id)
+	}
+	s.runCancels.mu.Unlock()
+	for _, cancel := range runCancels {
+		cancel()
+	}
+
+	s.agentCancels.mu.Lock()
+	var agentCancels []context.CancelFunc
+	for id, cancel := range s.agentCancels.m {
+		if cancel != nil {
+			agentCancels = append(agentCancels, cancel)
+		}
+		delete(s.agentCancels.m, id)
+	}
+	s.agentCancels.mu.Unlock()
+	for _, cancel := range agentCancels {
+		cancel()
+	}
+
+	done := make(chan struct{})
+	go func() {
+		s.runWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Service) goRun(fn func()) {
+	s.runWg.Add(1)
+	go func() {
+		defer s.runWg.Done()
+		fn()
+	}()
 }
 
 func (s *Service) runControlOf(runID string) *runControl {
@@ -167,9 +215,6 @@ var ErrRunInProgress = errors.New("run already in progress")
 // ErrRunNotPaused 表示目标运行当前未处于暂停状态。
 var ErrRunNotPaused = errors.New("run is not paused")
 
-// ErrBudgetIncrementRequired 表示恢复暂停的运行需要追加预算或选择不限额度。
-var ErrBudgetIncrementRequired = errors.New("budget increment required")
-
 // ErrCheckpointMissing 表示暂停的运行缺少可恢复的检查点。
 var ErrCheckpointMissing = errors.New("checkpoint missing")
 
@@ -184,12 +229,15 @@ type TaskDetails struct {
 }
 
 type ScanInput struct {
-	Goal      string
-	Key       string
-	SkillIDs  []string
-	Scope     tools.Scope
-	MaxCalls  int
-	MaxTokens int
+	Goal       string
+	Key        string
+	SourceKind string
+	GitURL     string
+	GitRef     string
+	GitCommit  string
+	BaseTaskID string
+	SkillIDs   []string
+	Scope      tools.Scope
 }
 
 // ErrIdempotencyConflict 表示提交键已绑定不同内容（摘要不一致），拒绝新任务。
@@ -197,8 +245,25 @@ var ErrIdempotencyConflict = errors.New("idempotency key conflict")
 
 // ImportTask 保存用户原文供展示，自动执行时将所选技能指令并入 Agent 目标。
 func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInput) (ImportResult, error) {
-	taskInput := store.TaskInput{Goal: input.Goal, AnalyzePaths: input.Scope.Analyze,
-		DenyReadPaths: input.Scope.DenyRead, StartPending: s.autoRun}
+	taskInput := store.TaskInput{
+		Goal:          input.Goal,
+		SourceKind:    input.SourceKind,
+		AnalyzePaths:  input.Scope.Analyze,
+		DenyReadPaths: input.Scope.DenyRead,
+		StartPending:  s.autoRun,
+	}
+	if input.GitURL != "" {
+		taskInput.GitURL = new(input.GitURL)
+	}
+	if input.GitRef != "" {
+		taskInput.GitRef = new(input.GitRef)
+	}
+	if input.GitCommit != "" {
+		taskInput.GitCommit = new(input.GitCommit)
+	}
+	if input.BaseTaskID != "" {
+		taskInput.BaseTaskID = new(input.BaseTaskID)
+	}
 	if input.Key != "" {
 		digest, err := contentDigest(zipPath, input)
 		if err != nil {
@@ -214,8 +279,22 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 			return ImportResult{}, err
 		}
 	}
+	var baseDetails TaskDetails
+	if input.BaseTaskID != "" {
+		var berr error
+		baseDetails, berr = s.TaskDetails(ctx, input.BaseTaskID)
+		if berr != nil {
+			if errors.Is(berr, store.ErrTaskNotFound) {
+				return ImportResult{}, ErrBaseTaskNotReady
+			}
+			return ImportResult{}, berr
+		}
+		if baseDetails.Task.ImportStatus != "ready" {
+			return ImportResult{}, ErrBaseTaskNotReady
+		}
+	}
 	runInput, err := s.prepareReviewInput(ctx, store.ReviewRunInput{
-		ComposedGoal: input.Goal, MaxCalls: input.MaxCalls, MaxTokens: input.MaxTokens,
+		ComposedGoal: input.Goal,
 	}, input.SkillIDs)
 	if err != nil {
 		return ImportResult{}, err
@@ -240,19 +319,39 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 	for _, file := range snap.Files {
 		paths = append(paths, file.Path)
 	}
-	if err := input.Scope.Validate(paths); err != nil {
+	var (
+		diffSummary  *store.SnapshotDiffSummary
+		analyzePaths = input.Scope.Analyze
+	)
+	if input.BaseTaskID != "" {
+		var changed []string
+		diffSummary, changed, err = buildIncrementalDiff(ctx, baseDetails.Task, baseDetails.Files, snap, taskDir, input.GitCommit, input.Scope.DenyRead)
+		if err != nil {
+			return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+		}
+		if len(analyzePaths) == 0 {
+			analyzePaths = changed
+		}
+	}
+	effectiveScope := tools.Scope{Focus: input.Scope.Focus, Analyze: analyzePaths, DenyRead: input.Scope.DenyRead}
+	if err := effectiveScope.Validate(paths); err != nil {
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
 	}
 	sourcePath := filepath.ToSlash(filepath.Join(taskDir, "source"))
-	if err := s.Store.MarkTaskReady(ctx, task.ID, sourcePath, snap.Digest, len(snap.Files)); err != nil {
+	if err := s.Store.MarkTaskReadyWithDiff(ctx, task.ID, sourcePath, snap.Digest, len(snap.Files), analyzePaths, diffSummary); err != nil {
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
 	}
 	task.ImportStatus = "ready"
 	task.SourcePath = new(sourcePath)
 	task.SourceDigest = new(snap.Digest)
+	task.AnalyzePaths = analyzePaths
+	task.DiffSummary = diffSummary
 	if s.autoRun {
+		if diffSummary != nil {
+			runInput.ComposedGoal += formatIncrementalGoalHint(diffSummary)
+		}
 		runInput.TaskID, runInput.SnapshotDigest = task.ID, snap.Digest
-		go s.autoExecute(runInput)
+		s.goRun(func() { s.autoExecute(runInput) })
 	}
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
 }
@@ -280,19 +379,13 @@ func (s *Service) autoExecute(input store.ReviewRunInput) {
 		}
 		return
 	}
-	s.executeRun(taskID, input.ComposedGoal, runID, RunOptions{
-		MaxCalls:      input.MaxCalls,
-		MaxTokens:     input.MaxTokens,
-		PauseOnBudget: true,
-	})
+	s.executeRun(taskID, input.ComposedGoal, runID, RunOptions{})
 }
 
 type FollowUpInput struct {
 	Focus           string
 	SkillIDs        []string
 	IdempotencyKey  string
-	MaxCalls        int
-	MaxTokens       int
 	CarryContext    bool
 	BusinessContext *store.BusinessContext
 }
@@ -309,12 +402,11 @@ func (s *Service) StartFollowUpRun(ctx context.Context, taskID string, input Fol
 	if err != nil || run.Reused {
 		return run, err
 	}
-	go s.executeRun(taskID, run.Goal, run.ID, RunOptions{
-		MaxCalls:        input.MaxCalls,
-		MaxTokens:       input.MaxTokens,
-		PauseOnBudget:   true,
-		PriorFindings:   run.PriorFindings,
-		BusinessContext: input.BusinessContext,
+	s.goRun(func() {
+		s.executeRun(taskID, run.Goal, run.ID, RunOptions{
+			PriorFindings:   run.PriorFindings,
+			BusinessContext: input.BusinessContext,
+		})
 	})
 	return run, nil
 }
@@ -350,7 +442,7 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 	}
 	input, err := s.prepareReviewInput(ctx, store.ReviewRunInput{
 		TaskID: taskID, SnapshotDigest: *task.SourceDigest, Focus: request.Focus, ComposedGoal: base,
-		MaxCalls: request.MaxCalls, MaxTokens: request.MaxTokens, Idempotency: store.RunIdempotency{Key: idemKey, ContentDigest: digest},
+		Idempotency:     store.RunIdempotency{Key: idemKey, ContentDigest: digest},
 		BusinessContext: request.BusinessContext,
 	}, request.SkillIDs)
 	if err != nil {
@@ -427,10 +519,6 @@ func followUpDigest(input FollowUpInput, snapshotDigest string) string {
 		h.Write([]byte{0})
 	}
 	h.Write([]byte(snapshotDigest))
-	var budget [16]byte
-	binary.BigEndian.PutUint64(budget[:8], uint64(input.MaxCalls))
-	binary.BigEndian.PutUint64(budget[8:], uint64(input.MaxTokens))
-	h.Write(budget[:])
 	if input.CarryContext {
 		h.Write([]byte("carry"))
 	}
@@ -459,7 +547,7 @@ func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
 		s.unregisterRunCancel(runID)
 		cancel()
 	}()
-	_, _ = s.RunAgentRunWithOptions(execCtx, "agent/.venv/Scripts/python.exe",
+	_, _ = s.RunAgentRunWithOptions(execCtx, DefaultPythonPath(),
 		filepath.Join(s.DataDir, "agent-work"), taskID, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID, opts)
 }
@@ -489,12 +577,8 @@ func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.Ru
 	return res, nil
 }
 
-// ResumeRun 为暂停的运行追加预算（或解除上限），并从最新检查点恢复后台执行。
-// keepBudget 适用于手动暂停的运行：预算未必用尽，按当前额度直接继续。
-func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls, addTokens int, unlimited, keepBudget bool) (store.Run, error) {
-	if !unlimited && !keepBudget && addCalls <= 0 && addTokens <= 0 {
-		return store.Run{}, ErrBudgetIncrementRequired
-	}
+// ResumeRun 从最新检查点恢复手动暂停的运行。
+func (s *Service) ResumeRun(ctx context.Context, taskID, runID string) (store.Run, error) {
 	details, err := s.TaskDetails(ctx, taskID)
 	if err != nil {
 		return store.Run{}, err
@@ -509,20 +593,6 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 	if run.Status != "paused" {
 		return store.Run{}, ErrRunNotPaused
 	}
-	// 只有手动暂停的运行可以不追加额度：预算耗尽的运行必须追加或解除上限，
-	// 否则恢复后第一次模型请求又会因预算被拒。
-	if keepBudget && run.PauseReason != "user_paused" {
-		return store.Run{}, ErrBudgetIncrementRequired
-	}
-	// 两个上限各自独立判断：某一项确已耗尽且本次没有追加该项，就必须追加
-	// 或解除上限，否则恢复后第一次模型请求又会因预算被拒。另一项未设或
-	// 未用完不影响这个结论。
-	if !unlimited && run.MaxCalls > 0 && run.UsedCalls >= run.MaxCalls && addCalls <= 0 {
-		return store.Run{}, fmt.Errorf("%w: 调用次数已达上限，需追加次数或选择不限额度", ErrBudgetIncrementRequired)
-	}
-	if !unlimited && run.MaxTokens > 0 && run.UsedTokens >= run.MaxTokens && addTokens <= 0 {
-		return store.Run{}, fmt.Errorf("%w: Token 已达上限，需追加 Token 或选择不限额度", ErrBudgetIncrementRequired)
-	}
 	cp, err := s.Store.LatestCheckpoint(ctx, taskID, runID)
 	if err != nil {
 		if errors.Is(err, store.ErrEvidenceNotFound) {
@@ -530,7 +600,7 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 		}
 		return store.Run{}, err
 	}
-	updated, err := s.Store.ResumePausedRun(ctx, taskID, runID, addCalls, addTokens, unlimited)
+	updated, err := s.Store.ResumePausedRun(ctx, taskID, runID)
 	if err != nil {
 		if errors.Is(err, store.ErrRunNotPaused) {
 			return store.Run{}, ErrRunNotPaused
@@ -540,8 +610,6 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 		}
 		return store.Run{}, err
 	}
-	// 线索与目标分列保存：恢复后的规划与调查仍能看到线索，独立复核只拿
-	// 执行目标原文，用户原文含线索标题时也不会被误切。
 	goal := updated.ComposedGoal
 	prior := updated.PriorFindings
 	if goal == "" {
@@ -550,14 +618,13 @@ func (s *Service) ResumeRun(ctx context.Context, taskID, runID string, addCalls,
 			goal += "\n本次重点：" + updated.Focus
 		}
 	}
-	go s.executeRun(taskID, goal, runID, RunOptions{
-		MaxCalls:         updated.MaxCalls,
-		MaxTokens:        updated.MaxTokens,
-		PauseOnBudget:    true,
-		ResumeCheckpoint: cp.State,
-		ResumeReport:     updated.Report,
-		PriorFindings:    prior,
-		BusinessContext:  updated.BusinessContext,
+	s.goRun(func() {
+		s.executeRun(taskID, goal, runID, RunOptions{
+			ResumeCheckpoint: cp.State,
+			ResumeReport:     updated.Report,
+			PriorFindings:    prior,
+			BusinessContext:  updated.BusinessContext,
+		})
 	})
 	return updated, nil
 }

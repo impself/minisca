@@ -16,6 +16,8 @@ type FindingsFilter struct {
 	Verdict      string // "" | "pending" | "confirmed" | "false_positive"
 	ReviewStatus string // "" | "confirmed_both" | "disputed" | "unverified"
 	Query        string
+	Limit        int // >0 时分页截断返回条数，0 表示保持兼容返回全部
+	Offset       int
 }
 
 // FindingsSummary 统计当前作用域与项目下全部候选的分布（不受判定/复核筛选二次缩小）。
@@ -124,15 +126,18 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingsFilter) (Findin
 
 	var sqlStr string
 	if filter.Scope == "all" {
+		// 仅提取 candidates 数组片段且跳过零候选运行，避免将完整 report（含 excluded/coverage/omitted_refs）全量拉入内存。
 		sqlStr = `SELECT t.id::text, t.goal, t.project_id::text, COALESCE(p.name, ''),
-				r.id::text, r.started_at, r.status, r.report
+				r.id::text, r.started_at, r.status, r.report->'candidates'
 			FROM review_runs r
 			JOIN tasks t ON t.id = r.task_id
 			LEFT JOIN projects p ON p.id = t.project_id
 			WHERE ` + whereSQL + `
+			  AND jsonb_typeof(r.report->'candidates') = 'array'
+			  AND jsonb_array_length(r.report->'candidates') > 0
 			ORDER BY r.started_at DESC, r.id DESC`
 	} else {
-		sqlStr = `SELECT scan_id, goal, project_id, project_name, run_id, started_at, run_status, report
+		sqlStr = `SELECT scan_id, goal, project_id, project_name, run_id, started_at, run_status, candidates
 			FROM (
 				SELECT DISTINCT ON (t.id)
 					t.id::text AS scan_id,
@@ -142,13 +147,15 @@ func (s *Store) ListFindings(ctx context.Context, filter FindingsFilter) (Findin
 					r.id::text AS run_id,
 					r.started_at AS started_at,
 					r.status AS run_status,
-					r.report AS report
+					r.report->'candidates' AS candidates
 				FROM tasks t
 				LEFT JOIN projects p ON p.id = t.project_id
 				JOIN review_runs r ON r.task_id = t.id
 				WHERE ` + whereSQL + `
 				ORDER BY t.id, r.started_at DESC, r.id DESC
 			) latest
+			WHERE jsonb_typeof(candidates) = 'array'
+			  AND jsonb_array_length(candidates) > 0
 			ORDER BY started_at DESC, run_id DESC`
 	}
 
@@ -209,9 +216,14 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 		if len(run.ReportJSON) == 0 {
 			continue
 		}
-		var doc rawCandidateDoc
-		if err := json.Unmarshal(run.ReportJSON, &doc); err != nil {
-			continue
+		var candidates []rawCandidate
+		if err := json.Unmarshal(run.ReportJSON, &candidates); err != nil {
+			// 兼容直接传入完整 report JSON 的单元测试或调用方。
+			var doc rawCandidateDoc
+			if err2 := json.Unmarshal(run.ReportJSON, &doc); err2 != nil {
+				continue
+			}
+			candidates = doc.Candidates
 		}
 		projectName := run.ProjectName
 		if projectName == "" {
@@ -222,7 +234,7 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 			}
 		}
 
-		for idx, c := range doc.Candidates {
+		for idx, c := range candidates {
 			startLine := c.Location.Start
 			if startLine == 0 && c.Start > 0 {
 				startLine = c.Start
@@ -322,5 +334,15 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 		}
 	}
 
+	if filter.Offset > 0 {
+		if filter.Offset >= len(out.Findings) {
+			out.Findings = []FindingItem{}
+		} else {
+			out.Findings = out.Findings[filter.Offset:]
+		}
+	}
+	if filter.Limit > 0 && len(out.Findings) > filter.Limit {
+		out.Findings = out.Findings[:filter.Limit]
+	}
 	return out
 }

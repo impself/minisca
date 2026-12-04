@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +23,29 @@ var ErrDuplicateTaskKey = errors.New("duplicate task idempotency key")
 // ErrTaskRunning 表示任务正在导入或有运行处于 running 状态，暂不允许删除。
 var ErrTaskRunning = errors.New("task is importing or running")
 
+// AffectedEntrypoint 是增量变更文件命中的攻击面入口摘要。
+type AffectedEntrypoint struct {
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	Method        string `json:"method,omitempty"`
+	Route         string `json:"route"`
+	HandlerSymbol string `json:"handler_symbol,omitempty"`
+	Path          string `json:"path"`
+	Start         int    `json:"start"`
+	End           int    `json:"end"`
+}
+
+// SnapshotDiffSummary 记录相对于基线任务的确定性文件变更与受影响入口。
+type SnapshotDiffSummary struct {
+	BaseTaskID          string               `json:"base_task_id"`
+	BaseCommit          string               `json:"base_commit,omitempty"`
+	HeadCommit          string               `json:"head_commit,omitempty"`
+	Added               []string             `json:"added"`
+	Modified            []string             `json:"modified"`
+	Deleted             []string             `json:"deleted"`
+	AffectedEntrypoints []AffectedEntrypoint `json:"affected_entrypoints,omitempty"`
+}
+
 // Task 对应 tasks 表。ID 为 uuid 字符串（服务端 uuidv7()
 // 生成、时间有序），Go 侧统一用 string 承载，SQL 里以显式 cast 往来。
 // SourcePath/SourceDigest/ImportError 用指针表达 NULL：importing 阶段均为 nil。
@@ -29,6 +53,12 @@ type Task struct {
 	ID                  string
 	Goal                string
 	ImportStatus        string
+	SourceKind          string
+	GitURL              *string
+	GitRef              *string
+	GitCommit           *string
+	BaseTaskID          *string
+	DiffSummary         *SnapshotDiffSummary
 	SourcePath          *string
 	SourceDigest        *string
 	ImportError         *string
@@ -45,6 +75,11 @@ type Task struct {
 
 type TaskInput struct {
 	Goal           string
+	SourceKind     string
+	GitURL         *string
+	GitRef         *string
+	GitCommit      *string
+	BaseTaskID     *string
 	IdempotencyKey *string
 	ContentDigest  *string
 	AnalyzePaths   []string
@@ -52,7 +87,8 @@ type TaskInput struct {
 	StartPending   bool
 }
 
-const taskColumns = `id::text, goal, import_status, source_path, source_digest, import_error,
+const taskColumns = `id::text, goal, import_status, source_kind, git_url, git_ref, git_commit,
+	base_task_id::text, diff_summary, source_path, source_digest, import_error,
 	idempotency_key, content_digest, project_id::text, created_at, analyze_paths, deny_read_paths`
 
 // CreateTask 插入一条 importing 状态的 Task 并在同一事务写入 import.started
@@ -67,11 +103,17 @@ func (s *Store) CreateTask(ctx context.Context, input TaskInput) (Task, error) {
 	}
 	defer tx.Rollback(ctx)
 
+	sourceKind := input.SourceKind
+	if sourceKind == "" {
+		sourceKind = "zip"
+	}
 	row := tx.QueryRow(ctx,
-		`INSERT INTO tasks (goal, import_status, idempotency_key, content_digest, analyze_paths, deny_read_paths, start_pending)
-		 VALUES ($1, 'importing', $2, $3, COALESCE($4::text[], '{}'), COALESCE($5::text[], '{}'), $6)
+		`INSERT INTO tasks (goal, import_status, source_kind, git_url, git_ref, git_commit, base_task_id,
+		                    idempotency_key, content_digest, analyze_paths, deny_read_paths, start_pending)
+		 VALUES ($1, 'importing', $2, $3, $4, $5, $6::uuid, $7, $8, COALESCE($9::text[], '{}'), COALESCE($10::text[], '{}'), $11)
 		 RETURNING `+taskColumns,
-		input.Goal, input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending,
+		input.Goal, sourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID,
+		input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending,
 	)
 	task, err := scanTask(row)
 	var pgErr *pgconn.PgError
@@ -108,17 +150,34 @@ func (s *Store) GetTaskByIdempotencyKey(ctx context.Context, key string) (Task, 
 // UPDATE 取得 tasks 行排他锁后分配事件序号。影响行数为 0 说明任务不处于
 // importing（重复提交或已失败），立即报错，防止覆盖 failed 的失败原因。
 func (s *Store) MarkTaskReady(ctx context.Context, id string, sourcePath, digest string, fileCount int) error {
+	return s.MarkTaskReadyWithDiff(ctx, id, sourcePath, digest, fileCount, nil, nil)
+}
+
+// MarkTaskReadyWithDiff 在 MarkTaskReady 同一事务内可选写入增量分析路径与快照差异摘要。
+func (s *Store) MarkTaskReadyWithDiff(ctx context.Context, id, sourcePath, digest string, fileCount int, analyzePaths []string, diff *SnapshotDiffSummary) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin mark ready: %w", err)
 	}
 	defer tx.Rollback(ctx)
 
+	var diffJSON []byte
+	if diff != nil {
+		diffJSON, err = json.Marshal(diff)
+		if err != nil {
+			return fmt.Errorf("marshal diff summary: %w", err)
+		}
+	}
+
 	tag, err := tx.Exec(ctx,
 		`UPDATE tasks
-		 SET import_status = 'ready', source_path = $2, source_digest = $3
+		 SET import_status = 'ready',
+		     source_path = $2,
+		     source_digest = $3,
+		     analyze_paths = COALESCE($4::text[], analyze_paths),
+		     diff_summary = COALESCE($5::jsonb, diff_summary)
 		 WHERE id = $1::uuid AND import_status = 'importing'`,
-		id, sourcePath, digest,
+		id, sourcePath, digest, analyzePaths, diffJSON,
 	)
 	if err != nil {
 		return fmt.Errorf("mark task %s ready: %w", id, err)
@@ -271,8 +330,12 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 	tasks := []Task{}
 	for rows.Next() {
 		var t Task
-		if err := rows.Scan(append(taskDest(&t), &t.HasRunningRun, &t.HasPausedRun, &t.PendingVerdictCount)...); err != nil {
+		var diffRaw []byte
+		if err := rows.Scan(append(taskDest(&t, &diffRaw), &t.HasRunningRun, &t.HasPausedRun, &t.PendingVerdictCount)...); err != nil {
 			return nil, 0, fmt.Errorf("scan task page: %w", err)
+		}
+		if err := decodeTaskDiff(&t, diffRaw); err != nil {
+			return nil, 0, err
 		}
 		tasks = append(tasks, t)
 	}
@@ -282,11 +345,24 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 	return tasks, total, nil
 }
 
-func taskDest(t *Task) []any {
+func taskDest(t *Task, diffRaw *[]byte) []any {
 	return []any{
-		&t.ID, &t.Goal, &t.ImportStatus, &t.SourcePath, &t.SourceDigest, &t.ImportError,
+		&t.ID, &t.Goal, &t.ImportStatus, &t.SourceKind, &t.GitURL, &t.GitRef, &t.GitCommit,
+		&t.BaseTaskID, diffRaw, &t.SourcePath, &t.SourceDigest, &t.ImportError,
 		&t.IdempotencyKey, &t.ContentDigest, &t.ProjectID, &t.CreatedAt, &t.AnalyzePaths, &t.DenyReadPaths,
 	}
+}
+
+func decodeTaskDiff(t *Task, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var diff SnapshotDiffSummary
+	if err := json.Unmarshal(raw, &diff); err != nil {
+		return fmt.Errorf("decode task diff_summary: %w", err)
+	}
+	t.DiffSummary = &diff
+	return nil
 }
 
 // scanTask 把 tasks 的 SELECT 列序映射到 Task 字段。SELECT 与此处任一侧
@@ -295,8 +371,12 @@ func scanTask(row interface {
 	Scan(dest ...any) error
 }) (Task, error) {
 	var t Task
-	if err := row.Scan(taskDest(&t)...); err != nil {
+	var diffRaw []byte
+	if err := row.Scan(taskDest(&t, &diffRaw)...); err != nil {
 		return Task{}, fmt.Errorf("scan task: %w", err)
+	}
+	if err := decodeTaskDiff(&t, diffRaw); err != nil {
+		return Task{}, err
 	}
 	return t, nil
 }

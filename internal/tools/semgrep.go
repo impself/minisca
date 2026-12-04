@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	SemgrepRulesVersion    = "minisca-semgrep-v2.0"
+	SemgrepRulesVersion    = "minisca-semgrep-v3.0"
 	DefaultSemgrepRulesDir = "rules/semgrep"
 	DefaultSemgrepLimit    = 50
 	MaxSemgrepLimit        = 200
@@ -251,20 +251,21 @@ func extractSemgrepCWE(meta map[string]any) string {
 
 func probeSemgrepVersion(ctx context.Context, opts SemgrepOptions, driver string) (string, error) {
 	var cacheKey string
-	var buildCmd func(context.Context) (*exec.Cmd, error)
+	var buildCmd func(context.Context) (*exec.Cmd, func(), error)
 
 	if driver == "wsl" {
 		distro := strings.TrimSpace(opts.WSLDistro)
 		cacheKey = "wsl:" + distro
-		buildCmd = func(tctx context.Context) (*exec.Cmd, error) {
+		buildCmd = func(tctx context.Context) (*exec.Cmd, func(), error) {
 			args := []string{}
 			if distro != "" {
 				args = append(args, "-d", distro)
 			}
 			args = append(args, "--", "semgrep", "--version")
 			cmd := exec.CommandContext(tctx, "wsl", args...)
-			cmd.Env = semgrepChildEnv()
-			return cmd, nil
+			env, cleanup := semgrepChildEnv()
+			cmd.Env = env
+			return cmd, cleanup, nil
 		}
 	} else {
 		bin, err := resolveSemgrepBin(opts)
@@ -272,10 +273,11 @@ func probeSemgrepVersion(ctx context.Context, opts SemgrepOptions, driver string
 			return "", err
 		}
 		cacheKey = "native:" + bin
-		buildCmd = func(tctx context.Context) (*exec.Cmd, error) {
+		buildCmd = func(tctx context.Context) (*exec.Cmd, func(), error) {
 			cmd := exec.CommandContext(tctx, bin, "--version")
-			cmd.Env = semgrepChildEnv()
-			return cmd, nil
+			env, cleanup := semgrepChildEnv()
+			cmd.Env = env
+			return cmd, cleanup, nil
 		}
 	}
 
@@ -289,10 +291,11 @@ func probeSemgrepVersion(ctx context.Context, opts SemgrepOptions, driver string
 	// Windows 并发冷启动 Python 包装的 semgrep --version 可能超过 5s，放宽至 15s（成功后走内存缓存）。
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd, err := buildCmd(tctx)
+	cmd, cleanup, err := buildCmd(tctx)
 	if err != nil {
 		return "", err
 	}
+	defer cleanup()
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -374,15 +377,16 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 			res.UnsupportedFiles++
 			continue
 		}
-		lines, err := s.readLines(entry)
-		if err != nil {
+		if _, err := s.readVerifiedBytes(entry); err != nil {
 			if errors.Is(err, ErrNotText) {
 				res.UnsupportedFiles++
 				continue
 			}
 			return SemgrepResult{}, err
 		}
-		fileLines[entry.Path] = lines
+		// 仅登记允许扫描的路径占位，不在扫描前把所有文件全文驻留内存；
+		// 命中 finding 时再按需懒读目标文件取单行片段。
+		fileLines[entry.Path] = nil
 		scanEntries = append(scanEntries, entry)
 	}
 	res.ScannedFiles = len(scanEntries)
@@ -449,6 +453,14 @@ func (s *Service) applySemgrepJSON(res *SemgrepResult, stdout []byte, fileLines 
 		if len(res.Findings) >= limit {
 			res.Truncated = true
 			continue
+		}
+		if lines == nil {
+			if entry, exists := s.byPath[rel]; exists {
+				if loaded, err := s.readLines(entry); err == nil {
+					lines = loaded
+					fileLines[rel] = loaded
+				}
+			}
 		}
 		snippet := ""
 		if item.Start.Line >= 1 && item.Start.Line <= len(lines) {
@@ -566,6 +578,30 @@ func collectSemgrepRuleFiles(dir string) ([]string, string, error) {
 	return paths, hex.EncodeToString(h.Sum(nil)), nil
 }
 
+var semgrepSem = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)/2))
+
+const (
+	maxSemgrepStdoutBytes = 32 << 20
+	maxSemgrepStderrBytes = 4 << 20
+)
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	remain := l.max - l.buf.Len()
+	if remain > 0 {
+		if len(p) > remain {
+			_, _ = l.buf.Write(p[:remain])
+		} else {
+			_, _ = l.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
 func resolveSemgrepBin(opts SemgrepOptions) (string, error) {
 	if opts.BinPath != "" {
 		return opts.BinPath, nil
@@ -576,16 +612,16 @@ func resolveSemgrepBin(opts SemgrepOptions) (string, error) {
 	if p, err := exec.LookPath("semgrep"); err == nil {
 		return p, nil
 	}
-	if runtime.GOOS == "windows" {
-		fallback := `D:\conda\Scripts\semgrep.exe`
-		if _, err := os.Stat(fallback); err == nil {
-			return fallback, nil
-		}
-	}
-	return "", errors.New("未找到 semgrep 可执行文件")
+	return "", errors.New("未找到 semgrep 可执行文件（请加入 PATH 或设置 MINISCA_SEMGREP_BIN）")
 }
 
 func runSemgrepProcess(ctx context.Context, snapDir string, opts SemgrepOptions, ruleFiles []string, entries []workspace.FileEntry) ([]byte, []byte, error) {
+	select {
+	case semgrepSem <- struct{}{}:
+		defer func() { <-semgrepSem }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
 	driver := strings.ToLower(strings.TrimSpace(opts.Driver))
 	if driver == "" {
 		driver = strings.ToLower(strings.TrimSpace(os.Getenv("MINISCA_SEMGREP_DRIVER")))
@@ -605,14 +641,17 @@ func runSemgrepProcess(ctx context.Context, snapDir string, opts SemgrepOptions,
 	for _, e := range entries {
 		args = append(args, filepath.FromSlash(e.Path))
 	}
+	env, cleanup := semgrepChildEnv()
+	defer cleanup()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = snapDir
-	cmd.Env = semgrepChildEnv()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Env = env
+	stdout := &limitedBuffer{max: maxSemgrepStdoutBytes}
+	stderr := &limitedBuffer{max: maxSemgrepStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err = cmd.Run()
-	return stdout.Bytes(), stderr.Bytes(), err
+	return stdout.buf.Bytes(), stderr.buf.Bytes(), err
 }
 
 func runSemgrepWSL(ctx context.Context, snapDir, distro string, ruleFiles []string, entries []workspace.FileEntry) ([]byte, []byte, error) {
@@ -635,13 +674,16 @@ func runSemgrepWSL(ctx context.Context, snapDir, distro string, ruleFiles []stri
 	for _, e := range entries {
 		args = append(args, e.Path)
 	}
+	env, cleanup := semgrepChildEnv()
+	defer cleanup()
 	cmd := exec.CommandContext(ctx, "wsl", args...)
-	cmd.Env = semgrepChildEnv()
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.Env = env
+	stdout := &limitedBuffer{max: maxSemgrepStdoutBytes}
+	stderr := &limitedBuffer{max: maxSemgrepStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
-	return stdout.Bytes(), stderr.Bytes(), err
+	return stdout.buf.Bytes(), stderr.buf.Bytes(), err
 }
 
 func windowsToWSLPath(p string) string {
@@ -657,31 +699,58 @@ func windowsToWSLPath(p string) string {
 	return slashed
 }
 
-// semgrepChildEnv 过滤平台敏感环境变量，固定启用 UTF-8、离线指标关闭及独立设置文件。
-func semgrepChildEnv() []string {
-	forbidden := []string{"MINISCA_API", "MINISCA_PG", "PGPASSWORD", "AWS_", "OPENAI_", "ANTHROPIC_", "SEMGREP_"}
+var semgrepAllowedEnvKeys = map[string]bool{
+	"PATH":          true,
+	"PATHEXT":       true,
+	"HOME":          true,
+	"USERPROFILE":   true,
+	"HOMEDRIVE":     true,
+	"HOMEPATH":      true,
+	"SYSTEMROOT":    true,
+	"SYSTEMDRIVE":   true,
+	"WINDIR":        true,
+	"COMSPEC":       true,
+	"TEMP":          true,
+	"TMP":           true,
+	"TMPDIR":        true,
+	"APPDATA":       true,
+	"LOCALAPPDATA":  true,
+	"LANG":          true,
+	"LC_ALL":        true,
+	"LC_CTYPE":      true,
+	"SSL_CERT_FILE": true,
+	"SSL_CERT_DIR":  true,
+	"CONDA_PREFIX":  true,
+}
+
+// semgrepChildEnv 仅按严格白名单透传运行必需的系统环境变量，阻断所有平台密钥、
+// 网关令牌与数据库凭据进入子进程，并为每次调用分配独立临时 settings 文件。
+func semgrepChildEnv() ([]string, func()) {
 	var env []string
 	for _, kv := range os.Environ() {
-		upper := strings.ToUpper(kv)
-		skip := false
-		for _, p := range forbidden {
-			if strings.HasPrefix(upper, p) {
-				skip = true
-				break
-			}
+		key, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
 		}
-		if !skip {
+		if semgrepAllowedEnvKeys[strings.ToUpper(key)] {
 			env = append(env, kv)
 		}
 	}
+	tmpDir, err := os.MkdirTemp("", "minisca-semgrep-*")
+	cleanup := func() {}
 	settings := filepath.Join(os.TempDir(), "minisca-semgrep-settings.yml")
-	return append(env,
+	if err == nil {
+		settings = filepath.Join(tmpDir, "settings.yml")
+		cleanup = func() { _ = os.RemoveAll(tmpDir) }
+	}
+	env = append(env,
 		"SEMGREP_SEND_METRICS=off",
 		"SEMGREP_ENABLE_VERSION_CHECK=0",
 		"SEMGREP_SETTINGS_FILE="+settings,
 		"PYTHONUTF8=1",
 		"PYTHONIOENCODING=utf-8",
 	)
+	return env, cleanup
 }
 
 func normalizeSemgrepPath(snapDir, rawPath string) string {

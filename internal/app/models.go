@@ -82,6 +82,9 @@ func (s *Service) buildClientFromProfile(profile store.ModelProfile) (*llm.Clien
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil, config.LLMConfig{}, errors.New("未配置 Base URL，且服务端未设置默认地址")
 	}
+	if err := llm.ValidateBaseURL(cfg.BaseURL); err != nil {
+		return nil, config.LLMConfig{}, errors.New("Base URL 不受允许：仅支持 http/https 且禁止访问云元数据或未白名单私网地址")
+	}
 	if strings.TrimSpace(cfg.APIKey) == "" {
 		return nil, config.LLMConfig{}, errors.New("未配置 API Key，且服务端未设置默认密钥")
 	}

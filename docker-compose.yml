@@ -51,7 +51,7 @@ services:
       POSTGRES_DB: minisca
       WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?set WORKER_DB_PASSWORD in .env (must differ from POSTGRES_PASSWORD)}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       # postgres:18 的 PGDATA 位于 /var/lib/postgresql/18/docker，镜像声明卷为
       # /var/lib/postgresql；挂到旧路径 /var/lib/postgresql/data 会生成匿名卷。

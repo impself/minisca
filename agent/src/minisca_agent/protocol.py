@@ -29,6 +29,7 @@ class Channel:
         self._identity: dict[str, str] = {}
         self._pending: dict[str, QueueSlot] = {}
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()
         self._closed = False
 
     def bind_identity(self, start_message: dict) -> None:
@@ -63,8 +64,10 @@ class Channel:
 
     def _write(self, message: dict) -> None:
         envelope = {"protocol_version": PROTOCOL_VERSION, **message}
-        sys.stdout.write(json.dumps(envelope, ensure_ascii=False) + "\n")
-        sys.stdout.flush()
+        line = json.dumps(envelope, ensure_ascii=False) + "\n"
+        with self._write_lock:
+            sys.stdout.write(line)
+            sys.stdout.flush()
 
     def reply(self, request: dict, type_: str, **fields) -> None:
         """对 Go 下发的消息回一条应答（沿用其 request_id 与身份）。"""

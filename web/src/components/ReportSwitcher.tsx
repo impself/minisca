@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { Alert, App as AntApp, Button, Collapse, Dropdown, Empty, Input, Skeleton, Switch, Tabs, Tooltip } from 'antd';
 import {
   DownloadOutlined,
@@ -31,6 +31,7 @@ import {
   runStatusView,
 } from '../status';
 import { CopyButton } from './CopyButton';
+import { AttackSurfacePanel } from './AttackSurfacePanel';
 import { SnapshotCodeViewer } from './EvidenceCode';
 import { StatusChip } from './StatusChip';
 import {
@@ -61,6 +62,7 @@ interface ReportSwitcherProps {
   onPrefillFollowUp?: (text: string) => void;
   onStartBusinessReview?: () => void;
   businessReviewBlocked?: boolean;
+  onSkillSaved?: () => void;
 }
 
 // SnapshotBrowserPane 渲染当前快照的文件树与只读源码视图，叠加覆盖状态与候选标记。
@@ -274,7 +276,7 @@ export function SnapshotBrowserPane({
 
 // ReportSwitcher 是右栏多模态审查画布的主体容器：
 // 同一份持久报告支撑分诊清单、源码浏览、证据图谱、多轮对比、调用账本与人工标注。
-export function ReportSwitcher({
+export const ReportSwitcher = memo(function ReportSwitcher({
   scanId,
   runId,
   goal,
@@ -289,6 +291,7 @@ export function ReportSwitcher({
   onPrefillFollowUp,
   onStartBusinessReview,
   businessReviewBlocked = false,
+  onSkillSaved,
 }: ReportSwitcherProps) {
   const [report, setReport] = useState<RunReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -361,6 +364,8 @@ export function ReportSwitcher({
   const rep = run.report;
   const currentRun = runs.find((item) => item.id === runId);
   const workItems = currentRun?.work_items ?? [];
+  const workEdges = currentRun?.work_edges ?? [];
+  const stageTimings = currentRun?.stage_timings ?? [];
   const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
 
   if (!rep) {
@@ -445,8 +450,13 @@ export function ReportSwitcher({
                     <ExecutionTimeline
                       events={events}
                       workItems={workItems}
+                      workEdges={workEdges}
+                      stageTimings={stageTimings}
+                      scanId={scanId}
+                      runId={runId}
                       generation={run.generation}
                       controlState={run.control_state}
+                      onInspectTarget={setTarget}
                     />
                   </div>
                   <RunPanel report={report} runs={runs} />
@@ -559,6 +569,7 @@ export function ReportSwitcher({
               activeTarget={currentTarget}
               onInspectTarget={setTarget}
               onPrefillFollowUp={onPrefillFollowUp}
+              onSkillSaved={onSkillSaved}
             />
           </div>
           {currentTarget && (
@@ -591,6 +602,18 @@ export function ReportSwitcher({
             }
             onSelectPath={(path) => setTarget({ path })}
           />
+          {rep.attack_surface && (
+            <div className="ms-canvas-coverage-drawer">
+              <AttackSurfacePanel
+                inventory={rep.attack_surface}
+                onInspect={({ path, start, end }) => {
+                  setTarget({ path, start, end });
+                  setTab('list');
+                }}
+                onPrefillFollowUp={onPrefillFollowUp}
+              />
+            </div>
+          )}
           {coverageFiles.length > 0 && (
             <div className="ms-canvas-coverage-drawer">
               <CoverageTable files={coverageFiles} />
@@ -641,8 +664,16 @@ export function ReportSwitcher({
                   <ExecutionTimeline
                     events={events}
                     workItems={workItems}
+                    workEdges={workEdges}
+                    stageTimings={stageTimings}
+                    scanId={scanId}
+                    runId={runId}
                     generation={run.generation}
                     controlState={run.control_state}
+                    onInspectTarget={(next) => {
+                      setTarget(next);
+                      setTab('list');
+                    }}
                   />
                 ),
               },
@@ -712,7 +743,7 @@ export function ReportSwitcher({
       />
     </div>
   );
-}
+});
 
 // CoverageTable 逐文件覆盖状态表。
 function CoverageTable({ files }: { files: CoverageFile[] }) {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/impself/minisca/internal/workspace"
@@ -580,5 +581,47 @@ func TestCorruptedCoverageStopsService(t *testing.T) {
 	raw, err := os.ReadFile(covPath)
 	if err != nil || string(raw) != "{ not json" {
 		t.Fatalf("损坏文件不应被改写: %q %v", raw, err)
+	}
+}
+
+func TestConcurrentReadAndCoverageAtomicSave(t *testing.T) {
+	covPath := filepath.Join(t.TempDir(), "coverage.json")
+	files := map[string]string{
+		"a.go": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+		"b.go": "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n",
+	}
+	svc := newTestServiceAt(t, files, Scope{}, covPath)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, 32)
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			target := "a.go"
+			if id%2 == 1 {
+				target = "b.go"
+			}
+			for i := 1; i <= 10; i++ {
+				if _, err := svc.Read(target, i, i); err != nil {
+					errCh <- err
+					return
+				}
+				_ = svc.Coverage().Report()
+				_ = svc.VerifyRef(target, i, i)
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent read failed: %v", err)
+	}
+	loaded, err := LoadCoverage(covPath)
+	if err != nil {
+		t.Fatalf("coverage.json corrupted after concurrent writes: %v", err)
+	}
+	if len(loaded.Files["a.go"].Ranges) == 0 || len(loaded.Files["b.go"].Ranges) == 0 {
+		t.Fatalf("expected non-empty coverage ranges: %+v", loaded.Files)
 	}
 }

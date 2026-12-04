@@ -46,6 +46,9 @@ func (s *Store) CancelRunReport(ctx context.Context, scanID, runID string) (RunR
 	}
 	defer tx.Rollback(ctx)
 
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM tasks WHERE id = $1::uuid FOR NO KEY UPDATE`, scanID); err != nil {
+		return RunReportResult{}, err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE review_runs SET control_state = 'cancelled'
 		WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'running'
 		  AND NOT EXISTS (SELECT 1 FROM work_items WHERE run_id = review_runs.id)`, runID, scanID)
@@ -152,28 +155,31 @@ func (s *Store) PauseRunReport(ctx context.Context, runID, pauseReason string, r
 	return RunReportResult{Status: "paused", Report: report}, nil
 }
 
-// ResumePausedRun 将处于 paused 状态的运行追加预算并原子恢复为 running，写入 run.resumed 事件。
-func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCalls, addTokens int, unlimited bool) (Run, error) {
+// ResumePausedRun 将处于 paused 状态的运行原子恢复为 running，写入 run.resumed 事件。
+func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string) (Run, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Run{}, err
 	}
 	defer tx.Rollback(ctx)
 
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM tasks WHERE id = $1::uuid FOR NO KEY UPDATE`, scanID); err != nil {
+		return Run{}, err
+	}
 	var updated Run
 	err = tx.QueryRow(ctx,
 		`UPDATE review_runs
 		 SET status = 'running', control_state = 'active', generation = generation + 1,
 		     pause_reason = '',
 		     failure = NULL,
-		     max_calls = CASE WHEN $3 THEN 0 WHEN max_calls > 0 THEN max_calls + $4 ELSE 0 END,
-		     max_tokens = CASE WHEN $3 THEN 0 WHEN max_tokens > 0 THEN max_tokens + $5 ELSE 0 END
+		     max_calls = 0,
+		     max_tokens = 0
 		 WHERE id = $1::uuid AND task_id = $2::uuid AND status = 'paused'
 		   AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = review_runs.id)
 		 RETURNING id::text, status, focus, max_calls, max_tokens, pause_reason,
 		           composed_goal, prior_findings, business_context, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
 		           started_at, finished_at, generation, control_state`,
-		runID, scanID, unlimited, addCalls, addTokens,
+		runID, scanID,
 	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
 		&updated.ComposedGoal, &updated.PriorFindings, &updated.BusinessContext, &updated.SnapshotDigest, &updated.Model, &updated.Report,
 		&updated.StartedAt, &updated.FinishedAt, &updated.Generation, &updated.ControlState)
@@ -189,10 +195,8 @@ func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string, addCa
 	}
 
 	if err := emitEvent(ctx, tx, scanID, "run.resumed", map[string]any{
-		"run_id":     runID,
-		"status":     "running",
-		"max_calls":  updated.MaxCalls,
-		"max_tokens": updated.MaxTokens,
+		"run_id": runID,
+		"status": "running",
 	}); err != nil {
 		return Run{}, err
 	}
@@ -210,6 +214,9 @@ func (s *Store) FinalizePausedRun(ctx context.Context, scanID, runID string) (Ru
 	}
 	defer tx.Rollback(ctx)
 
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM tasks WHERE id = $1::uuid FOR NO KEY UPDATE`, scanID); err != nil {
+		return RunReportResult{}, err
+	}
 	var report []byte
 	err = tx.QueryRow(ctx,
 		`UPDATE review_runs

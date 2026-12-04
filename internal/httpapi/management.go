@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
 )
 
@@ -20,11 +21,27 @@ const (
 	maxBaseURLRunes     = 500
 	maxTimeoutSeconds   = 600
 	smallJSONBodyBytes  = 1 << 16
+	jsonBodyBytes       = 2 << 20
+	skillImportBytes    = 12 << 20
 )
 
 func limitSmallBody() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, smallJSONBodyBytes)
+		c.Next()
+	}
+}
+
+func limitJSONBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, jsonBodyBytes)
+		c.Next()
+	}
+}
+
+func limitSkillImportBody() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, skillImportBytes)
 		c.Next()
 	}
 }
@@ -189,6 +206,12 @@ func parseModelProfileBody(c *gin.Context, isUpdate bool) (parsedModelProfile, b
 		in.TimeoutSeconds < 0 || in.TimeoutSeconds > maxTimeoutSeconds {
 		respondError(c, http.StatusBadRequest, "invalid_profile", "模型配置字段非法或超过长度限制")
 		return parsedModelProfile{}, false
+	}
+	if in.BaseURL != "" {
+		if err := llm.ValidateBaseURL(in.BaseURL); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_base_url", "Base URL 不受允许：仅支持 http/https 且禁止访问云元数据或未白名单私网地址")
+			return parsedModelProfile{}, false
+		}
 	}
 	return parsedModelProfile{
 		input:       in,
@@ -360,6 +383,12 @@ func (a api) testModelConnection(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_profile", "测试参数非法或超过长度限制")
 		return
 	}
+	if trimmedURL := strings.TrimSpace(body.BaseURL); trimmedURL != "" {
+		if err := llm.ValidateBaseURL(trimmedURL); err != nil {
+			respondError(c, http.StatusBadRequest, "invalid_base_url", "Base URL 不受允许：仅支持 http/https 且禁止访问云元数据或未白名单私网地址")
+			return
+		}
+	}
 	res := a.svc.TestModelConnection(c.Request.Context(), app.TestModelConnectionInput{
 		ProfileID:      profileID,
 		Provider:       strings.TrimSpace(body.Provider),
@@ -389,7 +418,7 @@ func (a api) deleteModelProfile(c *gin.Context) {
 }
 
 func (a api) setAgentSessionProject(c *gin.Context) {
-	a.setProjectRef(c, "session_id", "invalid_session_id", "会话编号须为 36 位 UUID",
+	a.setProjectRef(c, "id", "invalid_session_id", "会话编号须为 36 位 UUID",
 		a.svc.Store.SetAgentSessionProject, "session_not_found", "会话不存在")
 }
 

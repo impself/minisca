@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,11 +26,7 @@ import (
 func workerCommand(args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	id := fs.String("id", "", "Worker 编号，默认生成唯一编号")
-	pythonPath := "agent/.venv/bin/python"
-	if runtime.GOOS == "windows" {
-		pythonPath = "agent/.venv/Scripts/python.exe"
-	}
-	python := fs.String("python", pythonPath, "uv 环境的固定 Python 解释器")
+	python := fs.String("python", app.DefaultPythonPath(), "uv 环境的固定 Python 解释器")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

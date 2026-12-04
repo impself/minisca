@@ -26,7 +26,7 @@ class ContextSelectorTest(unittest.TestCase):
 
         res = select_materials(
             "检查鉴权",
-            round_remaining=2,
+            current_round=2,
             read_spans=[{"path": "server.go", "start": 1, "end": 10, "role": "primary", "evidence_id": "e1"}],
             log_entries=[long_other, def_entry, read_entry],
             handoff={"work_id": "W1", "open_question": "核查 Handler 鉴权"},
@@ -50,7 +50,7 @@ class ContextSelectorTest(unittest.TestCase):
             "\n".join(f"{i:>6}\tcode line" for i in range(1, 121))
         res = select_materials(
             "检查注入",
-            round_remaining=2,
+            current_round=2,
             read_spans=[{"path": "a.go", "start": 1, "end": 120, "role": "primary", "evidence_id": "e-new"}],
             log_entries=[older, newer],
         )
@@ -71,7 +71,7 @@ class ContextSelectorTest(unittest.TestCase):
             "\n".join(f"{i:>6}\tL{i}" for i in range(2, 5))
         res = select_materials(
             "检查注入",
-            round_remaining=2,
+            current_round=2,
             read_spans=[{"path": "a.go", "start": 1, "end": 3, "role": "primary", "evidence_id": "e1"},
                         {"path": "a.go", "start": 2, "end": 4, "role": "primary", "evidence_id": "e2"}],
             log_entries=[r1, r2],
@@ -94,7 +94,7 @@ class ContextSelectorTest(unittest.TestCase):
             "\n".join(f"{i:>6}\t Vulnerable(source) // pass" for i in range(1, 121))
         res = select_materials(
             long_goal,
-            round_remaining=4,
+            current_round=4,
             read_spans=[{"path": "a.go", "start": 1, "end": 120, "role": "primary", "evidence_id": "e1"}],
             log_entries=[big_read],
             max_context_tokens=1024,  # 1024 - 5200 预留 → 预算触底 256
@@ -102,3 +102,29 @@ class ContextSelectorTest(unittest.TestCase):
         self.assertLessEqual(res["estimated_tokens"], res["token_budget"])
         self.assertGreater(len(res["materials"]), 0)
         self.assertTrue(all(o["reason"] != "superseded_by_later_read" for o in res["omitted_refs"]))
+
+    def test_select_materials_supports_paths_with_spaces_and_dedups_before_budget(self):
+        early_unique = "read src/other file.py 1-10 [primary]（共 10 行，evidence e0）:\n" + \
+            "\n".join(f"{i:>6}\tunique_line_{i}" for i in range(1, 11))
+        older_dup = "read src/my app.py 1-40 [primary]（共 40 行，evidence e1）:\n" + \
+            "\n".join(f"{i:>6}\tdup_line_{i} = 'abcdef'" for i in range(1, 41))
+        newer_dup = "read src/my app.py 1-40 [primary]（共 40 行，evidence e2）:\n" + \
+            "\n".join(f"{i:>6}\tdup_line_{i} = 'abcdef'" for i in range(1, 41))
+        res = select_materials(
+            "检查注入",
+            current_round=2,
+            read_spans=[
+                {"path": "src/other file.py", "start": 1, "end": 10, "role": "primary", "evidence_id": "e0"},
+                {"path": "src/my app.py", "start": 1, "end": 40, "role": "primary", "evidence_id": "e2"},
+            ],
+            log_entries=[early_unique, older_dup, newer_dup],
+            max_context_tokens=5900,  # token_budget = 700，放得下 newer_dup + early_unique，放不下两份 dup
+        )
+        self.assertIn("unique_line_1", res["materials"])
+        self.assertEqual(res["materials"].count("read src/my app.py"), 1)
+        sent_paths = [r["path"] for r in res["sent_refs"]]
+        self.assertIn("src/my app.py", sent_paths)
+        self.assertIn("src/other file.py", sent_paths)
+        superseded = [o for o in res["omitted_refs"] if o["reason"] == "superseded_by_later_read"]
+        self.assertEqual(len(superseded), 1)
+        self.assertEqual(superseded[0]["path"], "src/my app.py")

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Layout } from 'antd';
 import { XProvider } from '@ant-design/x';
 import zhCN from 'antd/locale/zh_CN';
 import { listScans, getScan, deleteScan, startRun, listProjects, setScanProject, ApiError, type Project, type ScanDetail, type ScanItem } from './api';
-import { readFollowUpQueues, writeFollowUpQueues, type QueuedFollowUp } from './followUpQueue';
+import { followUpQueueStorageKey, readFollowUpQueues, writeFollowUpQueues, type QueuedFollowUp } from './followUpQueue';
+import { promptTemplatesStorageKey, readPromptTemplates } from './promptTemplates';
 import {
   listAgentSessions,
   getAgentSession,
@@ -25,20 +26,23 @@ import { HistorySidebar, type SidebarItem } from './components/HistorySidebar';
 import type { Scope } from './components/ScopeSelector';
 import { ScanHeader } from './components/ScanHeader';
 import { ChatWorkspace, type CarriedDraft } from './components/ChatWorkspace';
-import { AgentWorkspace } from './components/AgentWorkspace';
+import { MsLoader } from './components/MsLoader';
 import type { ReportTab } from './components/ReportSwitcher';
-import { CodeManager } from './components/CodeManager';
-import { FindingsView } from './components/FindingsView';
-import { TasksView } from './components/TasksView';
-import { SkillManager } from './components/SkillManager';
-import { ProjectManager } from './components/ProjectManager';
-import { ModelManager } from './components/ModelManager';
-import { SettingsPanel, type SendKey, type SettingsSection, type SidebarStyle } from './components/SettingsPanel';
+import type { SendKey, SettingsSection, SidebarStyle } from './components/SettingsPanel';
+
+const AgentWorkspace = lazy(() => import('./components/AgentWorkspace').then((m) => ({ default: m.AgentWorkspace })));
+const CodeManager = lazy(() => import('./components/CodeManager').then((m) => ({ default: m.CodeManager })));
+const FindingsView = lazy(() => import('./components/FindingsView').then((m) => ({ default: m.FindingsView })));
+const TasksView = lazy(() => import('./components/TasksView').then((m) => ({ default: m.TasksView })));
+const SkillManager = lazy(() => import('./components/SkillManager').then((m) => ({ default: m.SkillManager })));
+const PromptTemplateManager = lazy(() => import('./components/PromptTemplateManager').then((m) => ({ default: m.PromptTemplateManager })));
+const ProjectManager = lazy(() => import('./components/ProjectManager').then((m) => ({ default: m.ProjectManager })));
+const ModelManager = lazy(() => import('./components/ModelManager').then((m) => ({ default: m.ModelManager })));
+const SettingsPanel = lazy(() => import('./components/SettingsPanel').then((m) => ({ default: m.SettingsPanel })));
 
 export type ThemePref = 'system' | ThemeMode;
 
-// 平台视图：工作台（代码审查、漏洞台账、审查记录）与配置（代码包、审查技能、项目、模型与用量）。
-export type WorkspaceView = 'chat' | 'findings' | 'tasks' | 'code' | 'skills' | 'projects' | 'models';
+export type WorkspaceView = 'chat' | 'findings' | 'tasks' | 'code' | 'skills' | 'prompts' | 'projects' | 'models';
 
 function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
   if (pref === 'system') return systemDark ? 'dark' : 'light';
@@ -88,6 +92,7 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(narrow);
   const [railExpanded, setRailExpanded] = useState(false);
   const [view, setView] = useState<WorkspaceView>('chat');
+  const [promptTemplates, setPromptTemplates] = useState(readPromptTemplates);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance');
   const openSettings = useCallback((section: SettingsSection = 'appearance') => {
@@ -129,11 +134,20 @@ export default function App() {
       setSelectedId(params.get('scan'));
       setSelectedAgentId(params.get('agent'));
     };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === followUpQueueStorageKey) {
+        setQueuedByScan(readFollowUpQueues());
+      } else if (event.key === promptTemplatesStorageKey) {
+        setPromptTemplates(readPromptTemplates());
+      }
+    };
     narrow.addEventListener('change', onResize);
     window.addEventListener('popstate', onNavigate);
+    window.addEventListener('storage', onStorage);
     return () => {
       narrow.removeEventListener('change', onResize);
       window.removeEventListener('popstate', onNavigate);
+      window.removeEventListener('storage', onStorage);
     };
   }, []);
 
@@ -456,42 +470,63 @@ export default function App() {
     const head = list[0];
     if (!head || head.error) return;
 
-    dispatchingScansRef.current.add(scanId);
-    setDispatchingQueueIds((prev) => ({ ...prev, [scanId]: head.id }));
-    try {
-      // 服务端确认受理（202 + run_id）后才从本地队列移除，避免请求未到达时丢失。
-      await startRun(scanId, head.focus, head.idempotencyKey, head.skillIds, head.budget, head.carryContext);
-      retryAtRef.current.delete(scanId);
-      updateScanQueue(scanId, (prev) => prev.filter((item) => item.id !== head.id));
-      void refreshScans();
-      if (prevSelected.current === scanId) {
-        setSelectedRunId(null);
-        refreshDetail();
+    const dispatch = async () => {
+      const latestMap = readFollowUpQueues();
+      const latestHead = (latestMap[scanId] ?? [])[0];
+      if (!latestHead || latestHead.id !== head.id || latestHead.error) {
+        setQueuedByScan(latestMap);
+        return;
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        updateScanQueue(scanId, () => []);
-      } else if (err instanceof ApiError && err.code === 'run_in_progress') {
-        retryAtRef.current.set(scanId, Date.now() + 2000);
-      } else if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-        // 服务端明确拒绝（如已删技能导致 invalid_skills、参数超限或提交键冲突）：
-        // 保留条目并写入错误原因，暂停自动重试，交由用户填回编辑或手动重试。
-        const reason = err.message || `续审提交被拒绝（HTTP ${err.status}）`;
-        updateScanQueue(scanId, (prev) => prev.map((item) => (
-          item.id === head.id ? { ...item, error: reason } : item
-        )));
-      } else {
-        retryAtRef.current.set(scanId, Date.now() + 5000);
+      dispatchingScansRef.current.add(scanId);
+      setDispatchingQueueIds((prev) => ({ ...prev, [scanId]: latestHead.id }));
+      try {
+        // 服务端确认受理（202 + run_id）后才从本地队列移除，避免请求未到达时丢失。
+        await startRun(scanId, latestHead.focus, latestHead.idempotencyKey, latestHead.skillIds, latestHead.carryContext);
+        retryAtRef.current.delete(scanId);
+        updateScanQueue(scanId, (prev) => prev.filter((item) => item.id !== latestHead.id));
+        void refreshScans();
+        if (prevSelected.current === scanId) {
+          setSelectedRunId(null);
+          refreshDetail();
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          updateScanQueue(scanId, () => []);
+        } else if (err instanceof ApiError && err.code === 'run_in_progress') {
+          retryAtRef.current.set(scanId, Date.now() + 2000);
+        } else if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+          // 服务端明确拒绝（如已删技能导致 invalid_skills、参数超限或提交键冲突）：
+          // 保留条目并写入错误原因，暂停自动重试，交由用户填回编辑或手动重试。
+          const reason = err.message || `续审提交被拒绝（HTTP ${err.status}）`;
+          updateScanQueue(scanId, (prev) => prev.map((item) => (
+            item.id === latestHead.id ? { ...item, error: reason } : item
+          )));
+        } else {
+          retryAtRef.current.set(scanId, Date.now() + 5000);
+        }
+      } finally {
+        dispatchingScansRef.current.delete(scanId);
+        setDispatchingQueueIds((prev) => {
+          if (!(scanId in prev)) return prev;
+          const next = { ...prev };
+          delete next[scanId];
+          return next;
+        });
       }
-    } finally {
-      dispatchingScansRef.current.delete(scanId);
-      setDispatchingQueueIds((prev) => {
-        if (!(scanId in prev)) return prev;
-        const next = { ...prev };
-        delete next[scanId];
-        return next;
-      });
+    };
+
+    if (typeof navigator !== 'undefined' && navigator.locks) {
+      await navigator.locks.request(
+        `minisca-dispatch-${scanId}`,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) return;
+          await dispatch();
+        },
+      );
+      return;
     }
+    await dispatch();
   }, [refreshDetail, refreshScans, updateScanQueue]);
 
   useEffect(() => {
@@ -622,97 +657,111 @@ export default function App() {
               ) : <span />}
             </Layout.Header>
             <Layout.Content className="ms-content">
-              {view === 'chat' && selectedAgentId && (
-                <AgentWorkspace
-                  key={`agent-${selectedAgentId}-${newAgentId}`}
-                  detail={agentDetail}
-                  detailError={agentError}
-                  loading={Boolean(!agentDetail && !agentError)}
-                  sendKey={sendKey}
-                  projects={projects}
-                  onRefresh={refreshAgentDetail}
-                  onNew={startNewSession}
-                />
-              )}
-              {view === 'chat' && !selectedAgentId && (
-                <ChatWorkspace
-                  key={`${selectedId ?? 'new'}-${newChatId}`}
-                  detail={selectedId ? detail : null}
-                  detailError={selectedId ? detailError : null}
-                  loading={Boolean(selectedId && !detail && !detailError)}
-                  sendKey={sendKey}
-                  scope={scope}
-                  onScopeChange={setScope}
-                  projects={projects}
-                  readyScans={readyScans}
-                  onSelectScan={selectScan}
-                  selectedRunId={selectedRunId}
-                  onSelectRunId={setSelectedRunId}
-                  canvasOpen={canvasOpen}
-                  onCanvasOpenChange={setCanvasOpen}
-                  canvasTab={canvasTab}
-                  onCanvasTabChange={setCanvasTab}
-                  canvasFocusSignal={canvasFocusSignal}
-                  carriedDraft={carriedDraft}
-                  onConsumeCarriedDraft={() => setCarriedDraft(null)}
-                  onSubmitted={(scanId, carry) => {
-                    if (carry) {
-                      setCarriedDraft({ scanId, prompt: carry.prompt, skillIds: carry.skillIds });
-                    }
-                    void refreshScans();
-                    selectScan(scanId);
-                  }}
-                  onAgentSubmitted={(id) => {
-                    void refreshAgentSessions();
-                    selectAgent(id);
-                  }}
-                  onNewScan={startNewSession}
-                  onRefreshDetail={refreshDetail}
-                  onRefreshScans={() => void refreshScans(0)}
-                  onOpenTools={() => openSettings('tools')}
-                  queuedFollowUps={selectedId ? (queuedByScan[selectedId] ?? []) : []}
-                  dispatchingQueueId={selectedId ? dispatchingQueueIds[selectedId] : undefined}
-                  onEnqueueFollowUp={enqueueFollowUp}
-                  onRemoveQueuedFollowUp={removeQueuedFollowUp}
-                  onRetryQueuedFollowUp={retryQueuedFollowUp}
-                  onClearQueuedFollowUps={clearQueuedFollowUps}
-                />
-              )}
-              {view === 'findings' && (
-                <FindingsView projects={projects} onOpenScan={openScanFromView} />
-              )}
-              {view === 'tasks' && (
-                <TasksView
-                  onOpenScan={openScanFromView}
-                  onDeletedScan={(scanId) => {
-                    updateScanQueue(scanId, () => []);
-                    if (selectedId === scanId) selectScan(null);
-                    void refreshScans(0);
-                  }}
-                />
-              )}
-              {view === 'code' && <CodeManager />}
-              {view === 'skills' && <SkillManager />}
-              {view === 'projects' && <ProjectManager />}
-              {view === 'models' && <ModelManager onOpenScan={openScanFromView} />}
+              <Suspense fallback={<div style={{ padding: 32, display: 'flex', justifyContent: 'center' }}><MsLoader kind="ring" label="页面模块加载中" /></div>}>
+                {view === 'chat' && selectedAgentId && (
+                  <AgentWorkspace
+                    key={`agent-${selectedAgentId}-${newAgentId}`}
+                    detail={agentDetail}
+                    detailError={agentError}
+                    loading={Boolean(!agentDetail && !agentError)}
+                    sendKey={sendKey}
+                    promptTemplates={promptTemplates}
+                    projects={projects}
+                    onRefresh={refreshAgentDetail}
+                    onNew={startNewSession}
+                  />
+                )}
+                {view === 'chat' && !selectedAgentId && (
+                  <ChatWorkspace
+                    key={`${selectedId ?? 'new'}-${newChatId}`}
+                    detail={selectedId ? detail : null}
+                    detailError={selectedId ? detailError : null}
+                    loading={Boolean(selectedId && !detail && !detailError)}
+                    sendKey={sendKey}
+                    promptTemplates={promptTemplates}
+                    scope={scope}
+                    onScopeChange={setScope}
+                    projects={projects}
+                    readyScans={readyScans}
+                    onSelectScan={selectScan}
+                    selectedRunId={selectedRunId}
+                    onSelectRunId={setSelectedRunId}
+                    canvasOpen={canvasOpen}
+                    onCanvasOpenChange={setCanvasOpen}
+                    canvasTab={canvasTab}
+                    onCanvasTabChange={setCanvasTab}
+                    canvasFocusSignal={canvasFocusSignal}
+                    carriedDraft={carriedDraft}
+                    onConsumeCarriedDraft={() => setCarriedDraft(null)}
+                    onSubmitted={(scanId, carry) => {
+                      if (carry) {
+                        setCarriedDraft({ scanId, prompt: carry.prompt, skillIds: carry.skillIds });
+                      }
+                      void refreshScans();
+                      selectScan(scanId);
+                    }}
+                    onAgentSubmitted={(id) => {
+                      void refreshAgentSessions();
+                      selectAgent(id);
+                    }}
+                    onNewScan={startNewSession}
+                    onRefreshDetail={refreshDetail}
+                    onRefreshScans={() => void refreshScans(0)}
+                    onOpenTools={() => openSettings('tools')}
+                    queuedFollowUps={selectedId ? (queuedByScan[selectedId] ?? []) : []}
+                    dispatchingQueueId={selectedId ? dispatchingQueueIds[selectedId] : undefined}
+                    onEnqueueFollowUp={enqueueFollowUp}
+                    onRemoveQueuedFollowUp={removeQueuedFollowUp}
+                    onRetryQueuedFollowUp={retryQueuedFollowUp}
+                    onClearQueuedFollowUps={clearQueuedFollowUps}
+                  />
+                )}
+                {view === 'findings' && (
+                  <FindingsView projects={projects} onOpenScan={openScanFromView} />
+                )}
+                {view === 'tasks' && (
+                  <TasksView
+                    onOpenScan={openScanFromView}
+                    onDeletedScan={(scanId) => {
+                      updateScanQueue(scanId, () => []);
+                      if (selectedId === scanId) selectScan(null);
+                      void refreshScans(0);
+                    }}
+                  />
+                )}
+                {view === 'code' && <CodeManager />}
+                {view === 'skills' && <SkillManager />}
+                {view === 'prompts' && (
+                  <PromptTemplateManager templates={promptTemplates} onChange={(templates) => {
+                    localStorage.setItem(promptTemplatesStorageKey, JSON.stringify(templates));
+                    setPromptTemplates(templates);
+                  }} />
+                )}
+                {view === 'projects' && <ProjectManager />}
+                {view === 'models' && <ModelManager onOpenScan={openScanFromView} />}
+              </Suspense>
             </Layout.Content>
           </Layout>
         </Layout>
-        <SettingsPanel
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          initialSection={settingsSection}
-          themePref={themePref}
-          onThemePref={setThemePref}
-          sidebarStyle={sidebarStyle}
-          onSidebarStyle={setSidebarStyle}
-          fontSize={fontSize}
-          onFontSize={setFontSize}
-          chatWidth={chatWidth}
-          onChatWidth={setChatWidth}
-          sendKey={sendKey}
-          onSendKey={setSendKey}
-        />
+        {settingsOpen && (
+          <Suspense fallback={null}>
+            <SettingsPanel
+              open={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              initialSection={settingsSection}
+              themePref={themePref}
+              onThemePref={setThemePref}
+              sidebarStyle={sidebarStyle}
+              onSidebarStyle={setSidebarStyle}
+              fontSize={fontSize}
+              onFontSize={setFontSize}
+              chatWidth={chatWidth}
+              onChatWidth={setChatWidth}
+              sendKey={sendKey}
+              onSendKey={setSendKey}
+            />
+          </Suspense>
+        )}
       </AntApp>
     </XProvider>
   );

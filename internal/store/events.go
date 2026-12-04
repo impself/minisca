@@ -26,12 +26,15 @@ type Event struct {
 	CreatedAt time.Time
 }
 
-// emitEvent 在状态变更事务内追加一条事件。调用方必须已在同一事务中
-// UPDATE 过 tasks 行（排他锁在手），保证并发下的 seq 单调无空洞。
+// emitEvent 在状态变更事务内追加一条事件。使用按 scan_id 分片的事务级咨询锁串行
+// 分配 max(seq)+1，无需对 tasks 表持有 UPDATE 权限（保证 minisca_worker 最小权限）。
 func emitEvent(ctx context.Context, tx pgx.Tx, scanID string, typ string, payload any) error {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("marshal event %s payload: %w", typ, err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, scanID); err != nil {
+		return fmt.Errorf("lock scan %s for event %s: %w", scanID, typ, err)
 	}
 	var seq int64
 	if err := tx.QueryRow(ctx,
@@ -47,21 +50,21 @@ func emitEvent(ctx context.Context, tx pgx.Tx, scanID string, typ string, payloa
 	if err != nil {
 		return fmt.Errorf("insert event %s: %w", typ, err)
 	}
+	// pg_notify 在外层事务提交后才投递，确保 SSE 订阅者只读到已提交事件。
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, scanEventsChannel, scanID); err != nil {
+		return fmt.Errorf("notify event %s for %s: %w", typ, scanID, err)
+	}
 	return nil
 }
 
 // AppendRunEvent 在独立小事务里追加一条运行过程事件（如 run.round；
-// run_id 由调用方放进 payload，与 run.finished 一致）。先占 tasks 行
-// 排他锁再取 seq，保证并发下 seq 单调无空洞（与 emitEvent 约定一致）。
+// run_id 由调用方放进 payload，与 run.finished 一致）。行锁与序号分配由 emitEvent 统一保证。
 func (s *Store) AppendRunEvent(ctx context.Context, scanID, typ string, payload any) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `UPDATE tasks SET id = id WHERE id = $1::uuid`, scanID); err != nil {
-		return err
-	}
 	if err := emitEvent(ctx, tx, scanID, typ, payload); err != nil {
 		return err
 	}

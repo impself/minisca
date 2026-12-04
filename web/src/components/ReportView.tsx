@@ -17,10 +17,13 @@ import {
   RightOutlined,
   SafetyOutlined,
   SearchOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
+import { entrypointFollowUp } from './AttackSurfacePanel';
 import { BusinessRuleList } from './BusinessRuleList';
 import { EvidenceCode, SnapshotCodeViewer } from './EvidenceCode';
+import { SkillDraftDialog } from './SkillDraftDialog';
 import { triggerDownload } from '../download';
 import { traceNodes } from '../format';
 import { buildConfirmedJson, buildConfirmedMarkdown, buildFixPrompt, isConfirmed } from '../reportExport';
@@ -474,6 +477,7 @@ function CandidateCard({
   onFocus,
   onAnnotate,
   onInspectTarget,
+  onOpenSkillDraft,
   cardRef,
 }: {
   scanId: string;
@@ -486,6 +490,7 @@ function CandidateCard({
   onFocus: () => void;
   onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
   onInspectTarget: (target: CodeInspectionTarget) => void;
+  onOpenSkillDraft?: (index: number) => void;
   cardRef?: (el: HTMLLIElement | null) => void;
 }) {
   const refs = item.refs?.length
@@ -543,6 +548,18 @@ function CandidateCard({
             note={annotation?.note}
             confirmed={isConfirmed}
           />
+          {isConfirmed && onOpenSkillDraft && (
+            <Tooltip title="基于固定模板生成通用 SKILL.md 草稿（零模型调用，不复制报告原文）">
+              <Button
+                size="small"
+                icon={<ThunderboltOutlined />}
+                aria-label={`沉淀为技能 #${String(index + 1).padStart(2, '0')}`}
+                onClick={() => onOpenSkillDraft(index)}
+              >
+                沉淀为技能
+              </Button>
+            </Tooltip>
+          )}
         </div>
       </div>
 
@@ -845,6 +862,7 @@ const openItemKindLabels: Record<string, string> = {
   reference_out_of_read: '引用待核对',
   missing_evidence: '缺少依据',
   investigation_stopped: '分析中止',
+  entrypoint_gap: '入口待核对',
 };
 
 type TriageAnnotationMap = Record<string, CandidateAnnotation>;
@@ -858,6 +876,7 @@ export function ReportView({
   onInspectTarget,
   activeTarget,
   onPrefillFollowUp,
+  onSkillSaved,
 }: {
   report: RunReport;
   scanId: string;
@@ -868,14 +887,18 @@ export function ReportView({
    */
   annotations: TriageAnnotationMap;
   onAnnotationChange: (kind: CandidateAnnotation['kind'], index: number, next: CandidateAnnotation) => void;
-  onInspectTarget: (target: CodeInspectionTarget) => void;
+  onInspectTarget: (target: CodeInspectionTarget | null) => void;
   activeTarget?: CodeInspectionTarget | null;
   onPrefillFollowUp?: (text: string) => void;
+  onSkillSaved?: () => void;
 }) {
   const rep = report.run.report!;
+  const [draftIndex, setDraftIndex] = useState<number | null>(null);
+  const entrypointsById = new Map(rep.attack_surface?.entrypoints.map((entry) => [entry.id, entry]));
   const businessRules = report.run.business_context?.rules;
   const { message } = AntApp.useApp();
   const [filter, setFilter] = useState<TriageFilter>('all');
+  const [selectedRule, setSelectedRule] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [focusedCandIdx, setFocusedCandIdx] = useState<number>(0);
   const [exportBusy, setExportBusy] = useState(false);
@@ -891,22 +914,29 @@ export function ReportView({
     }))
   ), [rep.candidates, annotations]);
 
+  const ruleCandidates = useMemo(() => selectedRule === null ? indexedCandidates
+    : indexedCandidates.filter(({ item }) => item.rule_ids?.includes(selectedRule)), [indexedCandidates, selectedRule]);
+  const ruleExcluded = useMemo(() => rep.excluded.map((item, index) => ({ item, index }))
+    .filter(({ item }) => selectedRule === null || item.rule_ids?.includes(selectedRule)), [rep.excluded, selectedRule]);
+  const ruleOpenItems = useMemo(() => selectedRule === null ? rep.open_items
+    : rep.open_items.filter((item) => item.rule_ids?.includes(selectedRule)), [rep.open_items, selectedRule]);
+
   const counts = useMemo(() => {
     let pending = 0;
     let confirmed = 0;
     let fp = 0;
-    for (const c of indexedCandidates) {
+    for (const c of ruleCandidates) {
       const v = c.annotation?.verdict;
       if (v === 'confirmed') confirmed++;
       else if (v === 'false_positive') fp++;
       else pending++;
     }
     return { pending, confirmed, fp };
-  }, [indexedCandidates]);
+  }, [ruleCandidates]);
 
   const visibleCandidates = useMemo(() => {
     if (filter === 'excluded' || filter === 'open') return [];
-    return indexedCandidates.filter(({ item, annotation }) => {
+    return ruleCandidates.filter(({ item, annotation }) => {
       if (filter === 'pending' && annotation?.verdict) return false;
       if (filter === 'confirmed' && annotation?.verdict !== 'confirmed') return false;
       if (filter === 'false_positive' && annotation?.verdict !== 'false_positive') return false;
@@ -918,28 +948,26 @@ export function ReportView({
         || (item.impact?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [indexedCandidates, filter, q]);
+  }, [ruleCandidates, filter, q]);
 
   const visibleExcluded = useMemo(() => {
     if (filter !== 'all' && filter !== 'excluded') return [];
-    return rep.excluded
-      .map((item, index) => ({ item, index }))
-      .filter(({ item }) => (
-        !q
-        || item.title.toLowerCase().includes(q)
-        || item.reason.toLowerCase().includes(q)
-        || (item.refs?.some((r) => r.path.toLowerCase().includes(q)) ?? false)
-      ));
-  }, [rep.excluded, filter, q]);
+    return ruleExcluded.filter(({ item }) => (
+      !q
+      || item.title.toLowerCase().includes(q)
+      || item.reason.toLowerCase().includes(q)
+      || (item.refs?.some((r) => r.path.toLowerCase().includes(q)) ?? false)
+    ));
+  }, [ruleExcluded, filter, q]);
 
   const visibleOpenItems = useMemo(() => {
     if (filter !== 'all' && filter !== 'open') return [];
-    return rep.open_items.filter((item) => (
+    return ruleOpenItems.filter((item) => (
       !q
       || item.kind.toLowerCase().includes(q)
       || item.detail.toLowerCase().includes(q)
     ));
-  }, [rep.open_items, filter, q]);
+  }, [ruleOpenItems, filter, q]);
 
   // 键盘 J / K 切换当前可见候选条目
   useEffect(() => {
@@ -1044,12 +1072,12 @@ export function ReportView({
           onChange={(val) => setFilter(val as TriageFilter)}
           options={[
             { label: '全部', value: 'all' },
-            { label: `问题 ${rep.candidates.length}`, value: 'candidates' },
+            { label: `问题 ${ruleCandidates.length}`, value: 'candidates' },
             { label: `待审核 ${counts.pending}`, value: 'pending' },
             { label: `已确认 ${counts.confirmed}`, value: 'confirmed' },
             { label: `误报 ${counts.fp}`, value: 'false_positive' },
-            { label: `已排除 ${rep.excluded.length}`, value: 'excluded' },
-            { label: `待补充 ${rep.open_items.length}`, value: 'open' },
+            { label: `已排除 ${ruleExcluded.length}`, value: 'excluded' },
+            { label: `待补充 ${ruleOpenItems.length}`, value: 'open' },
           ]}
         />
       </div>
@@ -1134,7 +1162,22 @@ export function ReportView({
 
   return (
     <div className="ms-report">
-      {businessRules && <BusinessRuleList rules={businessRules} />}
+      {businessRules && (
+        <BusinessRuleList
+          rules={businessRules}
+          review={{
+            report: rep,
+            selected: selectedRule,
+            onSelect: (ruleId) => {
+              setSelectedRule(ruleId);
+              setFilter('all');
+              setQuery('');
+              setFocusedCandIdx(-1);
+              onInspectTarget(null);
+            },
+          }}
+        />
+      )}
       {filterBar}
 
       {(filter === 'all' || filter === 'candidates' || filter === 'pending' || filter === 'confirmed' || filter === 'false_positive') && (
@@ -1153,6 +1196,7 @@ export function ReportView({
                 onFocus={() => setFocusedCandIdx(index)}
                 onAnnotate={(idx, next) => onAnnotationChange('candidate', idx, next)}
                 onInspectTarget={onInspectTarget}
+                onOpenSkillDraft={setDraftIndex}
                 cardRef={(el) => {
                   if (el) cardRefs.current.set(index, el);
                   else cardRefs.current.delete(index);
@@ -1160,20 +1204,22 @@ export function ReportView({
               />
             ))}
           </ul>
-        ) : (
+        ) : selectedRule !== null && filter === 'all' && (visibleExcluded.length > 0 || visibleOpenItems.length > 0) ? null : (
           <div className="ms-triage-empty">
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={rep.candidates.length === 0
-                ? '本次已审查范围内未形成漏洞候选'
-                : '当前筛选条件下没有匹配的候选条目'}
+              description={selectedRule && filter === 'all' && !q
+                ? '本次报告暂无与该条款关联的审查条目'
+                : ruleCandidates.length === 0 && selectedRule === null
+                  ? '本次已审查范围内未形成漏洞候选'
+                  : '当前筛选条件下没有匹配的候选条目'}
             />
           </div>
         )
       )}
 
       {visibleExcluded.length > 0 && (
-        filter === 'excluded' ? (
+        filter === 'excluded' || selectedRule !== null ? (
           <div className="ms-excluded-panel">
             {excludedContent}
           </div>
@@ -1198,21 +1244,40 @@ export function ReportView({
           <ul className="ms-open-list">
             {visibleOpenItems.map((item, i) => {
               const kindLabel = openItemKindLabels[item.kind] ?? item.kind;
+              const entry = item.entrypoint_id ? entrypointsById.get(item.entrypoint_id) : undefined;
               return (
                 <li key={i} className="ms-open-card">
                   <div className="ms-open-card-main">
-                    <span className="ms-field-key">{kindLabel}</span>
+                    <span className="ms-field-key">
+                      {kindLabel}{item.entrypoint_id ? ` · ${item.entrypoint_id}` : ''}
+                      {item.rule_ids?.length ? ` · ${item.rule_ids.join('、')}` : ''}
+                    </span>
                     <span>{item.detail}</span>
                   </div>
-                  {onPrefillFollowUp && (
-                    <Button
-                      size="small"
-                      type="link"
-                      icon={<FileSearchOutlined />}
-                      onClick={() => onPrefillFollowUp(`针对待补充项「${item.detail}」继续核对相关源码并给出明确结论。`)}
-                    >
-                      补充分析
-                    </Button>
+                  {(entry || onPrefillFollowUp) && (
+                    <div className="ms-entrypoint-actions">
+                      {entry && (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<CodeOutlined />}
+                          onClick={() => onInspectTarget({ path: entry.path, start: entry.start, end: entry.end })}
+                        >
+                          查看源码
+                        </Button>
+                      )}
+                      {onPrefillFollowUp && (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<FileSearchOutlined />}
+                          onClick={() => onPrefillFollowUp(entry ? entrypointFollowUp(entry)
+                            : `针对待补充项「${item.detail}」继续核对相关源码并给出明确结论。`)}
+                        >
+                          补充分析
+                        </Button>
+                      )}
+                    </div>
                   )}
                 </li>
               );
@@ -1256,6 +1321,14 @@ export function ReportView({
           }]}
         />
       )}
+      <SkillDraftDialog
+        open={draftIndex !== null}
+        scanId={scanId}
+        runId={runId}
+        findingIndex={draftIndex}
+        onClose={() => setDraftIndex(null)}
+        onSaved={() => onSkillSaved?.()}
+      />
     </div>
   );
 }

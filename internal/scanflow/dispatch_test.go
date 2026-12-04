@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -368,6 +369,28 @@ func TestReconcilerRedispatchesExpiredLease(t *testing.T) {
 	}
 }
 
+type blockDispatchUpdateTracer struct {
+	once      sync.Once
+	writeback chan struct{}
+	resume    chan struct{}
+}
+
+func (b *blockDispatchUpdateTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "UPDATE outbox_events") {
+		b.once.Do(func() {
+			close(b.writeback)
+			select {
+			case <-b.resume:
+			case <-ctx.Done():
+			}
+		})
+	}
+	return ctx
+}
+
+func (b *blockDispatchUpdateTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
 func TestReconcilerRedispatchesAfterLateDispatchRecord(t *testing.T) {
 	f := newFlow(t)
 	opt := redisOpt(t)
@@ -375,20 +398,9 @@ func TestReconcilerRedispatchesAfterLateDispatchRecord(t *testing.T) {
 	writeback := make(chan struct{})
 	resume := make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(resume) })
-	var acquires atomic.Int32
 	cfg := f.pool.Config()
-	// Redis 已接收消息，派发方第二次取得数据库连接后才会写回时间。
-	cfg.PrepareConn = func(ctx context.Context, _ *pgx.Conn) (bool, error) {
-		if acquires.Add(1) == 2 {
-			close(writeback)
-			select {
-			case <-resume:
-			case <-ctx.Done():
-				return true, ctx.Err()
-			}
-		}
-		return true, nil
-	}
+	// Redis 已接收消息，派发方在事务内准备写回 dispatched_at 之前暂停。
+	cfg.ConnConfig.Tracer = &blockDispatchUpdateTracer{writeback: writeback, resume: resume}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

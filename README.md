@@ -2,16 +2,17 @@
 
 MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
-当前开发重点为 **W4 · 业务规则审查与证据复核**：在同一源码快照上提交业务规则，取得带源码引用与独立复核意见的业务报告。沿用现有 ZIP 导入和调用账本。范围与发布条件见[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
+**W6 · 高噪降误报评测、受控 Git 增量复审与工程深化收口**（`W6-S01`–`W6-S06`）已完成：离线 Semgrep 规则扩充至 68 条（`minisca-semgrep-v3.0`，含四语言高噪启发式规则）并完成 4 公开样例三组降误报对照与 CloudBuy 盲测；新增受控 HTTP/HTTPS Git 仓库导入与确定性快照级增量复审（迁移 `040`）、单次运行 `stage_timings` 阶段耗时诊断；移除人工调用/Token 预算与轮次上限以放行完整真实模型审查（保留调用账本、手动暂停恢复与连续协议异常熔断）；完成全量 13 包 PostgreSQL 18.1 + Redis 7 集成回归、最新 `minisca-worker:local` 双容器隔离验证与 Chrome 端到端验收。交付范围与验收依据见 [W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
 
 ## 当前进度
 
 - **已有实现：**
+  - **提示词模板：** 在侧栏「配置」保存、搜索和编辑常用审查需求，内置六条。代码审查和通用对话共用模板，选中后填入当前输入框，等待用户发送。模板保存在当前浏览器。
   - **技能管理：** 在侧栏「审查技能」中创建或导入 Markdown，也可导入、导出包含 `SKILL.md`、脚本、参考资料及资源的 ZIP。数据库迁移 `035` 保存技能版本，新运行按选择顺序绑定版本。修改或删除技能后，既有运行仍按绑定版本读取文本。迁移前的运行保留已保存的主文档；缺少历史版本的附属文件不能回读。上传脚本不执行。
   - **跨文件证据：** 报告 JSON 的 `evidence` 按读取凭证编号列出本次运行的文件和行号。离线评测分别统计提及多个文件的条目和各个标注文件均有对应行号凭证的条目。缺少凭证清单的历史导出标记为「无凭证清单」；可重新导出仍保有读取记录的运行。
   - **V1 主链路：** 配置、PostgreSQL 迁移（`001`–`022`）、ZIP 导入、幂等提交、源码工具、Gin HTTP、桌面 Web（Split-Canvas 双栏工作台：统一侧栏、流式输出与可折叠思考过程、会话删除、清单分诊＋图谱双视图、内嵌源码检查器、覆盖分布图、调用账本与 E04/E07 预设与样例体验）、SSE、WorkerHost、Python 双向 JSONL、共享调用账本、检查点和终态保存；会话内补充重点发起新运行（同重点重复提交复用原运行并关联父运行）。`review run` 与 HTTP 共用 Python 执行路径，`review show` 查询持久记录。
   - **V2 第 1–3 组（`V2-S01`–`V2-S17`）：** `go-tree-sitter v0.25.0` 四语言（Go/Python/Java/TypeScript）结构导航（`symbols`）、`rules/semgrep/` 固定本地规则集（`minisca-semgrep-v2.0`，11 条规则）与受控 `semgrep` 工具、`context_selector` Token 上下文选择器（同文件区间合并、优先级分组与 `omitted_refs`）、`Planner → Worker → Verifier` 角色交接与物理盲复核隔离、报告顶部一致性徽标（`双方独立确认` / `存在分歧` / `未经独立复核`）与轮次角色签名、`modelgate` 运行级预算守卫（`--mode verify|single --max-calls --max-tokens`），以及独立 Python 评测项目 `eval/`（`minisca-eval` 公开拉取与离线对照计分）。
-  - **V2.5 增强（迁移 `023`–`028`，待实库联调与真实模型验收）：** 漏洞台账、集中用量与实际调用模型归属、模型配置管理和连通性测试、超预算或手动暂停及检查点恢复、停止运行、实时工具和正文进度、续审队列、可选带入上一轮发现（仅规划和调查使用）、Semgrep 版本和规则列表、已确认漏洞导出与修复 Prompt、通用对话提问模板和停止后保留部分回复。
+  - **V2.5 增强（迁移 `023`–`028`，待实库联调与真实模型验收）：** 漏洞台账、集中用量与实际调用模型归属、模型配置管理和连通性测试、超预算或手动暂停及检查点恢复、停止运行、实时工具和正文进度、续审队列、可选带入上一轮发现（仅规划和调查使用）、Semgrep 版本和规则列表、已确认漏洞导出与修复 Prompt、停止后保留部分回复。
   - **V3 工作流控制：** `GET /api/scans/:id` 返回各运行的代次；向 `POST /api/scans/:id/controls` 提交 `run_id`、`generation`、`action` 操作 ScanFlow 运行。恢复保留已完成结果，已登记的模型请求不会重复发送。详见 [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md)。
   - **V3 执行指标：** `GET /metrics` 提供所有 Worker 的待领取工作数、执行中工作数、过期租约重新领取次数、生效冲突次数和各阶段耗时分布。使用前执行数据库迁移 `031`。
 - **已通过端到端验收：**
@@ -24,7 +25,22 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
 - **实测边界（S16 已收口）：** 凭据环境白名单与快照完整性已于 V1 实测通过；V3-S10 新增 `Dockerfile.worker`、`docker-compose.yml` 双沙箱 Worker（`worker-1`/`worker-2`）及 `WorkerHost` 按任务进程树超时回收，已完成只读快照（`EROFS`）、`internal: true` + `gateway_mode_ipv4: isolated` 宿主机测试端口与公网双阻断、512 MiB OOMKill（`137` / `OOMKilled=true`）、128 PIDs 限额（`EAGAIN`）、持续运行容器内任务超时进程树回收（零残留/零僵尸）及容器内 `agent check`（`env.leaked=[]`）的真实 OS 级全硬断言实测，正式关闭 `S16` 隔离缺口（记录见 `data/doc-updates/20261128-v3-s10-sandbox/RESULTS.md`）。启用真实模型并行复核时叠加 [docker-compose.llm.yml](docker-compose.llm.yml)，仅 `model-gateway` 连接外部网络并读取上游密钥/数据库生效模型配置，Worker 容器继续留在 `minisca_internal` 隔离网并固定使用内网网关。宿主机直接运行非容器进程时仍按本地受信任开发模式使用。
   - **技能包与跨文件引用：** 从浏览器导入技能到真实模型读取清单、下载报告、打开两处源码并离线计分已通过。[验收记录](data/doc-updates/20261201-skill-e2e/verification.md)
 - **W4 已实现：** 在技术报告顶栏选择「按业务规则续审」，为同一快照创建单独运行。网页业务续审不设模型调用次数或 Token 总量上限，实际用量继续进入账本。会话与报告展示用户规则和条款编号；从报告可以打开跨文件源码步骤、查看独立复核意见，以及下载 JSON 和 Markdown。
-- **W4 运行验收：** 浏览器提交、源码回查、复核展示和下载已通过；有无业务规则的两组真实模型运行已有记录，独立评分待完成。[验收记录](data/doc-updates/20261201-w4-release/verification.md)
+- **W4 运行验收：** 浏览器提交、源码回查、复核展示和下载已通过。已归档的真实模型报告保留了跨文件证据、独立复核和调用用量；不限额度设置通过浏览器和 HTTP 集成检查。[运行记录](data/doc-updates/20261201-w4-release/verification.md) · [不限额度检查](data/doc-updates/20261201-w4-no-run-cap/verification.md)
+- **W5 已实现：**
+  - **攻击面清单与查漏补缺（`W5-S01`–`W5-S03`）：** 复用四语言 Tree-sitter 绑定与只读权限范围识别 HTTP/CLI 入口（`task show <任务编号> --attack-surface`、`/api/tools` 与 WorkerHost 工具转发），显式标注动态注册、截断、禁读或解析失败等不完整原因；`Planner` 接收分析范围入口清单，Go 保存报告前核对 `covered` / `read_unconcluded` / `unread` 并将未覆盖的分析入口记入 `open_items`；前端「源码浏览」提供可折叠「攻击面清单」、源码定位与一键填入补充分析草稿。
+  - **V3 并行 DAG 视图与节点检视器（`W5-S04`–`W5-S05`）：** 迁移 `038` 为 `work_items` 记录真实起止时间，缺时间省略耗时；`GET /api/scans/:id` 返回当前代次实际 `work_edges` 与聚合统计，新增只读 `GET /api/scans/:id/runs/:run_id/work-items/:work_id` 回查节点证据与模型账本；前端手写四列分层 SVG DAG（`plan → investigate → verify → finalize`）与「当前节点检视器」，支持 `并行 DAG / 列表` 切换、键盘导航、浅深双主题及点击证据直达源码检视器，无 `work_items` 的单进程运行自动展示列表。
+  - **审查技能草稿与显式推荐（`W5-S06`）：** 迁移 `039` 为 `skills` 增加 `tags` 与 `source_run_id` 并向 `minisca_worker_role` 回收写权限；`POST /api/scans/:id/runs/:run_id/findings/:index/skill-draft` 严格以人工确认 `verdict=confirmed` 为入口，用固定预定义漏洞模板与受控技术栈标签组装通用 `SKILL.md` 草稿（零模型调用、不复制报告原文/路径/代码/PoC/业务规则、无润色按钮），由用户编辑后调用 `POST /api/skills` 保存；`GET /api/scans/:id/recommended-skills` 按就绪快照语言与依赖清单排序推荐技能，发送区上方显式展示并由用户点击加入。
+- **W5 运行验收：** `W5-S01`–`W5-S06` 均通过真实进程、专用 PostgreSQL 18.1 与真实 Chromium 浏览器验收（含 `1024–2560px` / `200%` 放大无重叠、浅深双主题、键盘导航、只读刷新零写请求、非 `confirmed` 拒绝与零原文复制检查），以及四语言冻结公开样例 `glm-5.3-flash` 真实模型 `attack_surface` 对照与 `minisca-eval` 离线计分。记录见 [S01](data/doc-updates/20261202-w5-s01/verification.md) · [S02](data/doc-updates/20261202-w5-s02/verification.md) · [S03 浏览器](data/doc-updates/20261202-w5-s03/verification.md) · [S03 模型对照](data/doc-updates/20261203-w5-s03-eval/COMPARISON.md) · [S04](data/doc-updates/20261202-w5-s04/verification.md) · [S05](data/doc-updates/20261202-w5-s05/verification.md) · [S06](data/doc-updates/20261202-w5-s06/verification.md)。
+- **W6 已实现：**
+  - **离线 Semgrep 高噪规则扩充（`W6-S01`）：** 扩充 Go/Python/Java/TypeScript 四语言规则至 8 文件 68 条（`minisca-semgrep-v3.0`），`task show --semgrep` 支持 `--rules-dir`。
+  - **受控 Git 仓库导入与确定性增量复审（`W6-S03`–`W6-S04`）：** 迁移 `040` 新增 `source_kind`、`git_url`/`git_ref`/`git_commit`、`base_task_id`、`diff_summary` 并向 `minisca_worker` 回收 `tasks` 写权限（`emitEvent` 改用 `pg_advisory_xact_lock`）；`POST /api/scans/git` 与 `task create --git-url [--ref] [--base-task]` 仅允许受控 HTTP/HTTPS，做 SSRF 与 ref 校验并剥离 `.git/`；增量模式基于 `manifest.json` SHA-256 精确对比并自动将变更文件设为 `Scope.Analyze`、未变更文件保持 `RoleAuxiliary` 可读上下文，空变更直接返回 `400 no_changed_files`；前端输入区支持 ZIP / Git 切换与增量基线选择，会话视图展示 Git 提交与增量差异摘要。
+  - **移除人为预算与轮次上限（W6）：** 全链路（Python Agent、Go `modelgate`/`app`/`httpapi`/CLI 与 Web）移除 `max_calls`、`max_tokens`、`max_rounds` 与固定复核条数上限，保留调用账本、手动暂停/恢复检查点及连续 3 次协议格式异常熔断。
+  - **单次运行阶段耗时诊断（`W6-S05`）：** `GET /api/scans/:id` 新增只读派生字段 `stage_timings`（按 `plan → investigate → verify → finalize` 汇总墙钟跨度、调用与 Token，缺时间省略 `duration_ms`），前端在 `ExecutionTimeline` 展示只读阶段耗时摘要条。
+- **W6 运行验收：**
+  - `W6-S01`：68/68 Semgrep 规则正反例测试全通，4 公开样例基线告警数 34 条（为 v2.0 的 2.0×）。[S01](data/doc-updates/20261203-w6-s01/verification.md)
+  - `W6-S02`：`glm-5.3` 高噪三组对照（4 公开样例：`rules_v3` 18 误报 / 召回 `69.2%`，`multi_agent_verify_v3` 4/4 `model_concluded`、**0 已知误报（-100%）**、召回 `84.6% (11/13)`、23/23 入口全覆盖、`confirmed_both` `16/20`）及 CloudBuy 盲测（task `01a23b0b-ad55-7202-b699-00e4271eb1af` / run `01a23b0b-c60f-7839-941a-341f2b1fb935`，过滤全部 5 条规则噪声并给出 1 条跨模块候选 + 真实 Verifier `disputed` 判定）。[对照报告](data/doc-updates/20261203-w6-s02/COMPARISON.md)
+  - `W6-S03`–`W6-S05`：专用 PG 18.1 + Redis 7 全量 **13/13 Go 包**回归通过、Python Agent 41/41 通过；最新 `minisca-worker:local` 双容器隔离回归通过（`SCHEMA_MAX_VERSION=40`、6 项最小权限边界、容器内 `agent check`、双 Worker `submit-probe` 7/7 唯一终态、0 模型调用）。[S03](data/doc-updates/20261203-w6-s03/verification.md) · [S04](data/doc-updates/20261203-w6-s04/verification.md) · [S05](data/doc-updates/20261203-w6-s05/verification.md)
+  - `W6-S06`：真实 Chrome 浏览器端到端验收（去预算 UI、受控 Git 导入、空变更 400 拒绝、增量差异条、Semgrep v3.0 68 条规则工具面板、`stage_timings` + DAG/列表切换、深浅主题与 `1024–2560px` / `1440@200%` 零溢出、刷新零写请求、0 模型调用）及 `gofmt`/`go vet`/`agent-check`/`eval-check`/`web` 构建/`go test -race`/8 组 Semgrep 规则测试全绿（启动本地 PostgreSQL 后执行 `go run ./cmd/minisca db migrate` 即可应用迁移 `040`）。[S06](data/doc-updates/20261203-w6-s06/verification.md)
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -33,11 +49,13 @@ Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通�
 | [HANDOFF.md](HANDOFF.md) | 开发交接、代码位置和环境操作 |
 | [prd.md](prd.md) | 产品目标、用户流程、功能要求、报告与验收条件 |
 | [arch.md](arch.md) | 技术选择、uv 环境、目录、进程通信与架构约束 |
-| [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | 当前范围、已有基础、开发顺序及 W4 发布条件 |
+| [完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md) | 交付范围、已有基础、开发顺序及 W4 验收依据 |
 | [V1 开发规格](docs/specs/V1-单Agent源码审查.md) | 36 个必交步骤、7 个增强步骤、接口与逐项运行验收 |
 | [V2 开发规格](docs/specs/V2-独立复核与静态工具.md) | 角色交接、Token 上下文选择、独立复核＋一致性徽标、Tree-sitter、Semgrep 与独立评测（`V2-S01`–`V2-S24`） |
 | [V3 开发规格](docs/specs/V3-可靠执行与并行复核.md) | 固定 3 级 DAG 并行复核（迁移 `029`–`030`）、Outbox + Asynq、双 Docker Worker（关闭 `S16`）、租约/`fencing_token`/`effect_id`、控制面与 3 类故障压测（`V3-S01`–`V3-S14`） |
-| [W4 开发规格](docs/specs/W4-业务安全与真假验证.md) | 业务规则、跨文件证据、独立复核及固定样例对照（`W4-S01`–`W4-S05`） |
+| [W4 开发规格](docs/specs/W4-业务安全与真假验证.md) | 业务规则、跨文件证据、独立复核及公开样例验收（`W4-S01`–`W4-S05`） |
+| [W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) | 攻击面清单与查漏补缺、V3 并行 DAG 与节点检视器、固定模板技能草稿与显式推荐（`W5-S01`–`W5-S06`） |
+| [W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md) | 高噪离线 Semgrep v3.0（68 条规则）降误报对照与 CloudBuy 盲测、受控 Git 导入、确定性快照级增量复审、`stage_timings`、全量 PG/Redis 与最新容器收口（`W6-S01`–`W6-S06`） |
 | [DESIGN.md](DESIGN.md)、[开发约定](AGENTS.md) | 桌面界面规范与编码、修改、测试要求 |
 | [进度记录](docs/PROGRESS.md) | 当前进展、问题、实际检查与结果 |
 | [学习笔记库](docs/learning/README.md) | 技术背景、源码原理、交互源码导览与面试问答 |
@@ -79,10 +97,11 @@ Python 内部由 `BaseAgent` 管理调查循环与上下文，`ScanPipeline` 组
 go run ./cmd/minisca help
 docker compose up -d postgres
 go run ./cmd/minisca db migrate
-go run ./cmd/minisca task create --zip <授权源码包路径> --goal "核对错误处理"
+go run ./cmd/minisca task create --zip <授权源码包路径> [--base-task <基线任务编号>] --goal "核对错误处理"
+go run ./cmd/minisca task create --git-url https://example.com/org/repo.git [--ref main] [--base-task <基线任务编号>] --goal "增量核对新增路由"
 go run ./cmd/minisca task list
-go run ./cmd/minisca task show <任务编号> [--symbols] [--symbol <符号名>] [--semgrep]
-go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与 tree/search/read/symbols/semgrep/env 探针
+go run ./cmd/minisca task show <任务编号> [--symbols] [--symbol <符号名>] [--semgrep [--rules-dir <规则目录>]] [--attack-surface]
+go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与 tree/search/read/symbols/attack_surface/semgrep/env 探针
 go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
 ~~~
 
@@ -172,7 +191,7 @@ go run ./cmd/minisca serve
 
 ### 审查执行与独立评测入口
 
-`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode verify|single] [--max-calls N] [--max-tokens N] [--max-rounds N]` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。V2 支持多角色独立复核模式（`verify`）与单 Agent 对照模式（`single`），并支持运行级最大调用数与最大 Token 预算守卫。每次模型调用进入 `model_calls` 账本并结算 token 用量，公开源码范围限制继续生效。
+`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode verify|single]` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。支持多角色独立复核模式（`verify`）与单 Agent 对照模式（`single`），不设人为调用次数、Token 或轮次上限（保留调用账本、手动暂停恢复与连续协议异常熔断）。每次模型调用进入 `model_calls` 账本并结算 token 用量，公开源码范围限制继续生效。
 
 `serve` 为页面提交使用同一登记与发送路径。两种执行入口遵守同一实例锁，同一时刻只有一个执行实例（常驻 serve 持锁时 CLI 会排队等待）。通过 `go run ./cmd/minisca review show <运行编号>` 查询已保存结果，不启动 Python 或发送模型请求。页面内发送补充重点会在同一快照上创建新运行：同一重点重复提交复用原运行，新重点关联父运行。
 

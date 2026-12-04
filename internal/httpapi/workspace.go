@@ -63,6 +63,11 @@ func toolRegistry(ctx context.Context) []gin.H {
 			"limits":  semgrepLimits,
 			"details": semgrepDetails,
 		},
+		{
+			"name": "attack_surface", "status": "available",
+			"summary": "从可读源码识别 HTTP 与命令行入口，返回位置及不完整原因",
+			"limits":  gin.H{"tool_version": tools.AttackSurfaceVersion, "max_items_per_call": tools.MaxAttackSurfaceLimit, "languages": "go,python,java,ts,tsx"},
+		},
 	}
 }
 

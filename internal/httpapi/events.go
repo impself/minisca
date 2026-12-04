@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -13,7 +14,8 @@ import (
 )
 
 const (
-	defaultSSEPoll      = time.Second
+	// 正常新事件由 PostgreSQL LISTEN/NOTIFY 毫秒级唤醒，轮询仅作断线/漏通知兜底。
+	defaultSSEPoll      = 30 * time.Second
 	defaultSSEHeartbeat = 15 * time.Second
 	sseBatchLimit       = 100
 )
@@ -35,28 +37,38 @@ func (a api) scanEvents(c *gin.Context) {
 	openSSEFeed(c)
 
 	ctx := c.Request.Context()
+	notifyCh, unsubEvents := a.svc.Store.SubscribeScanEvents(id)
+	defer unsubEvents()
 	initialThinking, thinkingCh, unsubThinking := a.svc.SubscribeLiveThinking(id)
 	defer unsubThinking()
 	// 先回放已提交的历史事件，再发送实时进度快照：刷新正在续审的会话时，
 	// 历史里旧运行的终态事件不得清掉进行中运行的实时进度。回放循环推高
-	// after 直到取空，之后的 poll 只会看到实时产生的新事件。
-	for {
-		events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
-		if err != nil {
-			log.Printf("sse: replay events of %s after %d: %v", id, after, err)
-			return
-		}
-		if len(events) == 0 {
-			break
-		}
-		for _, e := range events {
-			if err := writeSSE(c, e); err != nil {
-				return
+	// after 直到取空，之后的事件推送只会看到实时产生的新事件。
+	flushPending := func() bool {
+		for {
+			events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
+			if err != nil {
+				log.Printf("sse: query events of %s after %d: %v", id, after, err)
+				return false
 			}
-			after = e.Seq
+			if len(events) == 0 {
+				return true
+			}
+			for _, e := range events {
+				if err := writeSSE(c, e); err != nil {
+					return false
+				}
+				after = e.Seq
+			}
+			c.Writer.Flush()
+			if len(events) < sseBatchLimit {
+				return true
+			}
 		}
 	}
-	c.Writer.Flush()
+	if !flushPending() {
+		return
+	}
 	if initialThinking != nil {
 		if err := writeLiveThinkingSSE(c, *initialThinking); err != nil {
 			return
@@ -83,19 +95,14 @@ func (a api) scanEvents(c *gin.Context) {
 				return
 			}
 			c.Writer.Flush()
-		case <-poll.C:
-			events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
-			if err != nil {
-				log.Printf("sse: query events of %s after %d: %v", id, after, err)
+		case <-notifyCh:
+			if !flushPending() {
 				return
 			}
-			for _, e := range events {
-				if err := writeSSE(c, e); err != nil {
-					return
-				}
-				after = e.Seq
+		case <-poll.C:
+			if !flushPending() {
+				return
 			}
-			c.Writer.Flush()
 		}
 	}
 }
@@ -140,7 +147,7 @@ func openSSEFeed(c *gin.Context) {
 
 func writeSSE(c *gin.Context, e store.Event) error {
 	payload := e.Payload
-	if e.Type == "run.round" {
+	if e.Type == "run.round" && bytes.Contains(payload, []byte("reasoning")) {
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(payload, &fields); err != nil {
 			return err

@@ -1,0 +1,233 @@
+rules:
+  - id: minisca.go.cwe78-exec-command-dynamic
+    languages: [go]
+    severity: ERROR
+    message: "检测到动态构造或经 shell 执行系统命令（CWE-78），须回读命令参数来源与白名单约束。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    pattern-either:
+      - pattern: exec.Command("sh", "-c", $CMD)
+      - pattern: exec.Command("bash", "-c", $CMD)
+      - patterns:
+          - pattern: exec.Command($BIN, ...)
+          - pattern-not: exec.Command("...", ...)
+
+  - id: minisca.go.cwe89-sql-concat
+    languages: [go]
+    severity: ERROR
+    message: "检测到 SQL 语句拼接或格式化构造（CWE-89），须回读调用方核对是否使用参数化占位符。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: $DB.Query($A + $B, ...)
+          - pattern: $DB.QueryRow($A + $B, ...)
+          - pattern: $DB.Exec($A + $B, ...)
+          - pattern: $DB.Query(fmt.Sprintf(...), ...)
+          - pattern: $DB.Exec(fmt.Sprintf(...), ...)
+
+  - id: minisca.go.cwe22-filepath-join-read
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到结合 filepath.Join 访问文件系统（CWE-22），须回读是否校验路径穿越边界。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: os.ReadFile(filepath.Join(...))
+          - pattern: os.Open(filepath.Join(...))
+          - pattern: os.WriteFile(filepath.Join(...), ...)
+
+  - id: minisca.go.cwe22-os-open-dynamic
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到以动态路径打开或读写文件（CWE-22），须回读路径是否来自不可信输入。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: os.ReadFile($PATH)
+          - pattern: os.Open($PATH)
+          - pattern: os.WriteFile($PATH, ...)
+      - pattern-not: os.ReadFile("...")
+      - pattern-not: os.Open("...")
+      - pattern-not: os.WriteFile("...", ...)
+
+  - id: minisca.go.cwe918-http-client-dynamic
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到向动态 URL 发起出站 HTTP 请求（CWE-918），须回读目标主机校验与 SSRF 防护。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: http.Get($URL)
+          - pattern: http.Post($URL, ...)
+          - pattern: http.NewRequest($METHOD, $URL, ...)
+          - pattern: http.NewRequestWithContext($CTX, $METHOD, $URL, ...)
+      - pattern-not: http.Get("...")
+      - pattern-not: http.Post("...", ...)
+      - pattern-not: http.NewRequest($METHOD, "...", ...)
+      - pattern-not: http.NewRequestWithContext($CTX, $METHOD, "...", ...)
+
+  - id: minisca.go.cwe79-template-html-type
+    languages: [go]
+    severity: ERROR
+    message: "检测到使用 template.HTML/JS/URL 绕过自动转义（CWE-79），须回读输入来源与净化逻辑。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: template.HTML($X)
+          - pattern: template.JS($X)
+          - pattern: template.URL($X)
+      - pattern-not: template.HTML("...")
+      - pattern-not: template.JS("...")
+      - pattern-not: template.URL("...")
+
+  - id: minisca.go.cwe79-http-write-dynamic
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到向 HTTP 响应直接写入动态内容（CWE-79），须回读 Content-Type 与转义情况。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: fmt.Fprintf($W, $FMT, ...)
+          - pattern: io.WriteString($W, $BODY)
+      - pattern-not: io.WriteString($W, "...")
+
+  - id: minisca.go.cwe295-tls-insecure-skip-verify
+    languages: [go]
+    severity: ERROR
+    message: "检测到关闭 TLS 证书校验 InsecureSkipVerify: true（CWE-295），存在中间人攻击风险。"
+    metadata:
+      cwe: "CWE-295"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    pattern: |
+      tls.Config{..., InsecureSkipVerify: true, ...}
+
+  - id: minisca.go.cwe327-weak-hash
+    languages: [go]
+    severity: WARNING
+    message: "检测到使用弱哈希算法 MD5/SHA1（CWE-327），须回读是否用于口令、令牌或签名。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: md5.New()
+          - pattern: md5.Sum(...)
+          - pattern: sha1.New()
+          - pattern: sha1.Sum(...)
+
+  - id: minisca.go.cwe338-math-rand
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到使用非密码学安全随机数 math/rand（CWE-338），须回读是否用于令牌或密钥生成。"
+    metadata:
+      cwe: "CWE-338"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: rand.Intn(...)
+          - pattern: rand.Int63()
+          - pattern: rand.Read(...)
+
+  - id: minisca.go.cwe732-permissive-file-mode
+    languages: [go]
+    severity: WARNING
+    message: "检测到过宽文件或目录权限 0777/0666（CWE-732），须核查部署权限边界。"
+    metadata:
+      cwe: "CWE-732"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "low"
+    patterns:
+      - pattern-either:
+          - pattern: os.WriteFile(..., 0777)
+          - pattern: os.WriteFile(..., 0o777)
+          - pattern: os.WriteFile(..., 0666)
+          - pattern: os.WriteFile(..., 0o666)
+          - pattern: os.Chmod(..., 0777)
+          - pattern: os.Chmod(..., 0o777)
+
+  - id: minisca.go.cwe601-http-redirect-dynamic
+    languages: [go]
+    severity: WARNING
+    message: "检测到使用动态目标地址执行 HTTP 重定向（CWE-601），须回读是否限制同源或白名单。"
+    metadata:
+      cwe: "CWE-601"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern: http.Redirect($W, $R, $URL, $CODE)
+      - pattern-not: http.Redirect($W, $R, "...", $CODE)
+
+  - id: minisca.go.cwe798-hardcoded-secret
+    languages: [go]
+    severity: ERROR
+    message: "检测到疑似硬编码敏感凭据常量（CWE-798），须回读是否来自安全配置或测试占位值。"
+    metadata:
+      cwe: "CWE-798"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "medium"
+    patterns:
+      - pattern-either:
+          - pattern: const $VAR = "$VAL"
+          - pattern: $VAR := "$VAL"
+      - metavariable-regex:
+          metavariable: $VAR
+          regex: (?i).*(secret|token|apikey|api_key|passwd|password).*
+      - metavariable-regex:
+          metavariable: $VAL
+          regex: .{6,}
+
+  - id: minisca.go.cwe532-log-request-info
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到日志直接打印请求头、URL 或敏感变量（CWE-532），须回读脱敏措施。"
+    metadata:
+      cwe: "CWE-532"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: log.Printf(..., $R.Header, ...)
+          - pattern: log.Println(..., $R.Header, ...)
+          - pattern: log.Printf(..., $R.URL, ...)
+          - pattern: log.Println(..., $R.URL, ...)
+
+  - id: minisca.go.cwe208-plain-secret-compare
+    languages: [go]
+    severity: WARNING
+    message: "高噪线索：检测到对令牌/密钥/签名变量使用普通字符串比较而非 subtle.ConstantTimeCompare（CWE-208）。"
+    metadata:
+      cwe: "CWE-208"
+      rules_version: "minisca-semgrep-v3.0"
+      noise: "high"
+    patterns:
+      - pattern-either:
+          - pattern: $A == $B
+          - pattern: $A != $B
+      - metavariable-regex:
+          metavariable: $A
+          regex: (?i)^[A-Za-z_][A-Za-z0-9_.]*(token|secret|signature|hmac|pin|apikey)[A-Za-z0-9_.]*$
+      - pattern-not: $A == ""
+      - pattern-not: $A != ""

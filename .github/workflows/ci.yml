@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  go-and-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: minisca
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: minisca_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U minisca -d minisca_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up uv & Agent environment
+        uses: astral-sh/setup-uv@v5
+      - run: uv sync --project agent --locked
+
+      - name: Check Go formatting and vet
+        run: |
+          test -z "$(gofmt -l ./cmd ./internal)"
+          go vet ./cmd/... ./internal/...
+
+      - name: Run Go tests with race detector
+        env:
+          MINISCA_TEST_PG_DSN: "postgres://minisca:ci_test_password@127.0.0.1:5432/minisca_test?sslmode=disable"
+          MINISCA_REDIS_ADDR: "127.0.0.1:6379"
+        run: go test -race ./cmd/... ./internal/...
+
+      - name: Verify Go build
+        run: go build ./cmd/minisca
+
+  python-agent-and-eval:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Check online agent
+        run: |
+          cd agent
+          uv sync --locked
+          uv run --locked python -m compileall -q src tests
+          uv run --locked python -B -m unittest discover -s tests
+      - name: Check offline eval
+        run: |
+          cd eval
+          uv sync --locked
+          uv run --locked python -m compileall -q src tests
+          uv run --locked python -B -m unittest discover -s tests
+
+  web-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install, typecheck and build web
+        working-directory: web
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+  semgrep-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify Semgrep local rules positive/negative cases
+        run: |
+          pip install --no-cache-dir semgrep
+          PYTHONUTF8=1 SEMGREP_SEND_METRICS=off semgrep scan --metrics=off --test rules/semgrep

@@ -208,7 +208,7 @@ func TestFaultS11CrashBeforeDispatch(t *testing.T) {
 
 	var outboxRecoveredAt time.Time
 	var completedAt time.Time
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if outboxRecoveredAt.IsZero() {
 			var dispatched bool

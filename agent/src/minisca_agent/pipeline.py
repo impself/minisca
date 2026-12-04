@@ -1,12 +1,46 @@
 """调查流水线：组织输入、角色交接、盲复核与报告输出。"""
 
 import copy
+import json
 import os
+import threading
 
 from . import context_selector, protocol, roles
-from .base_agent import MAX_MODEL_ROUNDS, PAUSE_REASONS, BaseAgent, parse_decision
+from .base_agent import PAUSE_REASONS, BaseAgent, parse_decision
 from .dispatcher import ToolDispatcher
 from .llm_client import LLMClient
+
+CHECKPOINT_STATE_MAX_BYTES = 800 * 1024  # 预留协议信封空间，防止 checkpoint.save 触碰 1 MiB 单消息硬上限
+
+
+def fit_checkpoint_state(state: dict, max_bytes: int = CHECKPOINT_STATE_MAX_BYTES) -> dict:
+    """若检查点状态序列化后超出协议安全上限，从旧到新裁剪 transcript，完整保留 read_spans 与报告。"""
+    def encoded_len(obj: dict) -> int:
+        return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+    if encoded_len(state) <= max_bytes:
+        return state
+    trimmed = copy.deepcopy(state)
+    buckets: list[dict] = []
+    for key in ("planner", "investigation"):
+        snap = trimmed.get(key)
+        if isinstance(snap, dict) and isinstance(snap.get("transcript"), list):
+            buckets.append(snap)
+    for snap in trimmed.get("verifier_snapshots") or []:
+        if isinstance(snap, dict) and isinstance(snap.get("transcript"), list):
+            buckets.append(snap)
+    while encoded_len(trimmed) > max_bytes:
+        shrank = False
+        for snap in buckets:
+            tr = snap.get("transcript") or []
+            if tr:
+                # 每次裁掉较早的一半，快速收敛到预算内
+                drop = max(1, len(tr) // 2)
+                snap["transcript"] = tr[drop:]
+                shrank = True
+        if not shrank:
+            break
+    return trimmed
 
 
 class ScanPipeline:
@@ -17,6 +51,7 @@ class ScanPipeline:
         self._start = start_message
         self._tools = ToolDispatcher(channel)
         self._llm = LLMClient(channel)
+        self._cancel_event = threading.Event()
         self._finished = False
 
     # -- check 模式：工具探针与环境自检 --
@@ -45,6 +80,14 @@ class ScanPipeline:
             "count": len(symbols.get("items") or []),
             "ambiguous": bool(symbols.get("ambiguous")),
         }
+        surface = self._tools.attack_surface(limit=10)
+        results["attack_surface"] = {
+            "ok": self._tools.ok(surface),
+            "tool_version": surface.get("tool_version", ""),
+            "count": len(surface.get("entrypoints") or []),
+            "complete": bool(surface.get("complete")),
+            "incomplete_reasons": surface.get("incomplete_reasons") or [],
+        }
         semgrep = self._tools.semgrep(limit=10)
         results["semgrep"] = {
             "ok": self._tools.ok(semgrep),
@@ -69,6 +112,7 @@ class ScanPipeline:
                 self._run_source_probe(message)
             return
         if mtype == "cancel":
+            self._cancel_event.set()
             self._channel.reply(message, "cancel.ack")
             return
         self._channel.reply(message, "error", code="unknown_type",
@@ -150,8 +194,8 @@ class ScanPipeline:
         stage = "done"
 
         try:
+            surface = self._tools.attack_surface()
             if mode == "single":
-                worker_rounds = int(self._start.get("max_rounds") or (MAX_MODEL_ROUNDS + 2))
                 worker = BaseAgent(
                     self._channel,
                     self._tools,
@@ -160,10 +204,10 @@ class ScanPipeline:
                     role="worker",
                     purpose="investigate",
                     work_id="W1",
-                    max_rounds=worker_rounds,
                     max_context_tokens=max_tokens,
                     resume_state=resume_state.get("investigation") if resume_state else None,
                     business_rules=business_rules,
+                    cancel_event=self._cancel_event,
                 )
                 report = worker.run()
                 investigation_snapshot = worker.snapshot()
@@ -194,6 +238,7 @@ class ScanPipeline:
                         resume_only_unverified=True,
                         prior_snapshots=prior_verifiers,
                         business_rules=business_rules,
+                        cancel_event=self._cancel_event,
                     )
                     stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
                 else:
@@ -220,8 +265,10 @@ class ScanPipeline:
                             snapshot_id=snapshot_id,
                             goal=investigate_goal,
                             scope=scope,
+                            surface=surface,
                             resume_state=planner_resume if isinstance(planner_resume, dict) else None,
                             business_rules=business_rules,
+                            cancel_event=self._cancel_event,
                         )
                         if early_report is None:
                             handoff_dicts = [packet.to_dict() for packet in packets]
@@ -245,10 +292,10 @@ class ScanPipeline:
                             purpose="investigate",
                             work_id=str(primary.get("work_id") or "W1"),
                             handoff=primary_handoff,
-                            max_rounds=int(self._start.get("max_rounds") or MAX_MODEL_ROUNDS),
                             max_context_tokens=max_tokens,
                             resume_state=worker_resume,
                             business_rules=business_rules,
+                            cancel_event=self._cancel_event,
                         )
                         report = worker.run()
                         investigation_snapshot = worker.snapshot()
@@ -263,27 +310,29 @@ class ScanPipeline:
                                 goal=goal,
                                 scope=scope,
                                 business_rules=business_rules,
+                                cancel_event=self._cancel_event,
                             )
                             stage = "verifier" if report.get("stop_reason") in PAUSE_REASONS else "done"
 
             protocol.log("report ready, saving checkpoint v2")
+            checkpoint_state = fit_checkpoint_state({
+                "goal": goal,
+                **({"business_context_sha256": business_context["sha256"]} if business_context else {}),
+                "pipeline_mode": mode,
+                "stage": stage,
+                "handoffs": handoff_dicts,
+                "planner": planner_snapshot,
+                "investigation": investigation_snapshot,
+                "verifier_snapshots": verifier_snapshots,
+                "omitted_refs": report.get("omitted_refs") or [],
+                "report_draft": report,
+                "stop_reason": report.get("stop_reason", ""),
+            })
             saved = self._channel.call(
                 "checkpoint.save",
                 params={
                     "version": "2",
-                    "state": {
-                        "goal": goal,
-                        **({"business_context_sha256": business_context["sha256"]} if business_context else {}),
-                        "pipeline_mode": mode,
-                        "stage": stage,
-                        "handoffs": handoff_dicts,
-                        "planner": planner_snapshot,
-                        "investigation": investigation_snapshot,
-                        "verifier_snapshots": verifier_snapshots,
-                        "omitted_refs": report.get("omitted_refs") or [],
-                        "report_draft": report,
-                        "stop_reason": report.get("stop_reason", ""),
-                    },
+                    "state": checkpoint_state,
                 },
             )
             protocol.log(f"checkpoint saved: {saved.get('checkpoint_id', '')}")

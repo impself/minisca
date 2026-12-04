@@ -44,15 +44,11 @@ func reviewRun(args []string) error {
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
 	businessFile := fs.String("business-context", "", "业务规则 JSON 文件（包含 rules 字符串数组）")
 	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）或 single（单 Agent 对照）")
-	maxCalls := fs.Int("max-calls", 0, "运行最大模型调用次数（0 表示不限）")
-	maxTokens := fs.Int("max-tokens", 0, "运行最大总 Token 预算（0 表示不限）")
-	maxRounds := fs.Int("max-rounds", 0, "单会话轮次上限（0 表示默认）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if fs.NArg() != 0 || !isUUIDText(*id) ||
-		(*mode != "verify" && *mode != "single") ||
-		*maxCalls < 0 || *maxTokens < 0 || *maxRounds < 0 {
+		(*mode != "verify" && *mode != "single") {
 		return fmt.Errorf("%w: 需要 --task <任务编号> 且参数合法", errUsage)
 	}
 
@@ -113,14 +109,14 @@ func reviewRun(args []string) error {
 	var runID, goal string
 	if businessContext != nil {
 		run, err := service.CreateFollowUpRun(ctx, *id, app.FollowUpInput{
-			Focus: *prompt, MaxCalls: *maxCalls, MaxTokens: *maxTokens, BusinessContext: businessContext,
+			Focus: *prompt, BusinessContext: businessContext,
 		})
 		if err != nil {
 			return err
 		}
 		runID, goal = run.ID, run.Goal
 	} else {
-		runID, goal, err = createTechnicalRun(ctx, service, *id, *prompt, cfg.LLM.Model, *maxCalls, *maxTokens)
+		runID, goal, err = createTechnicalRun(ctx, service, *id, *prompt, cfg.LLM.Model)
 		if err != nil {
 			return err
 		}
@@ -131,13 +127,10 @@ func reviewRun(args []string) error {
 	if service.LLM != nil {
 		requestTimeout = 0
 	}
-	result, err := service.RunAgentRunWithOptions(ctx, "agent/.venv/Scripts/python.exe",
+	result, err := service.RunAgentRunWithOptions(ctx, app.DefaultPythonPath(),
 		"data/agent-work", *id, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID, app.RunOptions{
 			PipelineMode:    *mode,
-			MaxCalls:        *maxCalls,
-			MaxTokens:       *maxTokens,
-			MaxRounds:       *maxRounds,
 			BusinessContext: businessContext,
 		})
 	if result != nil {
@@ -152,7 +145,7 @@ func reviewRun(args []string) error {
 	return nil
 }
 
-func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus, model string, maxCalls, maxTokens int) (runID, goal string, err error) {
+func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus, model string) (runID, goal string, err error) {
 	details, err := service.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", "", err
@@ -175,7 +168,7 @@ func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus
 	}
 	runID, err = service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{
 		TaskID: taskID, SnapshotDigest: digest, Model: model, Focus: focus, ParentRunID: parent,
-		ComposedGoal: goal, MaxCalls: maxCalls, MaxTokens: maxTokens,
+		ComposedGoal: goal,
 	})
 	return runID, goal, err
 }

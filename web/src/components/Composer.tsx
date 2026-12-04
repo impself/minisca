@@ -1,69 +1,42 @@
 import { type ComponentRef, useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
-import { App as AntApp, Checkbox, Input, Popover, Tooltip, Typography } from 'antd';
+import { App as AntApp, Checkbox, Input, Popover, Select, Tooltip, Typography } from 'antd';
 import {
   AimOutlined,
   ArrowUpOutlined,
+  BranchesOutlined,
   CloseOutlined,
+  DiffOutlined,
   FileZipOutlined,
   PauseOutlined,
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
-import { ApiError, createScan, type RunBudgetOption, type Skill } from '../api';
+import { ApiError, createGitScan, createScan, type ScanItem, type Skill } from '../api';
+import { appendPromptTemplate, type PromptTemplate } from '../promptTemplates';
 import { ModelSwitcher } from './ModelSwitcher';
+import { PromptTemplatePicker } from './PromptTemplatePicker';
 import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
-const budgetCallsStorageKey = 'ms-budget-max-calls';
-const budgetTokensStorageKey = 'ms-budget-max-tokens-v2';
-
-function readSavedBudget(key: string, fallback: string): string {
-  try {
-    const val = localStorage.getItem(key);
-    return val === null ? fallback : val;
-  } catch {
-    return fallback;
-  }
-}
-
-function parseBudgetInt(raw: string, max: number): number {
-  const n = Number.parseInt(raw.trim(), 10);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(max, n);
-}
-
-const scopeTemplates = [
-  {
-    key: 'focus-auth',
-    label: '重点查认证与越权',
-    desc: '检查登录认证、会话校验和权限控制',
-    snippet: '重点检查身份认证、权限校验与越权访问风险。',
-  },
-  {
-    key: 'trace-sink',
-    label: '追踪跨文件数据流',
-    desc: '从入口参数追踪到文件、命令或数据库调用',
-    snippet: '重点追踪外部输入到文件、命令或数据库操作的跨文件调用链与现有防护。',
-  },
-];
 
 interface ComposerProps {
   skills: Skill[];
+  promptTemplates: PromptTemplate[];
   selectedSkillIds: string[];
   onSkillChange: (ids: string[]) => void;
   prompt: string;
   onPromptChange: (value: string) => void;
   onSubmitted: (scanId: string) => void;
   /** 会话内的后续提交：以文本为补充重点发起一次新的审查；carryContext 为真时带入上一轮发现。 */
-  onFollowUp?: (focus: string, skillIds: string[], budget?: RunBudgetOption, carryContext?: boolean) => Promise<void>;
+  onFollowUp?: (focus: string, skillIds: string[], carryContext?: boolean) => Promise<void>;
   /** 会话内已有已完成的前序运行时，范围弹层提供「带入上一轮发现」开关。 */
   carryAvailable?: boolean;
+  /** 可选增量复审基线会话列表（已就绪快照）。 */
+  baseScans?: ScanItem[];
   onAttachmentChange?: (hasFile: boolean) => void;
-  /** 范围草稿（分析对象/禁止读取）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
+  /** 范围草稿（分析对象/禁止读取/增量基线）出现或清空时通知上层：样例快捷入口不支持自定义范围，需据此禁用。 */
   onScopeDraftChange?: (hasScope: boolean) => void;
-  /** 预算额度变化时通知上层：样例快捷入口与 ZIP 提交使用同一预算。 */
-  onBudgetChange?: (budget: RunBudgetOption) => void;
   allowAttachment?: boolean;
   /** 非空时禁用发送并展示原因（如审查进行中）。 */
   blockedReason?: string;
@@ -75,8 +48,8 @@ interface ComposerProps {
   onTextSubmit?: (text: string) => Promise<void>;
   /** 外部递增此计数时自动聚焦输入框（如点击未决项「补充审查」）。 */
   focusSignal?: number;
-  /** 从待发送队列填回编辑时，恢复原条目的预算上限与「带入上一轮发现」选项。 */
-  restoreOptions?: { seq: number; budget?: RunBudgetOption; carryContext?: boolean } | null;
+  /** 从待发送队列填回编辑时，恢复原条目的「带入上一轮发现」选项。 */
+  restoreOptions?: { seq: number; carryContext?: boolean } | null;
   /** 当前审查运行中时进入排队模式：发送改为加入待发送队列。 */
   queueMode?: boolean;
   /** 停止或取消当前正在运行的审查。 */
@@ -92,6 +65,7 @@ interface ComposerProps {
 
 export function Composer({
   skills,
+  promptTemplates,
   selectedSkillIds,
   onSkillChange,
   prompt,
@@ -99,9 +73,9 @@ export function Composer({
   onSubmitted,
   onFollowUp,
   carryAvailable = false,
+  baseScans = [],
   onAttachmentChange,
   onScopeDraftChange,
-  onBudgetChange,
   allowAttachment = true,
   blockedReason,
   locked = false,
@@ -120,36 +94,20 @@ export function Composer({
   pauseTooltip = '当前轮次结束后暂停并保存进度，之后可继续审查',
 }: ComposerProps) {
   const { message } = AntApp.useApp();
+  const [sourceMode, setSourceMode] = useState<'zip' | 'git'>('zip');
   const [file, setFile] = useState<File | null>(null);
+  const [gitUrl, setGitUrl] = useState('');
+  const [gitRef, setGitRef] = useState('');
+  const [baseTaskId, setBaseTaskId] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [scopePopOpen, setScopePopOpen] = useState(false);
   const [analyzePaths, setAnalyzePaths] = useState('');
   const [denyReadPaths, setDenyReadPaths] = useState('');
-  const [maxCallsRaw, setMaxCallsRaw] = useState(() => readSavedBudget(budgetCallsStorageKey, '12'));
-  const [maxTokensRaw, setMaxTokensRaw] = useState(() => readSavedBudget(budgetTokensStorageKey, ''));
   const [carryContext, setCarryContext] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<ComponentRef<typeof Input.TextArea>>(null);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(budgetCallsStorageKey, maxCallsRaw);
-      localStorage.setItem(budgetTokensStorageKey, maxTokensRaw);
-    } catch {
-      // 隐私模式下忽略 localStorage 写入失败。
-    }
-  }, [maxCallsRaw, maxTokensRaw]);
-
-  const budgetOption: RunBudgetOption = {
-    maxCalls: parseBudgetInt(maxCallsRaw, 500),
-    maxTokens: parseBudgetInt(maxTokensRaw, 10_000_000),
-  };
-  const hasBudgetCap = Boolean((budgetOption.maxCalls ?? 0) > 0 || (budgetOption.maxTokens ?? 0) > 0);
-
-  // 幂等键与提交内容绑定：相同内容重试复用原键（网络未知结果可取回原任务），
-  // 失败后修改 ZIP 或需求再发送属于新的明确提交，使用新键，避免 409 死锁。
   const idemKey = useRef(crypto.randomUUID());
   const lastSignature = useRef<string | null>(null);
 
@@ -161,52 +119,61 @@ export function Composer({
 
   useEffect(() => {
     if (!restoreOptions || restoreOptions.seq <= 0) return;
-    if (restoreOptions.budget !== undefined) {
-      const calls = restoreOptions.budget.maxCalls ?? 0;
-      const tokens = restoreOptions.budget.maxTokens ?? 0;
-      setMaxCallsRaw(calls > 0 ? String(calls) : '0');
-      setMaxTokensRaw(tokens > 0 ? String(tokens) : '0');
-    }
     if (restoreOptions.carryContext !== undefined) {
       setCarryContext(restoreOptions.carryContext);
     }
   }, [restoreOptions]);
 
-  const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim());
+  const hasSourceScope = Boolean(analyzePaths.trim() || denyReadPaths.trim() || baseTaskId);
   useEffect(() => {
     onScopeDraftChange?.(hasSourceScope);
   }, [hasSourceScope, onScopeDraftChange]);
 
-  const budgetCalls = budgetOption.maxCalls ?? 0;
-  const budgetTokens = budgetOption.maxTokens ?? 0;
-  useEffect(() => {
-    onBudgetChange?.(budgetOption);
-    // 仅在额度数值变化时通知，避免对象每次渲染都触发上层保存。
-  }, [budgetCalls, budgetTokens, onBudgetChange]);
-
-  const invalidType = file !== null && !file.name.toLowerCase().endsWith('.zip');
-  const oversize = file !== null && file.size > maxZipBytes;
-  const localIssue = invalidType ? '只支持 ZIP 压缩包' : oversize ? '文件超过 100 MiB 上限' : null;
+  const trimmedGitUrl = gitUrl.trim();
+  const invalidGitUrl = sourceMode === 'git' && trimmedGitUrl !== '' && !/^https?:\/\/\S+$/i.test(trimmedGitUrl);
+  const invalidType = sourceMode === 'zip' && file !== null && !file.name.toLowerCase().endsWith('.zip');
+  const oversize = sourceMode === 'zip' && file !== null && file.size > maxZipBytes;
+  const localIssue = invalidGitUrl
+    ? 'Git 仓库地址仅支持 http:// 或 https://'
+    : invalidType
+      ? '只支持 ZIP 压缩包'
+      : oversize
+        ? '文件超过 100 MiB 上限'
+        : null;
+  const hasCodeSource = sourceMode === 'git' ? trimmedGitUrl !== '' : file !== null;
   const blocked = Boolean(blockedReason) || locked;
   const sendDisabled = submitting || localIssue !== null || blocked
-    || (allowAttachment ? (!file && (hasSourceScope || !onTextSubmit || !prompt.trim())) : !prompt.trim());
-  const bottomHint = blockedReason ?? (hasSourceScope ? '已设置目录范围，上传 ZIP 时生效'
-    : allowAttachment ? '支持 .zip（100 MiB 以内），默认审查全部代码' : '');
+    || (allowAttachment
+      ? (!hasCodeSource && (sourceMode === 'git' || hasSourceScope || !onTextSubmit || !prompt.trim()))
+      : !prompt.trim());
+  const bottomHint = blockedReason ?? (baseTaskId
+    ? '已启用增量复审：自动聚焦变更文件，未变更文件可作为辅助上下文只读'
+    : hasSourceScope
+      ? '已设置目录范围，提交源码快照时生效'
+      : allowAttachment
+        ? (sourceMode === 'git' ? '受控 HTTP/HTTPS 只读拉取（不执行仓库脚本，不设调用或轮次上限）' : '支持 .zip（100 MiB 以内），不设调用或轮次上限')
+        : '');
 
   const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
+  const selectedBaseScan = baseScans.find((s) => s.id === baseTaskId);
 
   const chooseFile = (selected: File | null) => {
+    setSourceMode('zip');
     setFile(selected);
     onAttachmentChange?.(selected !== null);
     setError(null);
   };
 
-  const insertScopeTemplate = (snippet: string) => {
-    const trimmed = prompt.trimEnd();
-    const next = trimmed ? `${trimmed}\n${snippet}` : snippet;
-    onPromptChange(next);
-    setScopePopOpen(false);
-    textareaRef.current?.focus();
+  const toggleGitMode = () => {
+    if (sourceMode === 'git') {
+      setSourceMode('zip');
+      onAttachmentChange?.(file !== null);
+    } else {
+      setSourceMode('git');
+      setFile(null);
+      onAttachmentChange?.(trimmedGitUrl !== '');
+    }
+    setError(null);
   };
 
   const submit = async () => {
@@ -217,7 +184,7 @@ export function Composer({
       setSubmitting(true);
       setError(null);
       try {
-        await onFollowUp(focus, selectedSkillIds, budgetOption, carryAvailable && carryContext);
+        await onFollowUp(focus, selectedSkillIds, carryAvailable && carryContext);
         onPromptChange('');
       } catch (err) {
         setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
@@ -226,6 +193,50 @@ export function Composer({
       }
       return;
     }
+
+    const toPaths = (value: string) => value.split('\n').map((path) => path.trim()).filter(Boolean);
+
+    if (sourceMode === 'git') {
+      setSubmitting(true);
+      setError(null);
+      const signature = JSON.stringify(['git', trimmedGitUrl, gitRef.trim(), prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]);
+      if (lastSignature.current !== signature) {
+        idemKey.current = crypto.randomUUID();
+        lastSignature.current = signature;
+      }
+      try {
+        const result = await createGitScan({
+          gitUrl: trimmedGitUrl,
+          ref: gitRef.trim() || undefined,
+          prompt,
+          idempotencyKey: idemKey.current,
+          skillIds: selectedSkillIds,
+          projectId: scopeProjectId,
+          baseTaskId: baseTaskId || undefined,
+          sourceScope: {
+            analyze: toPaths(analyzePaths),
+            denyRead: toPaths(denyReadPaths),
+          },
+        });
+        message.success('Git 仓库快照已导入');
+        setGitUrl('');
+        setGitRef('');
+        setBaseTaskId('');
+        setAnalyzePaths('');
+        setDenyReadPaths('');
+        setSourceMode('zip');
+        onAttachmentChange?.(false);
+        onPromptChange('');
+        lastSignature.current = null;
+        onSubmitted(result.scanId);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Git 仓库导入失败，请重试');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const zip = file;
     // 无附件的纯文本发送：附件驱动的模式二分——直接开始通用对话。
     if (!zip) {
@@ -245,13 +256,12 @@ export function Composer({
     }
     setSubmitting(true);
     setError(null);
-    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths, budgetCalls, budgetTokens]);
+    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]);
     if (lastSignature.current !== signature) {
       idemKey.current = crypto.randomUUID();
       lastSignature.current = signature;
     }
     try {
-      const toPaths = (value: string) => value.split('\n').map((path) => path.trim()).filter(Boolean);
       const result = await createScan(
         zip,
         prompt,
@@ -262,10 +272,11 @@ export function Composer({
           analyze: toPaths(analyzePaths),
           denyRead: toPaths(denyReadPaths),
         },
-        budgetOption,
+        baseTaskId || undefined,
       );
       message.success('已提交，源码导入中');
       setFile(null);
+      setBaseTaskId('');
       setAnalyzePaths('');
       setDenyReadPaths('');
       onAttachmentChange?.(false);
@@ -313,7 +324,43 @@ export function Composer({
       }}
       onDrop={handleDrop}
     >
-      {file !== null && (
+      {allowAttachment && sourceMode === 'git' && (
+        <div className="ms-composer-git" role="region" aria-label="Git 仓库导入">
+          <span className="ms-composer-file-icon"><BranchesOutlined /></span>
+          <Input
+            size="small"
+            className="ms-composer-git-url"
+            aria-label="Git 仓库 URL"
+            placeholder="https://example.com/org/repo.git（仅支持受控 HTTP/HTTPS）"
+            value={gitUrl}
+            disabled={submitting || blocked}
+            onChange={(event) => {
+              const v = event.target.value;
+              setGitUrl(v);
+              onAttachmentChange?.(v.trim() !== '');
+              setError(null);
+            }}
+          />
+          <Input
+            size="small"
+            className="ms-composer-git-ref"
+            aria-label="Git 分支或提交"
+            placeholder="分支/Tag/Commit（默认 HEAD）"
+            value={gitRef}
+            disabled={submitting || blocked}
+            onChange={(event) => setGitRef(event.target.value)}
+          />
+          <button
+            type="button"
+            className="ms-composer-file-remove"
+            aria-label="关闭 Git 仓库输入"
+            onClick={toggleGitMode}
+          >
+            <CloseOutlined />
+          </button>
+        </div>
+      )}
+      {sourceMode === 'zip' && file !== null && (
         <div className="ms-composer-file" aria-label={`已选择压缩包 ${file.name}`}>
           <span className="ms-composer-file-icon"><FileZipOutlined /></span>
           <span className="ms-composer-file-body">
@@ -331,6 +378,23 @@ export function Composer({
           >
             <CloseOutlined />
           </button>
+        </div>
+      )}
+      {allowAttachment && selectedBaseScan && (
+        <div className="ms-composer-skills" aria-label="已选增量复审基线">
+          <span className="ms-composer-skill-pill">
+            <DiffOutlined />
+            <span>增量基线：{selectedBaseScan.goal || '默认审查'} (#{selectedBaseScan.id.slice(0, 8)})</span>
+            {!blocked && (
+              <button
+                type="button"
+                aria-label="清除增量复审基线"
+                onClick={() => setBaseTaskId('')}
+              >
+                <CloseOutlined />
+              </button>
+            )}
+          </span>
         </div>
       )}
       {selectedSkills.length > 0 && (
@@ -366,7 +430,7 @@ export function Composer({
         autoSize={{ minRows: 2, maxRows: 8 }}
         variant="borderless"
         placeholder={allowAttachment
-          ? '输入审查重点，或拖入 ZIP 代码包开始分析…'
+          ? (sourceMode === 'git' ? '填写审查重点（可选），发送后拉取受控只读快照并开始审查…' : '输入审查重点，或拖入 ZIP 代码包 / 切换 Git 仓库开始分析…')
           : queueMode
             ? '当前正在审查，输入内容将加入待发送队列（本轮结束后自动执行）…'
             : '输入补充审查重点（例如：重点查某个接口或确认已有防护）…'}
@@ -375,44 +439,75 @@ export function Composer({
       />
       <div className="ms-composer-toolbar">
         {allowAttachment && (
-          <Tooltip title="选择 .zip 代码包" placement="top">
-            <button
-              type="button"
-              className="ms-tool-pill ms-tool-pill--text"
-              aria-label="上传 ZIP"
-              onClick={() => fileInput.current?.click()}
-            >
-              <UploadOutlined />
-              <span className="ms-tool-pill-label">上传 ZIP</span>
-              <input
-                ref={fileInput}
-                type="file"
-                accept=".zip"
-                hidden
-                onChange={(event) => {
-                  chooseFile(event.target.files?.[0] ?? null);
-                  event.target.value = '';
-                }}
-              />
-            </button>
-          </Tooltip>
+          <>
+            <Tooltip title="选择 .zip 代码包" placement="top">
+              <button
+                type="button"
+                className="ms-tool-pill ms-tool-pill--text"
+                aria-label="上传 ZIP"
+                onClick={() => fileInput.current?.click()}
+              >
+                <UploadOutlined />
+                <span className="ms-tool-pill-label">上传 ZIP</span>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".zip"
+                  hidden
+                  onChange={(event) => {
+                    chooseFile(event.target.files?.[0] ?? null);
+                    event.target.value = '';
+                  }}
+                />
+              </button>
+            </Tooltip>
+            <Tooltip title="通过受控 HTTP/HTTPS 地址导入 Git 仓库只读快照" placement="top">
+              <button
+                type="button"
+                className={`ms-tool-pill ms-tool-pill--text${sourceMode === 'git' ? ' is-active' : ''}`}
+                aria-label="导入 Git 仓库"
+                aria-pressed={sourceMode === 'git'}
+                disabled={blocked}
+                onClick={toggleGitMode}
+              >
+                <BranchesOutlined />
+                <span className="ms-tool-pill-label">Git 仓库</span>
+              </button>
+            </Tooltip>
+          </>
         )}
         <Popover
           trigger="click"
           placement="topLeft"
           arrow={false}
-          open={scopePopOpen}
-          onOpenChange={setScopePopOpen}
           content={
             <div className="ms-scope-pop">
-              <p className="ms-skill-pop-title">审查范围与重点</p>
+              <p className="ms-skill-pop-title">审查范围</p>
               {allowAttachment && (
                 <>
+                  {baseScans.length > 0 && (
+                    <>
+                      <label className="ms-scope-field-label" htmlFor="ms-base-task">增量复审基线（可选）</label>
+                      <Select
+                        id="ms-base-task"
+                        size="small"
+                        allowClear
+                        placeholder="选择已有就绪会话（仅审查变更文件）"
+                        value={baseTaskId || undefined}
+                        onChange={(val) => setBaseTaskId(val ?? '')}
+                        style={{ width: '100%', marginBottom: 8 }}
+                        options={baseScans.map((s) => ({
+                          value: s.id,
+                          label: `${(s.goal || '默认审查').slice(0, 26)} (#${s.id.slice(0, 8)}${s.git_commit ? ` · ${s.git_commit.slice(0, 7)}` : ''})`,
+                        }))}
+                      />
+                    </>
+                  )}
                   <label className="ms-scope-field-label" htmlFor="ms-analyze-paths">重点分析路径</label>
                   <Input.TextArea
                     id="ms-analyze-paths"
                     aria-label="重点分析路径"
-                    placeholder="每行一个相对路径（留空则分析全部）"
+                    placeholder="每行一个相对路径（留空则分析全部，增量模式自动取变更文件）"
                     rows={2}
                     value={analyzePaths}
                     onChange={(event) => setAnalyzePaths(event.target.value)}
@@ -440,49 +535,6 @@ export function Composer({
                   <p className="ms-scope-field-label">上一轮的候选与待核查事项作为本轮调查线索，不提供给独立复核</p>
                 </div>
               )}
-              <div className="ms-budget-pop-section">
-                <p className="ms-scope-field-label">单次预算提醒（超限暂停询问，留空或 0 不限）</p>
-                <div className="ms-budget-grid">
-                  <label className="ms-budget-field">
-                    <span>调用上限</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={500}
-                      size="small"
-                      placeholder="不限"
-                      value={maxCallsRaw}
-                      onChange={(event) => setMaxCallsRaw(event.target.value)}
-                    />
-                  </label>
-                  <label className="ms-budget-field">
-                    <span>Token 上限</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={10000000}
-                      step={10000}
-                      size="small"
-                      placeholder="不限"
-                      value={maxTokensRaw}
-                      onChange={(event) => setMaxTokensRaw(event.target.value)}
-                    />
-                  </label>
-                </div>
-              </div>
-              <div className="ms-scope-pop-list">
-                {scopeTemplates.map((tpl) => (
-                  <button
-                    key={tpl.key}
-                    type="button"
-                    className="ms-scope-pop-item"
-                    onClick={() => insertScopeTemplate(tpl.snippet)}
-                  >
-                    <span className="ms-skill-pop-name">{tpl.label}</span>
-                    <span className="ms-skill-pop-desc">{tpl.desc}</span>
-                  </button>
-                ))}
-              </div>
             </div>
           }
         >
@@ -493,8 +545,8 @@ export function Composer({
             disabled={blocked}
           >
             <AimOutlined />
-            <span className="ms-tool-pill-label">范围{hasBudgetCap ? ` · ${budgetOption.maxCalls || '∞'}次` : ''}</span>
-            {carryAvailable && carryContext && <span className="ms-tool-pill-flag" aria-hidden="true" />}
+            <span className="ms-tool-pill-label">范围{baseTaskId ? ' · 增量' : ''}</span>
+            {((carryAvailable && carryContext) || hasSourceScope) && <span className="ms-tool-pill-flag" aria-hidden="true" />}
           </button>
         </Popover>
         <Popover
@@ -525,6 +577,10 @@ export function Composer({
             <span className="ms-tool-pill-label">技能{selectedSkillIds.length > 0 ? ` ${selectedSkillIds.length}/3` : ''}</span>
           </button>
         </Popover>
+        <PromptTemplatePicker templates={promptTemplates} disabled={submitting || blocked} onInsert={(text) => {
+          onPromptChange(appendPromptTemplate(prompt, text));
+          textareaRef.current?.focus();
+        }} />
         <ModelSwitcher />
         <span className="ms-composer-spacer" />
         {prompt.length > 0 && (
@@ -558,7 +614,7 @@ export function Composer({
             </button>
           </Tooltip>
         )}
-        <Tooltip title={sendDisabled ? '输入消息或选择 ZIP' : (queueMode ? '加入待发送队列' : '发送')} placement="top">
+        <Tooltip title={sendDisabled ? '输入消息、选择 ZIP 或填写 Git 仓库' : (queueMode ? '加入待发送队列' : '发送')} placement="top">
           <button
             type="button"
             className="ms-composer-send"

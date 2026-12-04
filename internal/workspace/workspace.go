@@ -107,6 +107,9 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		seenFold    = map[string]bool{} // 大小写折叠查重：Windows 解压同名覆盖
 		directories = map[string]bool{}
 	)
+	if int64(len(zr.File)) > lim.MaxEntries*4 {
+		return nil, fmt.Errorf("%w: zip has too many total entries (%d)", ErrInvalidArchive, len(zr.File))
+	}
 	for _, zf := range zr.File {
 		if strings.HasSuffix(zf.Name, "/") {
 			continue // 目录条目：按需创建目录，不落盘、不计数
@@ -142,11 +145,11 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		if !zf.FileInfo().Mode().IsRegular() {
 			return nil, fmt.Errorf("%w: zip entry %q is not a regular file (mode %v)", ErrInvalidArchive, rel, zf.FileInfo().Mode())
 		}
-		// 声明大小预检：只为快速失败，不代表信任。
-		if int64(zf.UncompressedSize64) > lim.MaxFileBytes {
+		// 声明大小预检（无符号比较防 uint64→int64 溢出绕过）：只为快速失败，不代表信任。
+		if zf.UncompressedSize64 > uint64(lim.MaxFileBytes) {
 			return nil, fmt.Errorf("%w: zip entry %q declares %d bytes, exceeds limit %d", ErrInvalidArchive, rel, zf.UncompressedSize64, lim.MaxFileBytes)
 		}
-		if total+int64(zf.UncompressedSize64) > lim.MaxTotalBytes {
+		if total >= lim.MaxTotalBytes || zf.UncompressedSize64 > uint64(lim.MaxTotalBytes-total) {
 			return nil, fmt.Errorf("%w: zip total would exceed limit %d at entry %q", ErrInvalidArchive, lim.MaxTotalBytes, rel)
 		}
 

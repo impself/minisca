@@ -6,7 +6,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -85,6 +84,12 @@ func (a api) createScan(c *gin.Context) {
 		projectID = &id
 	}
 
+	baseTaskID := strings.TrimSpace(c.PostForm("base_task_id"))
+	if baseTaskID != "" && !validUUID(baseTaskID) {
+		respondError(c, http.StatusBadRequest, "invalid_base_task_id", "基线会话编号须为 36 位 UUID")
+		return
+	}
+
 	path, err := saveUpload(file)
 	if err != nil {
 		respondInternal(c, err)
@@ -101,15 +106,8 @@ func (a api) createScan(c *gin.Context) {
 			}
 		}
 	}
-	maxCalls, okCalls := parseOptionalNonNegInt(c.PostForm("max_calls"))
-	maxTokens, okTokens := parseOptionalNonNegInt(c.PostForm("max_tokens"))
-	if !okCalls || !okTokens || !validBudgetBounds(maxCalls, maxTokens) {
-		respondError(c, http.StatusBadRequest, "invalid_budget", "预算须为合理范围内的非负整数（调用 <= 500，Token <= 10000000）")
-		return
-	}
 	result, err := a.svc.ImportTask(c.Request.Context(), path, app.ScanInput{
-		Goal: prompt, Key: idemKey, SkillIDs: skillIDs, Scope: scope,
-		MaxCalls: maxCalls, MaxTokens: maxTokens,
+		Goal: prompt, Key: idemKey, BaseTaskID: baseTaskID, SkillIDs: skillIDs, Scope: scope,
 	})
 	switch {
 	case err == nil:
@@ -123,6 +121,10 @@ func (a api) createScan(c *gin.Context) {
 		respondJSON(c, http.StatusAccepted, createBody{ScanID: result.Task.ID, ImportStatus: result.Task.ImportStatus})
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
+	case errors.Is(err, app.ErrBaseTaskNotReady):
+		respondError(c, http.StatusBadRequest, "invalid_base_task", "增量基线会话不存在或快照尚未就绪")
+	case errors.Is(err, app.ErrNoChangedFiles):
+		respondError(c, http.StatusBadRequest, "no_changes", "新快照相对基线没有新增或修改的文件，已取消增量审查")
 	case errors.Is(err, app.ErrSkillPayload):
 		respondError(c, http.StatusBadRequest, "invalid_skills", err.Error())
 	case errors.Is(err, tools.ErrInvalidScope):
@@ -138,18 +140,6 @@ func (a api) createScan(c *gin.Context) {
 type createBody struct {
 	ScanID       string `json:"scan_id"`
 	ImportStatus string `json:"import_status"`
-}
-
-func parseOptionalNonNegInt(raw string) (int, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, true
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return 0, false
-	}
-	return v, true
 }
 
 // limitBody 限制请求体总量；实际超限时 multipart 解析返回 MaxBytesError，

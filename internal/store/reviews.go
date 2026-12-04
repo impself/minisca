@@ -13,16 +13,21 @@ import (
 
 // WorkItem 是当前代次 work_items 的只读视图，供前端任务控制与执行时间线分项展示。
 type WorkItem struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	WorkKey     string    `json:"work_key"`
-	Generation  int       `json:"generation"`
-	Status      string    `json:"status"`
-	PendingDeps int       `json:"pending_deps"`
-	Attempt     int       `json:"attempt"`
-	MaxAttempts int       `json:"max_attempts"`
-	OwnerID     *string   `json:"owner_id"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID            string     `json:"id"`
+	Kind          string     `json:"kind"`
+	WorkKey       string     `json:"work_key"`
+	Generation    int        `json:"generation"`
+	Status        string     `json:"status"`
+	PendingDeps   int        `json:"pending_deps"`
+	Attempt       int        `json:"attempt"`
+	MaxAttempts   int        `json:"max_attempts"`
+	OwnerID       *string    `json:"owner_id"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	StartedAt     *time.Time `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	EvidenceCount int        `json:"evidence_count"`
+	CallCount     int        `json:"call_count"`
+	TotalTokens   int64      `json:"total_tokens"`
 }
 
 // Run 是 review_runs 的查询视图：会话详情展示运行编号、状态、补充重点、
@@ -45,6 +50,7 @@ type Run struct {
 	Model           string
 	Report          []byte
 	WorkItems       []WorkItem
+	WorkEdges       []WorkEdge
 	StartedAt       time.Time
 	FinishedAt      *time.Time
 }
@@ -63,18 +69,7 @@ const runUsedStatsLATERAL = `LEFT JOIN LATERAL (
 
 const runWorkItemsLATERAL = `LEFT JOIN LATERAL (
 	SELECT jsonb_agg(
-		jsonb_build_object(
-			'id', w.id::text,
-			'kind', w.kind,
-			'work_key', w.work_key,
-			'generation', w.generation,
-			'status', w.status,
-			'pending_deps', w.pending_deps,
-			'attempt', w.attempt,
-			'max_attempts', w.max_attempts,
-			'owner_id', w.owner_id,
-			'updated_at', w.updated_at
-		) ORDER BY
+		` + workItemDocument + ` ORDER BY
 			CASE w.kind
 				WHEN 'plan' THEN 1
 				WHEN 'investigate' THEN 2
@@ -84,17 +79,20 @@ const runWorkItemsLATERAL = `LEFT JOIN LATERAL (
 			END,
 			w.work_key
 	) AS work_items
-	FROM work_items w
+	FROM work_items w ` + workItemStats + `
 	WHERE w.run_id = r.id AND w.generation = r.generation
 ) wi ON TRUE`
 
-// TaskRuns 按启动时间倒序返回任务的全部运行，并在同一语句快照中读取各运行当前代次的 work_items。
+// TaskRuns 在同一语句快照中读取运行及其当前代次的工作项与依赖边。
 func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT r.id::text, r.status, r.focus, r.max_calls, r.max_tokens, r.pause_reason, r.business_context,
 			COALESCE(mc.used_calls, 0), COALESCE(mc.used_tokens, 0),
 			r.started_at, r.finished_at, r.generation, r.control_state,
-			COALESCE(wi.work_items, '[]'::jsonb)
+			COALESCE(wi.work_items, '[]'::jsonb),
+			COALESCE((SELECT jsonb_agg(jsonb_build_object('upstream_id', d.upstream_id, 'downstream_id', d.downstream_id)
+				ORDER BY d.upstream_id, d.downstream_id) FROM work_deps d
+				WHERE d.run_id = r.id AND d.generation = r.generation), '[]'::jsonb)
 		 FROM review_runs r
 		 `+runUsedStatsLATERAL+`
 		 `+runWorkItemsLATERAL+`
@@ -108,16 +106,17 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	var runs []Run
 	for rows.Next() {
 		var r Run
-		var rawItems []byte
+		var rawItems, rawEdges []byte
 		if err := rows.Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason, &r.BusinessContext,
 			&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState,
-			&rawItems); err != nil {
+			&rawItems, &rawEdges); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
-		if len(rawItems) > 0 && string(rawItems) != "[]" {
-			if err := json.Unmarshal(rawItems, &r.WorkItems); err != nil {
-				return nil, fmt.Errorf("decode work items of run %s: %w", r.ID, err)
-			}
+		if err := json.Unmarshal(rawItems, &r.WorkItems); err != nil {
+			return nil, fmt.Errorf("decode work items of run %s: %w", r.ID, err)
+		}
+		if err := json.Unmarshal(rawEdges, &r.WorkEdges); err != nil {
+			return nil, fmt.Errorf("decode work edges of run %s: %w", r.ID, err)
 		}
 		runs = append(runs, r)
 	}

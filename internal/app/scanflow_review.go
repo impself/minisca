@@ -10,6 +10,7 @@ import (
 
 	"github.com/impself/minisca/internal/modelgate"
 	"github.com/impself/minisca/internal/scanflow"
+	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 	"github.com/jackc/pgx/v5"
 )
@@ -146,7 +147,7 @@ func (g *sourceReviewGateway) authorize(ctx context.Context, scanID, runID, _ st
 		AND work_key = $2 ORDER BY generation LIMIT 1`, runID, g.lease.WorkKey).Scan(&originalWorkID); err != nil {
 		return modelgate.Decision{}, err
 	}
-	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, "scanflow-verify/"+originalWorkID, purpose, inputTokens, modelName, profileID)
+	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, store.ScanFlowVerifyRequestPrefix+originalWorkID, purpose, inputTokens, modelName, profileID)
 	if err != nil {
 		return decision, err
 	}

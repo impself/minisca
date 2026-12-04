@@ -61,9 +61,9 @@ type Lease struct {
 	Attempt        int
 }
 
-// LockVerificationClaim 在模型请求登记前核对复核项执行资格。
-// 先锁运行再锁工作项；不同复核项可以同时登记。调用方提交事务后才能发送请求。
-func LockVerificationClaim(ctx context.Context, tx pgx.Tx, lease Lease) error {
+// LockWorkClaim 在模型请求登记前核对当前工作项执行资格（适用于 plan/investigate/verify）。
+// 先锁运行再锁工作项；不同工作项可以同时登记。调用方提交事务后才能发送请求。
+func LockWorkClaim(ctx context.Context, tx pgx.Tx, lease Lease) error {
 	var present int
 	err := tx.QueryRow(ctx, `SELECT 1 FROM review_runs
 		WHERE id = $1::uuid AND task_id = $2::uuid AND generation = $3
@@ -78,9 +78,9 @@ func LockVerificationClaim(ctx context.Context, tx pgx.Tx, lease Lease) error {
 	err = tx.QueryRow(ctx, `WITH claimed AS MATERIALIZED (
 		SELECT lease_until FROM work_items
 		WHERE id = $1::uuid AND run_id = $2::uuid AND generation = $3
-		  AND kind = 'verify' AND status = 'running' AND fencing_token = $4 FOR UPDATE
+		  AND kind = $4 AND status = 'running' AND fencing_token = $5 FOR UPDATE
 	) SELECT 1 FROM claimed WHERE lease_until > clock_timestamp()`,
-		lease.WorkID, lease.Run.RunID, lease.Run.Generation, lease.FencingToken).Scan(&present)
+		lease.WorkID, lease.Run.RunID, lease.Run.Generation, lease.Kind, lease.FencingToken).Scan(&present)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStaleLeaseToken
 	}

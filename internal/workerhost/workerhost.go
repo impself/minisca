@@ -45,7 +45,8 @@ type Config struct {
 	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
 	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
 	BusinessContext  json.RawMessage
-	SourceProbePath  string // 可选：无模型复核探针读取的快照路径
+	SourceProbePath  string          // 可选：无模型复核探针读取的快照路径
+	StagePayload     json.RawMessage // 可选：ScanFlow 阶段执行载荷（handoff 或 blind_input）
 }
 
 // Host 是一个已握手的 Agent 进程。写侧串行、读侧由独立 goroutine 按
@@ -359,7 +360,7 @@ func (h *Host) dispatch(stdout io.Reader) {
 				_ = h.writeLine(raw)
 			}(head.RequestID, body)
 		default:
-			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" || head.Type == "source_probe.result" {
+			if strings.HasPrefix(head.Type, "import.") || head.Type == "run.finished" || head.Type == "check.result" || head.Type == "source_probe.result" || head.Type == "stage.result" {
 				select {
 				case h.Events <- body(line):
 				default:
@@ -521,6 +522,9 @@ func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Confi
 	}
 	if len(cfg.BusinessContext) > 0 {
 		message["business_context"] = cfg.BusinessContext
+	}
+	if len(cfg.StagePayload) > 0 {
+		message["stage_payload"] = cfg.StagePayload
 	}
 	return message
 }

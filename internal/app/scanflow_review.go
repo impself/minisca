@@ -138,7 +138,7 @@ func (g *sourceReviewGateway) authorize(ctx context.Context, scanID, runID, _ st
 		return modelgate.Decision{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := scanflow.LockVerificationClaim(ctx, tx, g.lease); err != nil {
+	if err := scanflow.LockWorkClaim(ctx, tx, g.lease); err != nil {
 		return modelgate.Decision{}, err
 	}
 	// 恢复会创建新的工作项编号，模型请求仍使用该逻辑工作项最早的编号。

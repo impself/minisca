@@ -191,12 +191,26 @@ type BusinessRule struct {
 	Text string `json:"text"`
 }
 
-// StartReviewWithBudget 创建一条附带预算上限与完整执行目标的 running 运行。
-// priorFindings 是续审带入的上一轮线索，与执行目标分开保存：恢复时独立
-// 复核输入只取 composedGoal，线索只提供给规划与调查。
+// StartReviewWithBudget 创建一条附带完整执行目标的 running 运行。
+// priorFindings 是续审带入的上一轮线索，与执行目标分开保存：独立复核只取 composedGoal，
+// 线索只提供给规划与调查。
 func (s *Store) StartReviewWithBudget(ctx context.Context, input ReviewRunInput) (string, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	id, err := StartReviewTx(ctx, tx, input)
+	if err != nil {
+		return "", err
+	}
+	return id, tx.Commit(ctx)
+}
+
+// StartReviewTx 在调用方事务内创建 running 运行，供 ScanFlow 原子写入初始 plan 工作项与派发事件。
+func StartReviewTx(ctx context.Context, tx pgx.Tx, input ReviewRunInput) (string, error) {
 	var id string
-	err := s.pool.QueryRow(ctx, `WITH task AS (
+	err := tx.QueryRow(ctx, `WITH task AS (
 			UPDATE tasks SET start_pending=false
 			WHERE id=$1 AND source_digest=$2 AND import_status='ready' RETURNING id, source_digest
 		)

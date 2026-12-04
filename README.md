@@ -2,7 +2,7 @@
 
 MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
-**W6 · 高噪降误报评测、受控 Git 增量复审与工程深化收口**（`W6-S01`–`W6-S06`）已完成：离线 Semgrep 规则扩充至 68 条（`minisca-semgrep-v3.0`，含四语言高噪启发式规则）并完成 4 公开样例三组降误报对照与 CloudBuy 盲测；新增受控 HTTP/HTTPS Git 仓库导入与确定性快照级增量复审（迁移 `040`）、单次运行 `stage_timings` 阶段耗时诊断；移除人工调用/Token 预算与轮次上限以放行完整真实模型审查（保留调用账本、手动暂停恢复与连续协议异常熔断）；完成全量 13 包 PostgreSQL 18.1 + Redis 7 集成回归、最新 `minisca-worker:local` 双容器隔离验证与 Chrome 端到端验收。交付范围与验收依据见 [W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
+**W7 · Web 主审查流全面接入 V3 ScanFlow 并行队列**已完成：启用 `minisca serve --scanflow`（或 `MINISCA_EXECUTION_MODE=scanflow`）后，网页端 ZIP 上传、受控 Git/增量复审、样例体验与技术/业务续审均直接入队 V3 ScanFlow 四阶段 DAG（`plan → investigate → verify → finalize`），由多个独立 `minisca worker` 进程通过 Redis/Asynq 并行执行并统一归属模型账本与证据（默认 `minisca serve` 零 Redis 单进程模式保持 100% 不变）；已完成 4 Worker 真实 `glm-5.3` 全量与 Git 增量复审（约 `1.8×–2.2×` 并行加速）、实时 Chrome 浏览器检查及全量 13 包 PG 18.1 + Redis 7 集成回归。交付范围与验收依据见 [W7 开发规格](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md)、[W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
 
 ## 当前进度
 
@@ -41,6 +41,9 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
   - `W6-S02`：`glm-5.3` 高噪三组对照（4 公开样例：`rules_v3` 18 误报 / 召回 `69.2%`，`multi_agent_verify_v3` 4/4 `model_concluded`、**0 已知误报（-100%）**、召回 `84.6% (11/13)`、23/23 入口全覆盖、`confirmed_both` `16/20`）及 CloudBuy 盲测（task `01a23b0b-ad55-7202-b699-00e4271eb1af` / run `01a23b0b-c60f-7839-941a-341f2b1fb935`，过滤全部 5 条规则噪声并给出 1 条跨模块候选 + 真实 Verifier `disputed` 判定）。[对照报告](data/doc-updates/20261203-w6-s02/COMPARISON.md)
   - `W6-S03`–`W6-S05`：专用 PG 18.1 + Redis 7 全量 **13/13 Go 包**回归通过、Python Agent 41/41 通过；最新 `minisca-worker:local` 双容器隔离回归通过（`SCHEMA_MAX_VERSION=40`、6 项最小权限边界、容器内 `agent check`、双 Worker `submit-probe` 7/7 唯一终态、0 模型调用）。[S03](data/doc-updates/20261203-w6-s03/verification.md) · [S04](data/doc-updates/20261203-w6-s04/verification.md) · [S05](data/doc-updates/20261203-w6-s05/verification.md)
   - `W6-S06`：真实 Chrome 浏览器端到端验收（去预算 UI、受控 Git 导入、空变更 400 拒绝、增量差异条、Semgrep v3.0 68 条规则工具面板、`stage_timings` + DAG/列表切换、深浅主题与 `1024–2560px` / `1440@200%` 零溢出、刷新零写请求、0 模型调用）及 `gofmt`/`go vet`/`agent-check`/`eval-check`/`web` 构建/`go test -race`/8 组 Semgrep 规则测试全绿（启动本地 PostgreSQL 后执行 `go run ./cmd/minisca db migrate` 即可应用迁移 `040`）。[S06](data/doc-updates/20261203-w6-s06/verification.md)
+- **W7 已实现与运行验收：**
+  - **Web 主审查流接入 ScanFlow 队列：** 新增 `serve --scanflow`（默认 `MINISCA_EXECUTION_MODE=scanflow` 时自动开启）与内置 250ms Outbox 派发器；Python 新增 `stage_plan`/`stage_investigate`/`stage_verify` 单阶段模式，Go `ExecuteScanFlowWork` 统一执行完整四阶段 DAG（`finalize` 零模型调用确定性合并、去重、证据校验、数据库重建 `coverage` 与 `attack_surface` 核对），按 `work_id` 统一归属全部阶段调用与凭证，前端零改动无缝展示实时 `stage_timings`、四列 SVG DAG 与 `WorkItemInspector`。
+  - **真实模型与全量验收：** Web→ScanFlow 双 Worker 集成测试（`TestWebScanFlowFullMultiRoleParallelPipeline`）与 13/13 Go 包 PG 18.1 + Redis 7 回归、`go test -race`（13/13）、`agent-check`（42/42）、`eval-check`、`web` 生产构建与 `semgrep --test`（47/47）全绿；真实 `glm-5.3` + 4 独立 Worker 跑通 `samples/dropnote` 全量并行复核（`13/13` 工作项、`62/62` 调用 `518,696` tok、8 候选 6 `confirmed_both`/2 `disputed`、7/7 攻击面全覆盖）与受控 Git 增量复审 `v1 → main`（`11/11` 工作项、`670.7s` 约 `2.22×` 并行加速、`50/50` 调用 `296,929` tok、精准检出新增 `export.go:9-17` 路径穿越与未鉴权、8/8 攻击面全覆盖），并通过实时 Chrome 核验（0px 溢出、刷新零写请求、0 新增模型调用）。[W7 验收记录](data/doc-updates/20261204-w7-real-model/verification.md)
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -56,6 +59,7 @@ Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通�
 | [W4 开发规格](docs/specs/W4-业务安全与真假验证.md) | 业务规则、跨文件证据、独立复核及公开样例验收（`W4-S01`–`W4-S05`） |
 | [W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) | 攻击面清单与查漏补缺、V3 并行 DAG 与节点检视器、固定模板技能草稿与显式推荐（`W5-S01`–`W5-S06`） |
 | [W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md) | 高噪离线 Semgrep v3.0（68 条规则）降误报对照与 CloudBuy 盲测、受控 Git 导入、确定性快照级增量复审、`stage_timings`、全量 PG/Redis 与最新容器收口（`W6-S01`–`W6-S06`） |
+| [W7 开发规格](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md) | Web 主审查流通过 `serve --scanflow` 全面接入 V3 ScanFlow 四阶段并行 Worker 队列、4 Worker 真实模型全量与 Git 增量复审、Chrome 核验与全量回归 |
 | [DESIGN.md](DESIGN.md)、[开发约定](AGENTS.md) | 桌面界面规范与编码、修改、测试要求 |
 | [进度记录](docs/PROGRESS.md) | 当前进展、问题、实际检查与结果 |
 | [学习笔记库](docs/learning/README.md) | 技术背景、源码原理、交互源码导览与面试问答 |
@@ -102,7 +106,8 @@ go run ./cmd/minisca task create --git-url https://example.com/org/repo.git [--r
 go run ./cmd/minisca task list
 go run ./cmd/minisca task show <任务编号> [--symbols] [--symbol <符号名>] [--semgrep [--rules-dir <规则目录>]] [--attack-surface]
 go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与 tree/search/read/symbols/attack_surface/semgrep/env 探针
-go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080），查询已保存会话
+go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080，零 Redis 单进程模式）
+go run ./cmd/minisca serve --scanflow                # 启动队列模式 Web（需先启动 Redis 与 1+ 个 minisca worker）
 ~~~
 
 V3 源码读取诊断使用固定阶段工作流。启动 Worker 前应用全部数据库迁移、准备项目的 uv 环境并启动 Redis，然后在仓库根目录分别启动两个 Worker，再给已导入的就绪任务提交诊断：

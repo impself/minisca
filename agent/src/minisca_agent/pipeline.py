@@ -104,12 +104,19 @@ class ScanPipeline:
     def handle_message(self, message: dict) -> None:
         mtype = message.get("type")
         if mtype == "start":
-            if message.get("mode") == "check":
+            mode = message.get("mode")
+            if mode == "check":
                 self._run_check(message)
-            elif message.get("mode") == "run":
+            elif mode == "run":
                 self.run()
-            elif message.get("mode") in ("source_probe", "source_review"):
+            elif mode in ("source_probe", "source_review"):
                 self._run_source_probe(message)
+            elif mode == "stage_plan":
+                self._run_stage_plan(message)
+            elif mode == "stage_investigate":
+                self._run_stage_investigate(message)
+            elif mode == "stage_verify":
+                self._run_stage_verify(message)
             return
         if mtype == "cancel":
             self._cancel_event.set()
@@ -165,6 +172,113 @@ class ScanPipeline:
             )
         except protocol.ProtocolError as exc:
             self._channel.reply(message, "source_probe.result", ok=False, error=str(exc))
+        finally:
+            self._finished = True
+
+    # -- ScanFlow 分阶段模式：单阶段执行并返回 stage.result，由 Go 事务推进 DAG --
+
+    def _run_stage_plan(self, message: dict) -> None:
+        goal = str(self._start.get("goal") or "")
+        prior_findings = str(self._start.get("prior_findings") or "")
+        investigate_goal = f"{goal}\n\n{prior_findings}" if prior_findings else goal
+        business_rules = (self._start.get("business_context") or {}).get("rules")
+        run_id = str(self._start.get("run_id") or "")
+        snapshot_id = str(self._start.get("snapshot_id") or "")
+        scope = self._start.get("scope") if isinstance(self._start.get("scope"), dict) else {}
+        try:
+            surface = self._tools.attack_surface()
+            packets, early_report, _ = roles.run_planner(
+                self._channel,
+                self._tools,
+                self._llm,
+                run_id=run_id,
+                snapshot_id=snapshot_id,
+                goal=investigate_goal,
+                scope=scope,
+                surface=surface,
+                business_rules=business_rules,
+                cancel_event=self._cancel_event,
+            )
+            self._channel.reply(
+                message,
+                "stage.result",
+                ok=True,
+                stage="plan",
+                handoffs=[p.to_dict() for p in packets],
+                early_report=early_report,
+            )
+        except protocol.ProtocolError as exc:
+            self._channel.reply(message, "stage.result", ok=False, stage="plan", error=str(exc))
+        finally:
+            self._finished = True
+
+    def _run_stage_investigate(self, message: dict) -> None:
+        goal = str(self._start.get("goal") or "")
+        prior_findings = str(self._start.get("prior_findings") or "")
+        investigate_goal = f"{goal}\n\n{prior_findings}" if prior_findings else goal
+        business_rules = (self._start.get("business_context") or {}).get("rules")
+        max_tokens = int(self._start.get("max_context_tokens") or context_selector.DEFAULT_MAX_CONTEXT_TOKENS)
+        payload = self._start.get("stage_payload")
+        handoff = dict(payload) if isinstance(payload, dict) else {}
+        work_id = str(handoff.get("work_id") or "I1")
+        if handoff.get("open_question"):
+            handoff["open_question"] = (
+                f"{handoff['open_question']}（并行工作项 {work_id}：请聚焦本项分配的目标路径与问题，避免重复报告其他并行项负责的模块）"
+            )
+        try:
+            worker = BaseAgent(
+                self._channel,
+                self._tools,
+                self._llm,
+                investigate_goal,
+                role="worker",
+                purpose="investigate",
+                work_id=work_id,
+                handoff=handoff if handoff else None,
+                max_context_tokens=max_tokens,
+                business_rules=business_rules,
+                cancel_event=self._cancel_event,
+            )
+            report = worker.run()
+            self._channel.reply(
+                message,
+                "stage.result",
+                ok=True,
+                stage="investigate",
+                work_id=work_id,
+                report=report,
+            )
+        except protocol.ProtocolError as exc:
+            self._channel.reply(message, "stage.result", ok=False, stage="investigate", error=str(exc))
+        finally:
+            self._finished = True
+
+    def _run_stage_verify(self, message: dict) -> None:
+        payload = self._start.get("stage_payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("target_location"), dict):
+            self._channel.reply(message, "stage.result", ok=False, stage="verify",
+                                error="stage_verify requires stage_payload.target_location")
+            self._finished = True
+            return
+        try:
+            verifier = roles.VerifierAgent(
+                self._channel,
+                self._tools,
+                self._llm,
+                payload,
+                cancel_event=self._cancel_event,
+            )
+            verdict, stop_reason = verifier.verify()
+            self._channel.reply(
+                message,
+                "stage.result",
+                ok=True,
+                stage="verify",
+                verdict=verdict,
+                stop_reason=stop_reason,
+            )
+        except protocol.ProtocolError as exc:
+            self._channel.reply(message, "stage.result", ok=False, stage="verify", error=str(exc))
         finally:
             self._finished = True
 

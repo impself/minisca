@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const ScanFlowVerifyRequestPrefix = "scanflow-verify/"
+const (
+	ScanFlowVerifyRequestPrefix = "scanflow-verify/"
+	ScanFlowWorkRequestPrefix   = "scanflow-work/"
+)
 
 type WorkEdge struct {
 	UpstreamID   string `json:"upstream_id"`
@@ -49,11 +52,18 @@ const workItemEvidenceFrom = `FROM run_evidence re
 	WHERE re.run_id = w.run_id AND re.work_id = w.work_key`
 
 const workItemCallsFrom = `FROM model_calls m
-	WHERE w.kind = 'verify' AND m.scan_id = w.scan_id AND m.run_id = w.run_id
-	  AND m.request_id = '` + ScanFlowVerifyRequestPrefix + `' || (
-		SELECT original.id::text FROM work_items original
-		WHERE original.run_id = w.run_id AND original.work_key = w.work_key
-		ORDER BY original.generation LIMIT 1
+	WHERE m.scan_id = w.scan_id AND m.run_id = w.run_id
+	  AND (
+		(w.kind = 'verify' AND m.request_id = '` + ScanFlowVerifyRequestPrefix + `' || (
+			SELECT original.id::text FROM work_items original
+			WHERE original.run_id = w.run_id AND original.work_key = w.work_key
+			ORDER BY original.generation LIMIT 1
+		))
+		OR m.request_id LIKE '` + ScanFlowWorkRequestPrefix + `' || (
+			SELECT original.id::text FROM work_items original
+			WHERE original.run_id = w.run_id AND original.work_key = w.work_key
+			ORDER BY original.generation LIMIT 1
+		) || '/%'
 	  )`
 
 const workItemStats = `CROSS JOIN LATERAL (

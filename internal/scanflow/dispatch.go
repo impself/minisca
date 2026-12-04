@@ -41,6 +41,11 @@ func (d *Dispatcher) Close() error {
 	return d.client.Close()
 }
 
+// Ping 检查与 Redis 的连通性，供 serve --scanflow 启动前快速失败。
+func (d *Dispatcher) Ping() error {
+	return d.client.Ping()
+}
+
 // DispatchOnce 在事务内使用 FOR UPDATE SKIP LOCKED 领取最多 dispatchBatchSize 条未派发事件，
 // 防止多 Worker 实例并发重复入队同一事件；若中途入队失败，先提交已成功入队的序号，避免重复投递。
 func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {

@@ -37,8 +37,9 @@ type Service struct {
 	// 尝试直连被隔离网阻断的外部地址。
 	ForceGatewayLLM bool
 	// autoRun 开启时，导入成功后自动创建运行并经 WorkerHost 执行
-	// Python Agent。
-	autoRun bool
+	// Python Agent；scanFlow 同时开启时则入队到 V3 ScanFlow 交由独立 Worker 并行执行。
+	autoRun  bool
+	scanFlow bool
 	// thinking 缓存各会话当前在途模型调用的思考文本，供 SSE 实时推送。
 	thinking liveThinkingHub
 	// runCancels 记录本进程内在途运行的控制项：取消函数供手动中止立即停止在途
@@ -164,6 +165,13 @@ func (s *Service) PauseRun(ctx context.Context, taskID, runID string) error {
 
 // SetAutoRun 开启导入后自动执行。
 func (s *Service) SetAutoRun(on bool) { s.autoRun = on }
+
+// SetScanFlowMode 开启 ScanFlow 队列模式：Web 导入与续审将原子创建运行与 plan 工作项，
+// 交由独立 Worker 进程经 Redis/Asynq 并行执行，不在 serve 进程内拉起 Python。
+func (s *Service) SetScanFlowMode(on bool) { s.scanFlow = on }
+
+// ScanFlowMode 返回当前服务是否使用 ScanFlow 队列执行。
+func (s *Service) ScanFlowMode() bool { return s.scanFlow }
 
 // MaxSkillsPerRun 单次审查允许选用的技能数上限。
 const MaxSkillsPerRun = 3
@@ -370,6 +378,16 @@ func reusedImport(task store.Task, digest string) (ImportResult, error) {
 func (s *Service) autoExecute(input store.ReviewRunInput) {
 	taskID := input.TaskID
 	_, modelName, _, _ := s.resolveScanLLM(context.Background())
+	if s.scanFlow {
+		input.Model = cmp.Or(modelName, "scanflow-review")
+		if _, err := s.StartScanFlowReview(context.Background(), input); err != nil {
+			log.Printf("auto execute (scanflow): create run of task %s: %v", taskID, err)
+			if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
+				log.Printf("auto execute (scanflow): record startup failure for %s: %v", taskID, saveErr)
+			}
+		}
+		return
+	}
 	input.Model = cmp.Or(modelName, "auto-run")
 	runID, err := s.Store.StartReviewWithBudget(context.Background(), input)
 	if err != nil {
@@ -399,7 +417,7 @@ type FollowUpRun struct {
 
 func (s *Service) StartFollowUpRun(ctx context.Context, taskID string, input FollowUpInput) (FollowUpRun, error) {
 	run, err := s.CreateFollowUpRun(ctx, taskID, input)
-	if err != nil || run.Reused {
+	if err != nil || run.Reused || s.scanFlow {
 		return run, err
 	}
 	s.goRun(func() {
@@ -486,7 +504,12 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 	}
 	_, modelName, _, _ := s.resolveScanLLM(ctx)
 	input.Model, input.ParentRunID, input.PriorFindings = cmp.Or(modelName, "follow-up"), parent, prior
-	runID, err := s.Store.StartReviewWithBudget(ctx, input)
+	var runID string
+	if s.scanFlow {
+		runID, err = s.StartScanFlowReview(ctx, input)
+	} else {
+		runID, err = s.Store.StartReviewWithBudget(ctx, input)
+	}
 	if errors.Is(err, store.ErrDuplicateRunKey) {
 		// 并发窗口：同键插入已由另一请求完成，重查取回。
 		existing, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)

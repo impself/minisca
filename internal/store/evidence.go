@@ -87,6 +87,30 @@ func (s *Store) EvidenceReadByWork(ctx context.Context, runID, evidenceID, role,
 	return exists, nil
 }
 
+// ListRunEvidence 返回本次运行已登记的全部去重源码读取区间，供多 Worker 汇总重建覆盖率。
+func (s *Store) ListRunEvidence(ctx context.Context, scanID, runID string) ([]Evidence, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT DISTINCT e.evidence_id::text, e.snapshot_digest, e.path, e.start_line, e.end_line, e.content_sha256
+		 FROM run_evidence re
+		 JOIN review_runs r ON r.id = re.run_id
+		 JOIN evidence_reads e ON e.evidence_id = re.evidence_id AND e.snapshot_digest = r.snapshot_digest
+		 WHERE r.task_id = $1::uuid AND re.run_id = $2::uuid
+		 ORDER BY e.path, e.start_line, e.end_line`, scanID, runID)
+	if err != nil {
+		return nil, fmt.Errorf("list run evidence %s: %w", runID, err)
+	}
+	defer rows.Close()
+	var out []Evidence
+	for rows.Next() {
+		var e Evidence
+		if err := rows.Scan(&e.ID, &e.SnapshotDigest, &e.Path, &e.StartLine, &e.EndLine, &e.ContentSHA256); err != nil {
+			return nil, fmt.Errorf("scan run evidence %s: %w", runID, err)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // Checkpoint 是一次版本化的调查状态保存。
 type Checkpoint struct {
 	ID      string

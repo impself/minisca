@@ -6,15 +6,15 @@
 
 1. 阅读当前 [AGENTS.md](AGENTS.md)，检查 Git 工作状态及本次目标文件，保留用户已有修改。
 2. 阅读 [prd.md](prd.md)、[arch.md](arch.md)及[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)，确认当前交付范围。
-3. W4 业务规则审查、W5（攻击面核对、V3 并行 DAG 与技能沉淀，迁移 `038`/`039`）与 W6（高噪 Semgrep v3.0 降误报对照与 CloudBuy 盲测、受控 Git 导入与快照级增量复审、移除人为预算与轮次上限、`stage_timings`、全量 PG/Redis 与容器收口，迁移 `040`）均已完成；接口与验收项见 [W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与 [W4 开发规格](docs/specs/W4-业务安全与真假验证.md)。已交付能力的背景见 [V1](docs/specs/V1-单Agent源码审查.md)、[V2](docs/specs/V2-独立复核与静态工具.md)、[V3](docs/specs/V3-可靠执行与并行复核.md)。
+3. W4 业务规则审查、W5（攻击面核对、V3 并行 DAG 与技能沉淀，迁移 `038`/`039`）、W6（高噪 Semgrep v3.0 降误报对照与 CloudBuy 盲测、受控 Git 导入与快照级增量复审、移除人为预算与轮次上限、`stage_timings`、全量 PG/Redis 与容器收口，迁移 `040`）与 W7（Web 主审查流通过 `serve --scanflow` 全面接入 V3 ScanFlow 四阶段并行 Worker 队列及 4 Worker 真实 `glm-5.3` 全量/Git 增量与 Chrome 验收，零新迁移）均已完成；接口与验收项见 [W7 开发规格](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md)、[W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与 [W4 开发规格](docs/specs/W4-业务安全与真假验证.md)。已交付能力的背景见 [V1](docs/specs/V1-单Agent源码审查.md)、[V2](docs/specs/V2-独立复核与静态工具.md)、[V3](docs/specs/V3-可靠执行与并行复核.md)。
 4. 每次只执行用户指派的范围；提交、推送及启动前后端服务遵守当前开发约定。文档维护与软件实施分别交付。
 
 ## 2. 代码地图
 
 | 位置 | 当前职责 |
 | --- | --- |
-| `cmd/minisca/` | help、serve、agent check、review run／show（含 `--mode`）、llm、db、worker 和 task（含 `--git-url`/`--ref`/`--base-task`/`--symbols`/`--semgrep`/`--rules-dir`/`--attack-surface`）的参数与输出 |
-| `internal/app/` | 导入（ZIP / 受控 Git `git_import.go` / 快照级增量差异 `incremental.go`）、快照、源码与分析工具分发、WorkerHost 执行、统一模型与报告处理（含 `verifier_refs`、`verification_review` 与 `report_attack_surface.go` 入口覆盖核对）、`skill_curation.go`（固定模板草稿与快照标签技能推荐）、Markdown 导出与实例锁 |
+| `cmd/minisca/` | help、serve（含 `--scanflow` / `MINISCA_EXECUTION_MODE=scanflow`）、agent check、review run／show（含 `--mode`）、llm、db、worker（`ExecuteScanFlowWork` 全四阶段执行器）和 task（含 `--git-url`/`--ref`/`--base-task`/`--symbols`/`--semgrep`/`--rules-dir`/`--attack-surface`）的参数与输出 |
+| `internal/app/` | 导入（ZIP / 受控 Git `git_import.go` / 快照级增量差异 `incremental.go`）、快照、源码与分析工具分发、WorkerHost 执行、ScanFlow 全流程阶段执行器与 Web 入队（`scanflow_full_review.go`：`plan → investigate → verify → finalize` + 内置 250ms Outbox 派发）、统一模型与报告处理（含 `verifier_refs`、`verification_review` 与 `report_attack_surface.go` 入口覆盖核对）、`skill_curation.go`（固定模板草稿与快照标签技能推荐）、Markdown 导出与实例锁 |
 | `internal/httpapi/` | 上传、受控 Git 导入 `POST /api/scans/git`、增量复审、历史、漏洞台账 `/api/findings`、用量统计 `/api/usage`、暂停恢复与终止、单次运行 `stage_timings`、工作项只读详情 `/api/scans/:id/runs/:run_id/work-items/:work_id`、技能草稿 `/findings/:index/skill-draft`、快照技能推荐 `/recommended-skills`、SSE、工具注册表（实时 Semgrep v3.0 探测）与生产静态页面 |
 | `internal/store/` | 任务（迁移 `040` 新增 `source_kind`/`git_*`/`base_task_id`/`diff_summary` 并回收 `minisca_worker` 写权限）、报告、事件（`emitEvent` 使用 `pg_advisory_xact_lock`）、证据、模型调用归属、检查点、工作项计时/依赖边与只读联查（`scanflow_inspection.go`，迁移 `038`）、技能包与技术标签/来源运行（`skills.go`，迁移 `039`）；结构通过新编号迁移演进；`FinishRunReportTx` 供调用方在自己的事务内保存运行终态与 `run.finished` |
 | `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）、四语言只读攻击面识别（`attack_surface*.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go` `InspectSemgrep`） |
@@ -24,7 +24,7 @@
 | `internal/scanflow/` | V3 固定阶段模板建图：`EnqueuePlan`、`ExpandPlan`、`ExpandInvestigate`、`ReleaseFinalize` 接收调用方事务；汇总项前置计数与进入 `ready` 时的唯一派发事件。Worker 入口 `New(pool).Claim`、`Renew`、`CommitEffect`、`Fail` 自行管理事务，领取以 `fencing_token` 识别；工作项最终失败时在同一事务内结束运行（`V3-S03`）。加锁顺序为先运行行、后工作项：`CommitEffect` 对运行行加 `FOR KEY SHARE`，最终失败的两个入口加 `FOR UPDATE`。`Dispatcher` 在单事务内以 `FOR UPDATE SKIP LOCKED` 每轮按序派发至多 100 条 Outbox 事件，`Reconciler` 按工作项和领取编号为过期租约补写唯一事件（迁移 `030`）。Asynq 消息只带派发序号、工作项编号与任务代次（`V3-S04`） |
 | `internal/workerhost/` | 固定 Python 入口、双向 JSONL、握手、请求关联、身份、执行模式/恢复检查点参数、期限和退出 |
 | `internal/llm/` | Go 供应商客户端、回复、用量与请求错误 |
-| `agent/src/minisca_agent/` | protocol、ToolDispatcher（含 `symbols`/`semgrep`）、LLMClient、context_selector、roles（`Planner → Worker → Verifier` 盲复核与断点续查，不设人为轮次/复核条数上限，保留连续 3 次协议格式异常熔断）、BaseAgent 与 ScanPipeline；测试含 `test_resume.py`（41 项单测） |
+| `agent/src/minisca_agent/` | protocol、ToolDispatcher（含 `symbols`/`semgrep`）、LLMClient、context_selector、roles（`Planner → Worker → Verifier` 盲复核与断点续查，不设人为轮次/复核条数上限，保留连续 3 次协议格式异常熔断）、BaseAgent 与 ScanPipeline（含 `stage_plan`/`stage_investigate`/`stage_verify` 单阶段模式）；测试含 `test_resume.py`、`test_stage_modes.py`（42 项单测） |
 | `eval/` | 独立 Python 评测项目（`minisca_eval`）：公开 `fetch` 拉取与仓外标签隔离 `score` 离线三组对照计分 |
 | `rules/semgrep/` | 固定版本（`minisca-semgrep-v3.0`）Go/Python/TS/Java 本地规则集（8 文件 68 条规则）与 `# ruleid:`/`# ok:` 正反例测试（支持递归子目录加载） |
 | `web/` | Composer（ZIP / Git 仓库切换、增量基线选择、推荐技能显式选用）、ChatWorkspace（Git 提交与增量差异条、引擎状态条、`PauseRunBanner`、轮次角色徽标）、ReportSwitcher/ReportView（含 `AttackSurfacePanel` 攻击面清单与 `SkillDraftDialog` 固定模板技能草稿）、ExecutionTimeline/`WorkItemDag`（`stage_timings` 阶段耗时摘要、四列并行 SVG DAG 与当前节点检视器）、FindingsView、ModelManager/Usage、SkillManager（含技术标签）、PromptTemplateManager、ToolsPanel、HistorySidebar、SettingsPanel、SSE 与主题 |

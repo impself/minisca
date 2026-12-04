@@ -1,6 +1,6 @@
 # MiniSCA 完整开发计划
 
-**V1–V3、W4（业务规则审查）、W5（攻击面可视化、并行 DAG 与技能沉淀）与 W6（高噪降误报评测、受控 Git 导入、快照级增量复审、移除人为预算/轮次上限与工程收口）均已完成。** 产品要求见 [prd.md](../../prd.md)，程序职责见 [arch.md](../../arch.md)，近期开发规格见 [W6 开发规格](../specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](../specs/W5-攻击面可视化与技能沉淀.md) 与 [W4 开发规格](../specs/W4-业务安全与真假验证.md)，验收记录见 [进度记录](../PROGRESS.md)。
+**V1–V3、W4（业务规则审查）、W5（攻击面可视化、并行 DAG 与技能沉淀）、W6（高噪降误报评测、受控 Git 导入、快照级增量复审、移除人为预算/轮次上限与工程收口）与 W7（Web 主审查流接入 ScanFlow 并行队列与多 Worker 真实模型验收）均已完成。** 产品要求见 [prd.md](../../prd.md)，程序职责见 [arch.md](../../arch.md)，近期开发规格见 [W7 开发规格](../specs/W7-Web主审查流接入ScanFlow并行队列.md)、[W6 开发规格](../specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](../specs/W5-攻击面可视化与技能沉淀.md) 与 [W4 开发规格](../specs/W4-业务安全与真假验证.md)，验收记录见 [进度记录](../PROGRESS.md)。
 
 ## 1. 项目目标与完成标准
 
@@ -62,7 +62,7 @@ Go 管理快照、读取权限、运行数据、模型准入与报告校验。Py
 | **W4** | `BusinessContext` 业务规则输入与续审、跨文件 `trace_steps` 凭证校验、隔离复核输入与并列报告展示。 | 已完成，见 [W4 规格](../specs/W4-业务安全与真假验证.md) |
 | **W5** | 四语言只读攻击面清单与缺口核对、V3 四列并行 SVG DAG 与节点检视器（迁移 `038`）、`verdict=confirmed` 固定模板技能草稿与快照显式推荐（迁移 `039`）。 | 已完成，见 [W5 规格](../specs/W5-攻击面可视化与技能沉淀.md) |
 | **W6** | 离线 Semgrep 扩充至 68 条（`minisca-semgrep-v3.0`）与高噪降误报三组对照 + CloudBuy 盲测、受控 HTTP/HTTPS Git 导入与确定性快照级增量复审（迁移 `040`）、移除人为调用/Token/轮次上限、`stage_timings`、全量 PG/Redis 与最新双容器收口。 | 已完成，见 [W6 规格](../specs/W6-高噪降误报与工程深化收口.md) |
-| **W7（进行中）** | V3 ScanFlow 与主 Web 审查流全面打通：网页端上传/Git/续审多角色审查直接通过 ScanFlow DAG + Redis/Asynq 双 Worker 队列并行执行，并完成真实模型端到端验收。 | 实施中 |
+| **W7** | V3 ScanFlow 与主 Web 审查流全面打通：`serve --scanflow`（或 `MINISCA_EXECUTION_MODE=scanflow`）将网页端上传/Git/样例/续审多角色审查直接入队 ScanFlow 四阶段 DAG，由多个独立 `minisca worker` 并行执行（零 schema 变更、零破坏默认本地单进程模式），完成 4 Worker 真实 `glm-5.3` 全量与 Git 增量复审、实时 Chrome 核验及全 13 包 PG/Redis 回归。 | 已完成，见 [W7 规格](../specs/W7-Web主审查流接入ScanFlow并行队列.md) |
 
 此前已交付的功能和验收材料全部保留；历史待人类签认项（`V1-S35`、`V2-S23`、`V3-S14`）见[进度记录](../PROGRESS.md)。
 

@@ -83,7 +83,7 @@ func workerCommand(args []string) error {
 	}
 	return scanflow.RunWorker(ctx, st.Pool(), asynq.RedisClientOpt{Addr: addr}, ownerID,
 		func(ctx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
-			return svc.ExecuteSourceCheck(ctx, lease, hostConfig)
+			return svc.ExecuteScanFlowWork(ctx, lease, hostConfig)
 		})
 }
 

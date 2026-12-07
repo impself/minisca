@@ -105,32 +105,26 @@ func matchRecommendedSkills(detected []string, skills []store.Skill) SkillRecomm
 	}
 }
 
+// languageTagExts 是文件扩展名到语言标签的唯一映射，isLanguageTag 与
+// languageTagForPath 都以它为准；新增语言只改这一处。
+var languageTagExts = map[string]string{
+	".go": "go", ".py": "python", ".java": "java",
+	".ts": "typescript", ".tsx": "typescript",
+	".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+	".sql": "sql",
+}
+
 func isLanguageTag(tag string) bool {
-	switch tag {
-	case "go", "python", "java", "typescript", "javascript", "sql":
-		return true
-	default:
-		return false
+	for _, language := range languageTagExts {
+		if language == tag {
+			return true
+		}
 	}
+	return false
 }
 
 func languageTagForPath(rel string) string {
-	switch strings.ToLower(path.Ext(strings.ReplaceAll(rel, "\\", "/"))) {
-	case ".go":
-		return "go"
-	case ".py":
-		return "python"
-	case ".java":
-		return "java"
-	case ".ts", ".tsx":
-		return "typescript"
-	case ".js", ".jsx", ".mjs", ".cjs":
-		return "javascript"
-	case ".sql":
-		return "sql"
-	default:
-		return ""
-	}
+	return languageTagExts[strings.ToLower(path.Ext(strings.ReplaceAll(rel, "\\", "/")))]
 }
 
 func detectTagsInSnapshot(sourcePath string, files []workspace.FileEntry, denyRead []string) []string {

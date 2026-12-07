@@ -17,9 +17,8 @@ import (
 // 进行中的运行会被拒绝。Idempotency-Key 绑定本次提交内容：同键重试复用
 // 原运行，键绑定不同内容返回冲突。
 func (a api) startScanRun(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	idemKey := c.GetHeader("Idempotency-Key")
@@ -78,14 +77,12 @@ func (a api) startScanRun(c *gin.Context) {
 
 // resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：从检查点恢复已暂停的运行。
 func (a api) resumeScanRun(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID)
@@ -117,14 +114,12 @@ func (a api) resumeScanRun(c *gin.Context) {
 
 // stopPausedRun 处理 POST /api/scans/:id/runs/:run_id/stop：将暂停的运行直接按当前已有成果结束。
 func (a api) stopPausedRun(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	_, err := a.svc.StopPausedRun(c.Request.Context(), scanID, runID)
@@ -146,14 +141,12 @@ func (a api) stopPausedRun(c *gin.Context) {
 // 暂停在当前轮次结束后的下一次模型请求生效，随后由 Python 保存检查点并提交
 // 阶段报告；这里只确认请求已受理，不等待暂停落库。
 func (a api) pauseRunningRun(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	err := a.svc.PauseRun(c.Request.Context(), scanID, runID)
@@ -173,14 +166,12 @@ func (a api) pauseRunningRun(c *gin.Context) {
 
 // cancelRunningRun 处理 POST /api/scans/:id/runs/:run_id/cancel：手动中止正在运行的审查。
 func (a api) cancelRunningRun(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	_, err := a.svc.CancelRun(c.Request.Context(), scanID, runID)
@@ -199,9 +190,8 @@ func (a api) cancelRunningRun(c *gin.Context) {
 }
 
 func (a api) deleteScan(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	err := a.svc.DeleteScan(c.Request.Context(), id)

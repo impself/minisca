@@ -8,17 +8,8 @@ import (
 func TestGitSourceAndDiffMigration(t *testing.T) {
 	pool := newSchemaPool(t)
 	ctx := t.Context()
-	migrations, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatal(err)
-	}
+	migrations := migrateUpTo(t, pool, 40)
 	index := slices.IndexFunc(migrations, func(m migration) bool { return m.Version == 40 })
-	if index < 0 {
-		t.Fatal("缺少迁移 040")
-	}
-	if _, err := migrate(ctx, pool, migrations[:index]); err != nil {
-		t.Fatalf("migrate 001..039 failed: %v", err)
-	}
 
 	var legacyID string
 	if err := pool.QueryRow(ctx,

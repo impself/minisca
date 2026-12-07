@@ -1,4 +1,5 @@
 import type { WorkEdge, WorkItem } from '../api';
+import { formatInt } from '../format';
 import { stageOrder } from './workItemView';
 
 // 固定四列分层布局参数：保证 1024–2560px 与 200% 放大下文字清晰且节点互不重叠。
@@ -27,14 +28,9 @@ export interface DagEdge {
   d: string;
 }
 
-export function clipText(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
-}
-
 export function compactTokens(tokens: number): string {
   if (tokens >= 10_000) return `${(tokens / 1000).toFixed(1)}k`;
-  return tokens.toLocaleString('zh-CN');
+  return formatInt(tokens);
 }
 
 function compareWorkKey(a: WorkItem, b: WorkItem): number {

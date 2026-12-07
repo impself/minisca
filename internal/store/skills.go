@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrSourceRunNotFound 表示创建技能时指定的来源运行不存在。
@@ -245,7 +244,7 @@ func (s *Store) CreateSkill(ctx context.Context, sk Skill) (string, error) {
 		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey,
 		nonNilTags(sk.Tags), sk.SourceRunID).Scan(&id)
 	if err != nil {
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+		if isForeignKeyViolation(err) {
 			return "", ErrSourceRunNotFound
 		}
 		return "", fmt.Errorf("create skill: %w", err)
@@ -267,7 +266,7 @@ func (s *Store) CreateSkillPackage(ctx context.Context, sk Skill, files []SkillF
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8::uuid) RETURNING id::text`,
 		sk.Slug, sk.Title, sk.Description, sk.Instructions, sk.SkillMD, sk.IconKey,
 		nonNilTags(sk.Tags), sk.SourceRunID).Scan(&id); err != nil {
-		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "23503" {
+		if isForeignKeyViolation(err) {
 			return "", ErrSourceRunNotFound
 		}
 		return "", fmt.Errorf("create skill package: %w", err)

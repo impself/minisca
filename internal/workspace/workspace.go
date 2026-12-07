@@ -122,21 +122,9 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalidArchive, err)
 		}
-		if seen[rel] {
-			return nil, fmt.Errorf("%w: duplicate zip entry %q", ErrInvalidArchive, rel)
-		}
 		fold := strings.ToLower(rel)
-		if seenFold[fold] {
-			return nil, fmt.Errorf("%w: duplicate zip entry after case folding %q", ErrInvalidArchive, rel)
-		}
-		if directories[fold] {
-			return nil, fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, rel)
-		}
-		for parent := path.Dir(fold); parent != "."; parent = path.Dir(parent) {
-			if seenFold[parent] {
-				return nil, fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, parent)
-			}
-			directories[parent] = true
+		if err := checkEntryConflict(rel, fold, seen, seenFold, directories); err != nil {
+			return nil, err
 		}
 		seen[rel] = true
 		seenFold[fold] = true
@@ -176,6 +164,26 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		JSON:   jsonBytes,
 		Digest: hex.EncodeToString(sum[:]),
 	}, nil
+}
+
+// checkEntryConflict 拒绝重复条目与文件/目录冲突，并把各级父目录登记为已占用。
+func checkEntryConflict(rel, fold string, seen, seenFold, directories map[string]bool) error {
+	if seen[rel] {
+		return fmt.Errorf("%w: duplicate zip entry %q", ErrInvalidArchive, rel)
+	}
+	if seenFold[fold] {
+		return fmt.Errorf("%w: duplicate zip entry after case folding %q", ErrInvalidArchive, rel)
+	}
+	if directories[fold] {
+		return fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, rel)
+	}
+	for parent := path.Dir(fold); parent != "."; parent = path.Dir(parent) {
+		if seenFold[parent] {
+			return fmt.Errorf("%w: file and directory conflict at %q", ErrInvalidArchive, parent)
+		}
+		directories[parent] = true
+	}
+	return nil
 }
 
 // extractOne 解压单个条目到 stagingDir/rel，同时计算 SHA-256。

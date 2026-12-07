@@ -335,7 +335,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	gate := modelgate.New(service.Store.Pool())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	handler := service.checkHandler(ctx, source, *imported.Task.SourceDigest, scope, gate, imported.Task.ID, runID, "executor-identity", nil, &atomic.Bool{})
+	handler := service.protocolHandler(ctx, source, *imported.Task.SourceDigest, scope, gate, imported.Task.ID, runID, "executor-identity", nil, &atomic.Bool{})
 	requests := make(chan map[string]jsonv1.RawMessage, 8)
 	executorID := newExecutorID()
 	host, err := workerhost.Start(ctx, workerhost.Config{
@@ -470,7 +470,7 @@ func TestPausedWorkerExitAfterResumeIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled := &atomic.Bool{}
-	handler := service.checkHandler(ctx, nil, digest, tools.Scope{},
+	handler := service.protocolHandler(ctx, nil, digest, tools.Scope{},
 		modelgate.New(service.Store.Pool()),
 		imported.Task.ID, runID, "executor-pause-exit", nil, settled)
 
@@ -517,7 +517,7 @@ func TestPausedRunDeniesNextModelRequest(t *testing.T) {
 	service.runControlOf("run-1").pause.Store(true)
 
 	// gate 为 nil：被暂停的请求必须在到达准入之前返回。
-	handler := service.checkHandler(t.Context(), nil, "", tools.Scope{}, nil,
+	handler := service.protocolHandler(t.Context(), nil, "", tools.Scope{}, nil,
 		"scan-1", "run-1", "executor-pause", nil, &atomic.Bool{})
 	res := handler(map[string]jsonv1.RawMessage{
 		"type":        jsonv1.RawMessage(`"model.request"`),
@@ -556,7 +556,7 @@ func TestUserPauseRunIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	handler := service.checkHandler(ctx, nil, digest, tools.Scope{},
+	handler := service.protocolHandler(ctx, nil, digest, tools.Scope{},
 		modelgate.New(service.Store.Pool()), imported.Task.ID, runID, "executor-user-pause", nil, &atomic.Bool{})
 	res := handler(map[string]jsonv1.RawMessage{
 		"type":        jsonv1.RawMessage(`"model.request"`),

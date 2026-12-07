@@ -90,9 +90,8 @@ func (s *surfaceSource) goEntry(n *sitter.Node) {
 		if method == "" || len(args) == 0 {
 			return
 		}
-		route, ok := s.literal(args[0])
+		route, ok := s.literalOrNote(args[0], "path_expression")
 		if !ok {
-			s.note(n, "path_expression")
 			return
 		}
 		if lib == "net/http" {

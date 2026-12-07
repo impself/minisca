@@ -714,23 +714,12 @@ button.ms-ft-row--dir {
   gap: 2px;
 }
 
-.ms-skill-title {
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .ms-skill-desc {
   overflow: hidden;
   color: var(--ant-color-text-tertiary);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.ms-skill-actions {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
 }
 
 .ms-skill-form-row {
@@ -1094,7 +1083,6 @@ button.ms-ft-row--dir {
   vertical-align: 1px;
 }
 
-.ms-event-chip--success,
 .ms-event-chip--ok {
   color: var(--ms-success-text);
 }

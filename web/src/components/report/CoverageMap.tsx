@@ -1,10 +1,11 @@
 import type { CoverageFile } from '../../api';
+import { formatRanges } from '../../format';
 import { coverageRoleLabel } from '../../status';
 
 export function coverageLine(file: CoverageFile): string {
   const role = coverageRoleLabel[file.role] ?? file.role;
   if (file.unread_reason) return `${file.path}（${role}）：${file.unread_reason}`;
-  const ranges = file.ranges.map(([start, end]) => `${start}-${end}`).join('、');
+  const ranges = formatRanges(file.ranges);
   const total = file.total_lines > 0
     ? `（${file.read_lines}/${file.total_lines} 行${file.partial ? '，部分读取' : ''}）`
     : '';

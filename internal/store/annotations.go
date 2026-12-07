@@ -69,6 +69,22 @@ func (s *Store) UpsertAnnotation(ctx context.Context, scanID, runID string, a An
 	return nil
 }
 
+// ReportItemCount 返回运行报告中一类条目（candidate 或 excluded）的个数，
+// 供标注入口校验条目下标。运行不存在或不属于该会话时返回 ErrEvidenceNotFound。
+func (s *Store) ReportItemCount(ctx context.Context, scanID, runID, kind string) (int, error) {
+	var count int
+	err := s.pool.QueryRow(ctx,
+		`SELECT jsonb_array_length(coalesce(report->CASE $2 WHEN 'candidate' THEN 'candidates' ELSE 'excluded' END, '[]'::jsonb))
+		 FROM review_runs WHERE id=$1::uuid AND task_id=$3::uuid`, runID, kind, scanID).Scan(&count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("%w: run %s in scan %s", ErrEvidenceNotFound, runID, scanID)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("count %s items of run %s: %w", kind, runID, err)
+	}
+	return count, nil
+}
+
 // ValidAnnotation 判定 kind/verdict 组合是否合法。
 func ValidAnnotation(kind, verdict string) bool {
 	return annotationVerdicts[kind][verdict]

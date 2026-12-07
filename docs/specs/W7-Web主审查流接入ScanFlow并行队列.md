@@ -32,7 +32,7 @@ W7 将 Web 主审查流与 V3 ScanFlow 并行队列全面打通：
   - `plan`：调用 Python `stage_plan`，在同一事务中通过 `scanflow.ExpandPlan` 展开 1..N 个并行 `investigate` 工作项并建立 `finalize` 依赖；
   - `investigate`：调用 Python `stage_investigate`，对输出候选取物理盲复核字段并通过 `scanflow.ExpandInvestigate` 展开 0..M 个并行 `verify` 工作项；
   - `verify`：调用 Python `stage_verify` 执行盲复核并通过 `scanflow.ReleaseFinalize` 递减 `finalize` 前置计数；
-  - `finalize`：纯 Go 确定性汇总（0 模型调用）——合并各 `investigate` 输出、挂接对应 `verify` 判定（`confirmed_both` / `disputed` / `unverified`）、按 `(path, start, end, title)` 去重、通过 `validateReportEvidence` 校验凭证与行号、基于本次运行全部 `evidence` 记录重建 `coverage.files`、执行 `attachAttackSurface` 覆盖核对，并通过 `FinishRunReportTx` 同事务落库终态与唯一 `run.finished`。
+  - `finalize`：Go 汇总各 `investigate` 的结果，无需调用模型。候选按位置和标题去重，排除项按第一处反证的位置和标题去重。汇总保留各工作项的 `omitted_refs`，用 `work_id` 标明来源。候选附上相应的 `verify` 判定（`confirmed_both` / `disputed` / `unverified`）。`validateReportEvidence` 核对凭证与行号，`coverage.files` 根据本次运行的 `evidence` 记录重建，`attachAttackSurface` 核对入口覆盖。`FinishRunReportTx` 在同一事务保存报告、终态与唯一 `run.finished` 事件。
 - `internal/store/evidence.go`：新增 `ListRunEvidence(ctx, scanID, runID)` 供 `finalize` 跨多 Worker 聚合全部读取凭证。
 - `internal/store/scanflow_inspection.go`：新增 `ScanFlowWorkRequestPrefix = "scanflow-work/"`，使 `plan`/`investigate`/`verify` 全部模型调用与凭证统一按 `work_id` 归属并可在前端 `WorkItemInspector` 检视。
 - `internal/store/reviews.go`：抽取 `StartReviewTx(ctx, tx, input)`，使 `StartScanFlowReview` 可在单事务内原子创建 `review_runs`、写入 `plan` 工作项与 Outbox 事件。

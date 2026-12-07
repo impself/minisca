@@ -35,6 +35,7 @@ func (state *runSourceState) attachAttackSurface(doc map[string]any, candidates,
 		Entrypoints:         make([]reportEntrypoint, 0, len(state.surface.Entrypoints)),
 		GapSummary:          map[string]int{"unread": 0, "read_unconcluded": 0, "covered": 0},
 	}
+	// open_items 已由 handleRunFinish 校验为非空数组，这里直接断言类型。
 	openItems := doc["open_items"].([]any)
 	for _, entry := range state.surface.Entrypoints {
 		status := "unread"

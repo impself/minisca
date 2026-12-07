@@ -71,9 +71,8 @@ func (a api) listProjects(c *gin.Context) {
 }
 
 func (a api) updateProject(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_project_id", "项目编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	in, ok := parseProjectBody(c)
@@ -92,9 +91,8 @@ func (a api) updateProject(c *gin.Context) {
 }
 
 func (a api) deleteProject(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_project_id", "项目编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	if err := a.svc.Store.DeleteProject(c.Request.Context(), id); err != nil {

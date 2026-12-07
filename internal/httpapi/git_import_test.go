@@ -147,11 +147,7 @@ func TestCreateGitScanHTTP(t *testing.T) {
 	}
 
 	// 3. GET /api/scans/:id 返回 Git 元数据且快照不含 .git/。
-	recGet := httptest.NewRecorder()
-	r.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "/api/scans/"+created.ScanID, nil))
-	if recGet.Code != http.StatusOK {
-		t.Fatalf("GET scan = %d: %s", recGet.Code, recGet.Body.String())
-	}
+	detailBody := getJSON(t, r, "/api/scans/"+created.ScanID, http.StatusOK)
 	var detail struct {
 		SourceKind string `json:"source_kind"`
 		GitURL     string `json:"git_url"`
@@ -159,7 +155,7 @@ func TestCreateGitScanHTTP(t *testing.T) {
 		GitCommit  string `json:"git_commit"`
 		FileCount  int    `json:"file_count"`
 	}
-	if err := json.Unmarshal(recGet.Body.Bytes(), &detail); err != nil {
+	if err := json.Unmarshal([]byte(detailBody), &detail); err != nil {
 		t.Fatal(err)
 	}
 	if detail.SourceKind != "git" || detail.GitURL != repoURL || detail.GitRef != "main" || detail.GitCommit != shas[0] || detail.FileCount != 1 {

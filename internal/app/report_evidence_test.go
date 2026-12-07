@@ -78,7 +78,7 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		handler := service.checkHandler(ctx, source, digest, scope, nil, scanID, runID, "", nil, new(atomic.Bool))
+		handler := service.protocolHandler(ctx, source, digest, scope, nil, scanID, runID, "", nil, new(atomic.Bool))
 		return handler(map[string]jsonv1.RawMessage{"type": jsonv1.RawMessage(`"report.submit"`), "report": report})
 	}
 

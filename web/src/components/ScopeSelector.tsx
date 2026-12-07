@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Select, type SelectProps } from 'antd';
 import { AppstoreOutlined, UserOutlined } from '@ant-design/icons';
 
-export type Scope = 'personal' | string; // 'personal' 或项目 ID
+export type Scope = string; // 'personal' 或项目 ID
 
 interface ScopeSelectorProps {
   value: Scope;

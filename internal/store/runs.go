@@ -6,11 +6,14 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrRunNotPaused 表示目标运行不存在或当前不处于 paused 状态。
 var ErrRunNotPaused = errors.New("run is not paused")
+
+// manualCancelFailure 是用户手动中止审查时写入 review_runs.failure 的文案，
+// 单进程运行与 ScanFlow 两条中止路径共用。
+const manualCancelFailure = "用户手动中止审查"
 
 // RunReportResult 是 FinishRunReport 终态事务的输出。
 type RunReportResult struct {
@@ -58,7 +61,7 @@ func (s *Store) CancelRunReport(ctx context.Context, scanID, runID string) (RunR
 	if tag.RowsAffected() == 0 {
 		return RunReportResult{}, ErrRunControlConflict
 	}
-	reason := "用户手动中止审查"
+	reason := manualCancelFailure
 	res, err := finishRunReportTx(ctx, tx, runID, "failed", "cancelled", []byte(`{}`), &reason)
 	if err != nil {
 		return RunReportResult{}, err
@@ -180,12 +183,9 @@ func (s *Store) ResumePausedRun(ctx context.Context, scanID, runID string) (Run,
 		           composed_goal, prior_findings, business_context, snapshot_digest, model, COALESCE(report, '{}'::jsonb),
 		           started_at, finished_at, generation, control_state`,
 		runID, scanID,
-	).Scan(&updated.ID, &updated.Status, &updated.Focus, &updated.MaxCalls, &updated.MaxTokens, &updated.PauseReason,
-		&updated.ComposedGoal, &updated.PriorFindings, &updated.BusinessContext, &updated.SnapshotDigest, &updated.Model, &updated.Report,
-		&updated.StartedAt, &updated.FinishedAt, &updated.Generation, &updated.ControlState)
+	).Scan(scanRunDest(&updated, nil, nil)...)
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if isUniqueViolation(err) {
 			return Run{}, ErrRunAlreadyRunning
 		}
 		if errors.Is(err, pgx.ErrNoRows) {

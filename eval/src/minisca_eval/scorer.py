@@ -1,5 +1,6 @@
 """独立离线计分器：按仓库口径统计规则基线、单 Agent 与独立复核三组质量与成本。"""
 
+from dataclasses import dataclass
 import re
 from pathlib import Path
 
@@ -263,6 +264,167 @@ def _has_cross_file_evidence(item: dict, label: dict, evidence: dict) -> bool:
     return required == covered
 
 
+@dataclass
+class _CandidateStats:
+    """候选层计分的中途统计；标签命中集合供召回分母与去重口径使用。"""
+    hit_must_ids: set[str]
+    hit_cross_ids: set[str]
+    mentioned_cross_ids: set[str]
+    confirmed_label_ids: set[str]
+    matched_candidates: int
+    false_positives: int
+    human_false_positives: int
+    unlabelled_confirmed: int
+    pending_unchecked: int
+    ambiguous_hits: int
+    verifier_confirmed_tp: int
+    verifier_corrected_fp: int
+    verifier_introduced_fn: int
+
+
+def _score_candidates(
+    candidates: list[dict],
+    labels: list[dict],
+    *,
+    annotations: dict[int, str] | None,
+    evidence: dict,
+    tolerance: int,
+) -> _CandidateStats:
+    annotation_layer = annotations is not None
+    fp_labels = [lb for lb in labels if lb["category"] == "false_positive"]
+    stats = _CandidateStats(
+        hit_must_ids=set(),
+        hit_cross_ids=set(),
+        mentioned_cross_ids=set(),
+        confirmed_label_ids=set(),
+        matched_candidates=0,
+        false_positives=0,
+        human_false_positives=0,
+        unlabelled_confirmed=0,
+        pending_unchecked=0,
+        ambiguous_hits=0,
+        verifier_confirmed_tp=0,
+        verifier_corrected_fp=0,
+        verifier_introduced_fn=0,
+    )
+    for idx, cand in enumerate(candidates):
+        if not isinstance(cand, dict):
+            continue
+        locs = _extract_locations(cand)
+        # 人工判定优先：候选本身已有导出标注（confirmed / false_positive）时
+        # 直接采用该判定，不再按行号容差查询预设 false_positive 标签，避免邻近
+        # 误报标签覆盖明确的人工确认；仅在无人工标注时回退查预设误报标签。
+        verdict = annotations.get(idx, "") if annotation_layer else ""
+        preset_fp = False
+        if not verdict:
+            preset_fp = any(
+                (dist := _min_label_distance(locs, lb["anchor_references"])) is not None and dist <= tolerance
+                for lb in fp_labels
+            )
+        human_fp = verdict == "false_positive" or preset_fp
+        matched_must: list[dict] = []
+        ambiguous = False
+        if human_fp:
+            stats.human_false_positives += 1
+        else:
+            matched_must, ambiguous = _match_candidate_labels(locs, labels, tolerance)
+        if ambiguous:
+            stats.ambiguous_hits += 1
+        is_tp = bool(matched_must) or verdict == "confirmed"
+        for lb in matched_must:
+            stats.hit_must_ids.add(lb["id"])
+            if lb["cross_file"] and _item_covers_cross_file(cand, locs, lb, is_candidate=True):
+                stats.mentioned_cross_ids.add(lb["id"])
+            if lb["cross_file"] and _has_cross_file_evidence(cand, lb, evidence):
+                stats.hit_cross_ids.add(lb["id"])
+        if matched_must:
+            stats.matched_candidates += 1
+        if human_fp:
+            stats.false_positives += 1
+        elif verdict == "confirmed":
+            # 去重口径：命中预设标签的确认按不同标签合并，预设外的
+            # 确认各自计一个不同问题。
+            if matched_must:
+                stats.confirmed_label_ids.update(lb["id"] for lb in matched_must)
+            else:
+                stats.unlabelled_confirmed += 1
+        elif annotation_layer:
+            stats.pending_unchecked += 1
+        elif not matched_must:
+            stats.false_positives += 1
+
+        vr = cand.get("verification_review")
+        if isinstance(vr, dict):
+            vv = str(vr.get("verifier_verdict") or "")
+            vstatus = str(vr.get("status") or "")
+            if is_tp and vstatus == "confirmed_both":
+                stats.verifier_confirmed_tp += 1
+            elif human_fp and vv in ("exclude", "insufficient"):
+                # 复核纠正只统计已判定的误报：未核对候选被排除时真假
+                # 未定，不计为纠正功劳。
+                stats.verifier_corrected_fp += 1
+            elif is_tp and vv == "exclude":
+                stats.verifier_introduced_fn += 1
+    return stats
+
+
+def _score_exclusions(
+    excluded: list[dict],
+    labels: list[dict],
+    *,
+    evidence: dict,
+    tolerance: int,
+) -> tuple[set[str], set[str], set[str]]:
+    """排除项与 protected 标签按位置匹配，返回 (命中标签, 跨文件凭证命中, 跨文件提及)。"""
+    hit_protected_ids: set[str] = set()
+    hit_cross_ids: set[str] = set()
+    mentioned_cross_ids: set[str] = set()
+    for ex in excluded:
+        if not isinstance(ex, dict):
+            continue
+        locs = _extract_locations(ex)
+        for lb in labels:
+            if lb["category"] != "protected":
+                continue
+            dist = _min_label_distance(locs, lb["anchor_references"])
+            if dist is not None and dist <= tolerance:
+                hit_protected_ids.add(lb["id"])
+                if lb["cross_file"] and _item_covers_cross_file(ex, locs, lb, is_candidate=False):
+                    mentioned_cross_ids.add(lb["id"])
+                if lb["cross_file"] and _has_cross_file_evidence(ex, lb, evidence):
+                    hit_cross_ids.add(lb["id"])
+    return hit_protected_ids, hit_cross_ids, mentioned_cross_ids
+
+
+def _usage_stats(model_calls: list[dict]) -> tuple[int, int, int, int]:
+    """返回 (effective_calls, prompt_tokens, completion_tokens, unknown_usage_calls)。"""
+    prompt_tokens = 0
+    completion_tokens = 0
+    unknown_usage_calls = 0
+    effective_calls = 0
+    for call in model_calls:
+        if not isinstance(call, dict):
+            continue
+        if call.get("status") != "denied":
+            effective_calls += 1
+        pt = call.get("prompt_tokens")
+        ct = call.get("completion_tokens")
+        if isinstance(pt, int) and isinstance(ct, int):
+            prompt_tokens += pt
+            completion_tokens += ct
+        elif call.get("status") != "denied":
+            unknown_usage_calls += 1
+    return effective_calls, prompt_tokens, completion_tokens, unknown_usage_calls
+
+
+def _percent(num: int, den: int) -> str:
+    return f"{num / den:.1%}" if den else "不适用"
+
+
+def _ratio_text(num: int, den: int) -> str:
+    return f"{num}/{den}" if den else "—"
+
+
 def score_report(
     report_doc: dict,
     labels: list[dict],
@@ -290,137 +452,41 @@ def score_report(
     must_labels = [lb for lb in labels if lb["category"] == "must_report"]
     protected_labels = [lb for lb in labels if lb["category"] == "protected"]
     cross_labels = [lb for lb in labels if lb["category"] in ("must_report", "protected") and lb["cross_file"]]
-
-    hit_must_ids: set[str] = set()
-    hit_cross_ids: set[str] = set()
-    mentioned_cross_ids: set[str] = set()
     evidence = report_doc.get("evidence", {})
-    confirmed_label_ids: set[str] = set()
-    matched_candidates = 0
-    false_positives = 0
-    human_false_positives = 0
-    unlabelled_confirmed = 0
-    pending_unchecked = 0
-    ambiguous_hits = 0
-    verifier_confirmed_tp = 0
-    verifier_corrected_fp = 0
-    verifier_introduced_fn = 0
 
-    fp_labels = [lb for lb in labels if lb["category"] == "false_positive"]
-    for idx, cand in enumerate(candidates):
-        if not isinstance(cand, dict):
-            continue
-        locs = _extract_locations(cand)
-        # 人工判定优先：候选本身已有导出标注（confirmed / false_positive）时
-        # 直接采用该判定，不再按行号容差查询预设 false_positive 标签，避免邻近
-        # 误报标签覆盖明确的人工确认；仅在无人工标注时回退查预设误报标签。
-        verdict = annotations.get(idx, "") if annotation_layer else ""
-        preset_fp = False
-        if not verdict:
-            preset_fp = any(
-                (dist := _min_label_distance(locs, lb["anchor_references"])) is not None and dist <= tolerance
-                for lb in fp_labels
-            )
-        human_fp = verdict == "false_positive" or preset_fp
-        matched_must: list[dict] = []
-        ambiguous = False
-        if human_fp:
-            human_false_positives += 1
-        else:
-            matched_must, ambiguous = _match_candidate_labels(locs, labels, tolerance)
-        if ambiguous:
-            ambiguous_hits += 1
-        is_tp = bool(matched_must) or verdict == "confirmed"
-        for lb in matched_must:
-            hit_must_ids.add(lb["id"])
-            if lb["cross_file"] and _item_covers_cross_file(cand, locs, lb, is_candidate=True):
-                mentioned_cross_ids.add(lb["id"])
-            if lb["cross_file"] and _has_cross_file_evidence(cand, lb, evidence):
-                hit_cross_ids.add(lb["id"])
-        if matched_must:
-            matched_candidates += 1
-        if human_fp:
-            false_positives += 1
-        elif verdict == "confirmed":
-            # 去重口径：命中预设标签的确认按不同标签合并，预设外的
-            # 确认各自计一个不同问题。
-            if matched_must:
-                confirmed_label_ids.update(lb["id"] for lb in matched_must)
-            else:
-                unlabelled_confirmed += 1
-        elif annotation_layer:
-            pending_unchecked += 1
-        elif not matched_must:
-            false_positives += 1
+    stats = _score_candidates(candidates, labels, annotations=annotations, evidence=evidence, tolerance=tolerance)
+    hit_protected_ids, excluded_cross_ids, excluded_mentioned_ids = _score_exclusions(
+        excluded, labels, evidence=evidence, tolerance=tolerance,
+    )
+    hit_cross_ids = stats.hit_cross_ids | excluded_cross_ids
+    mentioned_cross_ids = stats.mentioned_cross_ids | excluded_mentioned_ids
 
-        vr = cand.get("verification_review")
-        if isinstance(vr, dict):
-            vv = str(vr.get("verifier_verdict") or "")
-            vstatus = str(vr.get("status") or "")
-            if is_tp and vstatus == "confirmed_both":
-                verifier_confirmed_tp += 1
-            elif human_fp and vv in ("exclude", "insufficient"):
-                # 复核纠正只统计已判定的误报：未核对候选被排除时真假
-                # 未定，不计为纠正功劳。
-                verifier_corrected_fp += 1
-            elif is_tp and vv == "exclude":
-                verifier_introduced_fn += 1
-
-    hit_protected_ids: set[str] = set()
-    for ex in excluded:
-        if not isinstance(ex, dict):
-            continue
-        locs = _extract_locations(ex)
-        for lb in protected_labels:
-            dist = _min_label_distance(locs, lb["anchor_references"])
-            if dist is not None and dist <= tolerance:
-                hit_protected_ids.add(lb["id"])
-                if lb["cross_file"] and _item_covers_cross_file(ex, locs, lb, is_candidate=False):
-                    mentioned_cross_ids.add(lb["id"])
-                if lb["cross_file"] and _has_cross_file_evidence(ex, lb, evidence):
-                    hit_cross_ids.add(lb["id"])
-
-    confirmed_tp = len(hit_must_ids)
-    duplicate_tp_hits = max(0, matched_candidates - confirmed_tp)
+    confirmed_tp = len(stats.hit_must_ids)
+    duplicate_tp_hits = max(0, stats.matched_candidates - confirmed_tp)
     submitted_total = len(candidates)
-    judged_confirmed = len(confirmed_label_ids) + unlabelled_confirmed
+    judged_confirmed = len(stats.confirmed_label_ids) + stats.unlabelled_confirmed
     must_total = len(must_labels)
     cross_total = len(cross_labels)
     if annotation_layer:
         # 查准率与确认占比只看人工判定：分子为去重后的确认问题数；未核对
         # 候选不计入人工确认，预设外的人工确认计入分子。
-        judged_total = judged_confirmed + false_positives
-        precision = f"{judged_confirmed / judged_total:.1%}" if judged_total else "不适用"
-        precision_ratio = f"{judged_confirmed}/{judged_total}" if judged_total else "—"
-        confirmed_over_submitted = f"{judged_confirmed / submitted_total:.1%}" if submitted_total else "不适用"
+        judged_total = judged_confirmed + stats.false_positives
+        precision = _percent(judged_confirmed, judged_total)
+        precision_ratio = _ratio_text(judged_confirmed, judged_total)
+        confirmed_over_submitted = _percent(judged_confirmed, submitted_total)
     else:
-        # 规则组没有人工判定层：维持位置口径。
-        judged_total = confirmed_tp + false_positives
-        precision = f"{confirmed_tp / judged_total:.1%}" if judged_total else "不适用"
+        # 规则组没有人工判定层：维持位置口径；precision_ratio 无分母守卫，保持 0/0 原样。
+        judged_total = confirmed_tp + stats.false_positives
+        precision = _percent(confirmed_tp, judged_total)
         precision_ratio = f"{confirmed_tp}/{judged_total}"
-        confirmed_over_submitted = f"{matched_candidates / submitted_total:.1%}" if submitted_total else "不适用"
+        confirmed_over_submitted = _percent(stats.matched_candidates, submitted_total)
 
-    prompt_tokens = 0
-    completion_tokens = 0
-    unknown_usage_calls = 0
-    effective_calls = 0
-    for call in model_calls:
-        if not isinstance(call, dict):
-            continue
-        if call.get("status") != "denied":
-            effective_calls += 1
-        pt = call.get("prompt_tokens")
-        ct = call.get("completion_tokens")
-        if isinstance(pt, int) and isinstance(ct, int):
-            prompt_tokens += pt
-            completion_tokens += ct
-        elif call.get("status") != "denied":
-            unknown_usage_calls += 1
+    effective_calls, prompt_tokens, completion_tokens, unknown_usage_calls = _usage_stats(model_calls)
 
     if run_concluded:
         false_negatives: int | None = must_total - confirmed_tp
-        recall = f"{confirmed_tp / must_total:.1%}" if must_total else "不适用"
-        recall_ratio = f"{confirmed_tp}/{must_total}" if must_total else "—"
+        recall = _percent(confirmed_tp, must_total)
+        recall_ratio = _ratio_text(confirmed_tp, must_total)
     else:
         # 运行未完成（失败/未支持/中止）：单独统计，缺漏不代表漏报。
         false_negatives = None
@@ -435,18 +501,18 @@ def score_report(
         "run_concluded": run_concluded,
         "submitted_total": submitted_total,
         "confirmed_tp": confirmed_tp,
-        "matched_candidates": matched_candidates,
+        "matched_candidates": stats.matched_candidates,
         "duplicate_tp_hits": duplicate_tp_hits,
-        "false_positives": false_positives,
-        "human_false_positives": human_false_positives,
+        "false_positives": stats.false_positives,
+        "human_false_positives": stats.human_false_positives,
         "judged_confirmed": judged_confirmed,
-        "pending_unchecked": pending_unchecked,
+        "pending_unchecked": stats.pending_unchecked,
         "false_negatives": false_negatives,
         "must_report_total": must_total,
         "correct_exclusions": len(hit_protected_ids),
         "protected_total": len(protected_labels),
         "open_items_count": len(open_items),
-        "ambiguous_hits": ambiguous_hits,
+        "ambiguous_hits": stats.ambiguous_hits,
         "cross_file_hit": len(hit_cross_ids),
         "cross_file_mentioned": len(mentioned_cross_ids),
         "evidence_available": "evidence" in report_doc,
@@ -456,9 +522,9 @@ def score_report(
         "confirmed_over_submitted": confirmed_over_submitted,
         "recall": recall,
         "recall_ratio": recall_ratio,
-        "verifier_confirmed_tp": verifier_confirmed_tp,
-        "verifier_corrected_fp": verifier_corrected_fp,
-        "verifier_introduced_fn": verifier_introduced_fn,
+        "verifier_confirmed_tp": stats.verifier_confirmed_tp,
+        "verifier_corrected_fp": stats.verifier_corrected_fp,
+        "verifier_introduced_fn": stats.verifier_introduced_fn,
         "effective_calls": effective_calls,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,

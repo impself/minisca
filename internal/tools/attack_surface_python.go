@@ -59,18 +59,14 @@ func (s *surfaceSource) pythonEntry(n *sitter.Node) {
 		return
 	}
 	if s.pythonImportName(fn) == "django.urls.path" || s.pythonImportName(fn) == "django.urls.re_path" {
-		if route, ok := s.literal(args[0]); ok {
+		if route, ok := s.literalOrNote(args[0], "path_expression"); ok {
 			s.routeCall(n, "http_route", "ANY", route, args[1:min(2, len(args))])
-		} else {
-			s.note(n, "path_expression")
 		}
 	}
 	if fn.Kind() == "attribute" && s.field(fn, "attribute") == "add_parser" &&
 		s.pythonReceiver(fn.ChildByFieldName("object")) == "argparse" {
-		if route, ok := s.literal(args[0]); ok {
+		if route, ok := s.literalOrNote(args[0], "command_expression"); ok {
 			s.entry(n, "cli_command", "", route, "")
-		} else {
-			s.note(n, "command_expression")
 		}
 	}
 }
@@ -99,9 +95,8 @@ func (s *surfaceSource) pythonDecorator(n *sitter.Node) {
 		command := strings.ReplaceAll(handler, "_", "-")
 		if len(args) > 0 && args[0].Kind() != "keyword_argument" {
 			var ok bool
-			command, ok = s.literal(args[0])
+			command, ok = s.literalOrNote(args[0], "command_expression")
 			if !ok {
-				s.note(n, "command_expression")
 				return
 			}
 		}
@@ -127,9 +122,8 @@ func (s *surfaceSource) pythonDecorator(n *sitter.Node) {
 	if pathArg.Kind() == "keyword_argument" && (s.field(pathArg, "name") == "path" || s.field(pathArg, "name") == "rule") {
 		pathArg = pathArg.ChildByFieldName("value")
 	}
-	route, ok := s.literal(pathArg)
+	route, ok := s.literalOrNote(pathArg, "path_expression")
 	if !ok {
-		s.note(n, "path_expression")
 		return
 	}
 	for _, arg := range args[1:] {
@@ -141,11 +135,8 @@ func (s *surfaceSource) pythonDecorator(n *sitter.Node) {
 			s.note(n, "method_expression")
 			return
 		}
-		for i := range value.NamedChildCount() {
-			if value.NamedChild(i).Kind() == "comment" {
-				continue
-			}
-			literal, _ := s.literal(value.NamedChild(i))
+		for _, item := range surfaceChildren(value) {
+			literal, _ := s.literal(item)
 			if m := surfaceHTTPMethod(literal); m != "" {
 				s.entry(n, "http_route", m, route, handler)
 			} else {

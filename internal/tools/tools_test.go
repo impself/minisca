@@ -374,7 +374,7 @@ func TestCoverageMergeAndReport(t *testing.T) {
 	}
 }
 
-func TestVerifyRefNeedsReadRanges(t *testing.T) {
+func TestCoverageContainsReadRanges(t *testing.T) {
 	var sixty []string
 	for i := 1; i <= 60; i++ {
 		sixty = append(sixty, "l")
@@ -386,16 +386,16 @@ func TestVerifyRefNeedsReadRanges(t *testing.T) {
 	if _, err := svc.Read("a.go", 1, 40); err != nil {
 		t.Fatal(err)
 	}
-	if !svc.VerifyRef("a.go", 10, 20) {
+	if !svc.Coverage().Contains("a.go", 10, 20) {
 		t.Fatal("已读区间内引用应有效")
 	}
-	if svc.VerifyRef("a.go", 30, 50) {
+	if svc.Coverage().Contains("a.go", 30, 50) {
 		t.Fatal("跨出已读区间的引用应无效")
 	}
-	if svc.VerifyRef("b.go", 1, 1) {
+	if svc.Coverage().Contains("b.go", 1, 1) {
 		t.Fatal("未读文件的引用应无效")
 	}
-	if svc.VerifyRef("no.go", 1, 1) {
+	if svc.Coverage().Contains("no.go", 1, 1) {
 		t.Fatal("快照外引用应无效")
 	}
 }
@@ -434,7 +434,7 @@ func TestCoveragePersistsAcrossProcesses(t *testing.T) {
 	if a.TotalLines != 100 {
 		t.Fatalf("总行数应从持久化恢复: %+v", a)
 	}
-	if !svcContainsRef(second, "a.go", 10, 20) {
+	if !second.Coverage().Contains("a.go", 10, 20) {
 		t.Fatal("第一实例已读区间应支持引用核验")
 	}
 
@@ -448,10 +448,6 @@ func TestCoveragePersistsAcrossProcesses(t *testing.T) {
 			t.Fatalf("快照外文件 a.go 不应进入新快照覆盖: %+v", r)
 		}
 	}
-}
-
-func svcContainsRef(s *Service, path string, start, end int) bool {
-	return s.VerifyRef(path, start, end)
 }
 
 // ── 审查回归：7 项发现的直接对应测试 ──
@@ -499,25 +495,13 @@ func TestScopeValidateRejectsUnusableEntries(t *testing.T) {
 	}
 }
 
-func TestVerifyRefRejectsInvalidAndDenied(t *testing.T) {
+func TestDeniedScopeRejectsReadAccess(t *testing.T) {
 	files := map[string]string{"a.go": "one\ntwo\n", "secret.txt": "s\n"}
-	first := newTestService(t, files, Scope{})
-	if _, err := first.Read("a.go", 1, 2); err != nil {
-		t.Fatal(err)
-	}
-	if first.VerifyRef("a.go", 2, 1) {
-		t.Fatal("start>end 应无效")
-	}
-	if first.VerifyRef("a.go", 1, 0) {
-		t.Fatal("end<1 应无效")
-	}
-	if first.VerifyRef("a.go", 0, 1) {
-		t.Fatal("start<1 应无效")
-	}
-	// 历史上读过、但当前范围禁止的文件：引用失效。
-	second := newTestServiceAt(t, files, Scope{DenyRead: []string{"a.go"}}, "")
-	if second.VerifyRef("a.go", 1, 2) {
-		t.Fatal("当前禁止文件的引用应无效")
+	// 历史上读过、但当前范围禁止的文件：读取范围按当前 Scope 判定。
+	denied := Scope{DenyRead: []string{"a.go"}}
+	second := newTestServiceAt(t, files, denied, "")
+	if allowed, _ := denied.ReadAccess("a.go"); allowed {
+		t.Fatal("当前禁止文件的引用依据应失效")
 	}
 	if _, err := second.Read("a.go", 1, 1); !errors.Is(err, ErrReadDenied) {
 		t.Fatalf("当前禁止读取应拒绝: %v", err)
@@ -532,7 +516,7 @@ func TestFirstLineOverByteLimitFails(t *testing.T) {
 		t.Fatalf("首行超限应报错: %v", err)
 	}
 	// 错误路径不得登记覆盖。
-	if svc.VerifyRef("long.txt", 1, 1) {
+	if svc.Coverage().Contains("long.txt", 1, 1) {
 		t.Fatal("失败读取不应进入覆盖")
 	}
 }
@@ -608,7 +592,7 @@ func TestConcurrentReadAndCoverageAtomicSave(t *testing.T) {
 					return
 				}
 				_ = svc.Coverage().Report()
-				_ = svc.VerifyRef(target, i, i)
+				_ = svc.Coverage().Contains(target, i, i)
 			}
 		}(g)
 	}

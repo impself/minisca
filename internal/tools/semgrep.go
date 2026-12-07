@@ -111,21 +111,11 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 
 	rulesDir, err := resolveSemgrepRulesDir(opts.RulesDir)
 	if err != nil {
-		return SemgrepResult{
-			Status:       "failed",
-			Error:        err.Error(),
-			RulesVersion: SemgrepRulesVersion,
-			Findings:     []SemgrepFinding{},
-		}, nil
+		return failedSemgrepResult(err)
 	}
 	ruleFiles, rulesDigest, err := collectSemgrepRuleFiles(rulesDir)
 	if err != nil {
-		return SemgrepResult{
-			Status:       "failed",
-			Error:        err.Error(),
-			RulesVersion: SemgrepRulesVersion,
-			Findings:     []SemgrepFinding{},
-		}, nil
+		return failedSemgrepResult(err)
 	}
 
 	res := SemgrepResult{
@@ -297,6 +287,16 @@ func normalizeRuleID(id string) string {
 		return id[idx:]
 	}
 	return id
+}
+
+// failedSemgrepResult 组装规则不可用时的 failed 结果（含空命中列表）。
+func failedSemgrepResult(err error) (SemgrepResult, error) {
+	return SemgrepResult{
+		Status:       "failed",
+		Error:        err.Error(),
+		RulesVersion: SemgrepRulesVersion,
+		Findings:     []SemgrepFinding{},
+	}, nil
 }
 
 func formatSemgrepFailure(err error, stderr []byte) string {

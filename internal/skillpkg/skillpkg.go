@@ -144,6 +144,20 @@ func BuildSkillMD(slug, title, description, instructions string, tags ...string)
 	return b.String()
 }
 
+// packageFromParsed 把 SKILL.md 的解析结果组装为包（files 为附属文件，可为 nil）。
+func packageFromParsed(parsed ParsedMD, files []File) Package {
+	return Package{
+		Slug:         parsed.Slug,
+		Title:        parsed.Title,
+		Description:  parsed.Description,
+		IconKey:      parsed.IconKey,
+		Tags:         parsed.Tags,
+		Instructions: parsed.Body,
+		SkillMD:      parsed.Raw,
+		Files:        files,
+	}
+}
+
 // ParseMarkdownFile 解析单独上传的 .md / SKILL.md 文件。
 func ParseMarkdownFile(filename string, content []byte) (Package, error) {
 	if int64(len(content)) > MaxSkillMDBytes {
@@ -158,51 +172,20 @@ func ParseMarkdownFile(filename string, content []byte) (Package, error) {
 	if err != nil {
 		return Package{}, err
 	}
-	return Package{
-		Slug:         parsed.Slug,
-		Title:        parsed.Title,
-		Description:  parsed.Description,
-		IconKey:      parsed.IconKey,
-		Tags:         parsed.Tags,
-		Instructions: parsed.Body,
-		SkillMD:      parsed.Raw,
-	}, nil
+	return packageFromParsed(parsed, nil), nil
+}
+
+// rawEntry 是 ZIP 内一个通过安全过滤的条目：rel 为清单内的规范相对路径。
+type rawEntry struct {
+	rel  string
+	file *zip.File
 }
 
 // ParseZip 解析并校验上传的技能压缩包（.zip），自动识别顶层单目录包裹或根目录 SKILL.md。
 func ParseZip(data []byte, archiveName string) (Package, error) {
-	if int64(len(data)) > MaxZipBytes {
-		return Package{}, fmt.Errorf("%w: 压缩包超过 10 MiB 上限", ErrInvalidPackage)
-	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	entries, err := parseZipEntries(data)
 	if err != nil {
-		return Package{}, fmt.Errorf("%w: 无效的 ZIP 压缩包: %v", ErrInvalidPackage, err)
-	}
-
-	type rawEntry struct {
-		rel  string
-		file *zip.File
-	}
-	var entries []rawEntry
-	for _, zf := range zr.File {
-		name := strings.ReplaceAll(zf.Name, "\\", "/")
-		if strings.HasSuffix(name, "/") || isArchiveNoise(name) {
-			continue
-		}
-		if len(entries)+1 > MaxEntries {
-			return Package{}, fmt.Errorf("%w: 技能包文件数超过上限 %d", ErrInvalidPackage, MaxEntries)
-		}
-		rel, err := workspace.SafeRelPath(name)
-		if err != nil {
-			return Package{}, fmt.Errorf("%w: %v", ErrInvalidPackage, err)
-		}
-		if !zf.FileInfo().Mode().IsRegular() {
-			return Package{}, fmt.Errorf("%w: 不允许包含符号链接或非常规文件 %q", ErrInvalidPackage, rel)
-		}
-		entries = append(entries, rawEntry{rel: rel, file: zf})
-	}
-	if len(entries) == 0 {
-		return Package{}, fmt.Errorf("%w: 压缩包不包含任何有效文件", ErrInvalidPackage)
+		return Package{}, err
 	}
 
 	// 若全部条目位于同一顶层目录（如 my-skill/SKILL.md），自动剥离该顶层前缀。
@@ -217,34 +200,82 @@ func ParseZip(data []byte, archiveName string) (Package, error) {
 		fallbackName = strings.TrimSuffix(base, path.Ext(base))
 	}
 
-	var (
-		totalBytes int64
-		seenFold   = make(map[string]bool, len(entries))
-		skillMDRaw string
-		hasSkillMD bool
-		files      []File
-	)
+	skillMDRaw, files, hasSkillMD, err := readPackageEntries(entries, rootPrefix)
+	if err != nil {
+		return Package{}, err
+	}
+	if !hasSkillMD {
+		return Package{}, fmt.Errorf("%w: 技能压缩包根目录（或单顶层目录下）必须包含 SKILL.md", ErrInvalidPackage)
+	}
+	parsed, err := ParseSkillMD(skillMDRaw, fallbackName)
+	if err != nil {
+		return Package{}, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+
+	return packageFromParsed(parsed, files), nil
+}
+
+// parseZipEntries 打开 ZIP 并过滤出安全条目：目录与打包噪声跳过，路径穿越、
+// 符号链接与超量条目直接拒绝。
+func parseZipEntries(data []byte) ([]rawEntry, error) {
+	if int64(len(data)) > MaxZipBytes {
+		return nil, fmt.Errorf("%w: 压缩包超过 10 MiB 上限", ErrInvalidPackage)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: 无效的 ZIP 压缩包: %v", ErrInvalidPackage, err)
+	}
+	var entries []rawEntry
+	for _, zf := range zr.File {
+		name := strings.ReplaceAll(zf.Name, "\\", "/")
+		if strings.HasSuffix(name, "/") || isArchiveNoise(name) {
+			continue
+		}
+		if len(entries)+1 > MaxEntries {
+			return nil, fmt.Errorf("%w: 技能包文件数超过上限 %d", ErrInvalidPackage, MaxEntries)
+		}
+		rel, err := workspace.SafeRelPath(name)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPackage, err)
+		}
+		if !zf.FileInfo().Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: 不允许包含符号链接或非常规文件 %q", ErrInvalidPackage, rel)
+		}
+		entries = append(entries, rawEntry{rel: rel, file: zf})
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("%w: 压缩包不包含任何有效文件", ErrInvalidPackage)
+	}
+	return entries, nil
+}
+
+// readPackageEntries 剥离顶层目录后逐条目校验读取，返回 SKILL.md 原文
+// （hasSkillMD 区分「存在但内容为空」与「不存在」）与附属文件列表。
+func readPackageEntries(entries []rawEntry, topDir string) (skillMD string, files []File, hasSkillMD bool, err error) {
+	var totalBytes int64
+	seenFold := make(map[string]bool, len(entries))
 	for _, item := range entries {
 		rel := item.rel
-		if rootPrefix != "" {
-			rel = strings.TrimPrefix(rel, rootPrefix+"/")
+		if topDir != "" {
+			rel = strings.TrimPrefix(rel, topDir+"/")
 		}
 		cleanRel, err := workspace.SafeRelPath(rel)
 		if err != nil {
-			return Package{}, fmt.Errorf("%w: %v", ErrInvalidPackage, err)
+			return "", nil, false, fmt.Errorf("%w: %v", ErrInvalidPackage, err)
 		}
 		fold := strings.ToLower(cleanRel)
 		if seenFold[fold] {
-			return Package{}, fmt.Errorf("%w: 技能包存在重复路径 %q", ErrInvalidPackage, cleanRel)
+			return "", nil, false, fmt.Errorf("%w: 技能包存在重复路径 %q", ErrInvalidPackage, cleanRel)
 		}
 		seenFold[fold] = true
 
 		content, err := readZipEntry(item.file, cleanRel, &totalBytes)
 		if err != nil {
-			return Package{}, err
+			return "", nil, false, err
 		}
 		if strings.EqualFold(cleanRel, "SKILL.md") {
-			skillMDRaw = content
+			skillMD = content
 			hasSkillMD = true
 			continue
 		}
@@ -252,7 +283,7 @@ func ParseZip(data []byte, archiveName string) (Package, error) {
 		size := len(content)
 		if binary {
 			if !strings.HasPrefix(cleanRel, "assets/") {
-				return Package{}, fmt.Errorf("%w: 二进制资源须位于 assets/：%s", ErrInvalidPackage, cleanRel)
+				return "", nil, false, fmt.Errorf("%w: 二进制资源须位于 assets/：%s", ErrInvalidPackage, cleanRel)
 			}
 			content = base64.StdEncoding.EncodeToString([]byte(content))
 		}
@@ -263,26 +294,7 @@ func ParseZip(data []byte, archiveName string) (Package, error) {
 			Binary:  binary,
 		})
 	}
-
-	if !hasSkillMD {
-		return Package{}, fmt.Errorf("%w: 技能压缩包根目录（或单顶层目录下）必须包含 SKILL.md", ErrInvalidPackage)
-	}
-	parsed, err := ParseSkillMD(skillMDRaw, fallbackName)
-	if err != nil {
-		return Package{}, err
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-
-	return Package{
-		Slug:         parsed.Slug,
-		Title:        parsed.Title,
-		Description:  parsed.Description,
-		IconKey:      parsed.IconKey,
-		Tags:         parsed.Tags,
-		Instructions: parsed.Body,
-		SkillMD:      parsed.Raw,
-		Files:        files,
-	}, nil
+	return skillMD, files, hasSkillMD, nil
 }
 
 // ValidateAttachedPath 校验技能附属文件路径（禁止越界、保留名及覆盖主文件 SKILL.md）。

@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"strings"
 
 	"github.com/impself/minisca/internal/skillpkg"
@@ -10,22 +10,28 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
-func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest, runID string, sourceState *runSourceState, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, snapshotDigest, runID string, sourceState *runSourceState, msg map[string]jsonv1.RawMessage) map[string]any {
 	var tool string
-	if err := json.Unmarshal(msg["tool"], &tool); err != nil {
+	if err := jsonv1.Unmarshal(msg["tool"], &tool); err != nil {
 		return failResult("bad tool name")
 	}
+	// skill_read 只查技能库，不依赖快照服务；其余六个工具在无快照时统一拒绝。
 	switch tool {
-	case "tree":
+	case "skill_read":
+		return s.handleSkillRead(ctx, runID, msg)
+	case "tree", "search", "read", "symbols", "attack_surface", "semgrep":
 		if svc == nil {
 			return failResult("no snapshot bound for tool probes")
 		}
+	}
+	switch tool {
+	case "tree":
 		var params struct {
 			Prefix string `json:"prefix"`
 			Offset int    `json:"offset"`
 			Limit  int    `json:"limit"`
 		}
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad tree params")
 		}
 		result, err := svc.Tree(params.Prefix, params.Offset, params.Limit)
@@ -34,16 +40,13 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		}
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "tree", "files": result.Files, "next": result.Next, "total": result.Total}
 	case "search":
-		if svc == nil {
-			return failResult("no snapshot bound for tool probes")
-		}
 		var params struct {
 			Needle   string `json:"needle"`
 			FromPath string `json:"from_path"`
 			FromLine int    `json:"from_line"`
 			Limit    int    `json:"limit"`
 		}
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad search params")
 		}
 		result, err := svc.Search(params.Needle, params.FromPath, params.FromLine, params.Limit)
@@ -52,15 +55,12 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		}
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "search", "hits": result.Hits, "has_more": result.HasMore, "next_path": result.NextPath, "next_line": result.NextLine}
 	case "read":
-		if svc == nil {
-			return failResult("no snapshot bound for tool probes")
-		}
 		var params struct {
 			Path  string `json:"path"`
 			Start int    `json:"start"`
 			End   int    `json:"end"`
 		}
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad read params")
 		}
 		result, err := svc.Read(params.Path, params.Start, params.End)
@@ -91,16 +91,13 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"continue_line": result.ContinueLine, "role": result.Role.String(),
 			"evidence_id": evidenceID}
 	case "symbols":
-		if svc == nil {
-			return failResult("no snapshot bound for tool probes")
-		}
 		var params struct {
 			Path   string `json:"path"`
 			Symbol string `json:"symbol"`
 			Mode   string `json:"mode"`
 			Limit  int    `json:"limit"`
 		}
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad symbols params")
 		}
 		result, err := svc.Symbols(tools.SymbolsQuery{
@@ -114,11 +111,8 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"ambiguous": result.Ambiguous, "truncated": result.Truncated,
 			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles}
 	case "attack_surface":
-		if svc == nil {
-			return failResult("no snapshot bound for tool probes")
-		}
 		var params tools.AttackSurfaceQuery
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad attack_surface params")
 		}
 		result, err := svc.AttackSurface(ctx, params)
@@ -134,14 +128,11 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"incomplete_reasons": result.IncompleteReasons, "dynamic_notes": result.DynamicNotes,
 			"truncated": result.Truncated, "skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles}
 	case "semgrep":
-		if svc == nil {
-			return failResult("no snapshot bound for tool probes")
-		}
 		var params struct {
 			Path  string `json:"path"`
 			Limit int    `json:"limit"`
 		}
-		if err := json.Unmarshal(msg["params"], &params); err != nil {
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad semgrep params")
 		}
 		result, err := svc.Semgrep(ctx, tools.SemgrepOptions{Path: params.Path, Limit: params.Limit})
@@ -154,8 +145,6 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 			"rules_digest": result.RulesDigest, "scanned_files": result.ScannedFiles,
 			"skipped_denied": result.SkippedDenied, "unsupported_files": result.UnsupportedFiles,
 			"truncated": result.Truncated, "findings": result.Findings}
-	case "skill_read":
-		return s.handleSkillRead(ctx, runID, msg)
 	default:
 		return failResult("unsupported tool " + tool)
 	}
@@ -163,7 +152,7 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 
 // handleSkillRead 仅允许 Agent 只读查阅技能包内的附属文档或脚本原文，
 // 不执行脚本、不触碰宿主机文件系统、不计入受审源码证据或覆盖率。
-func (s *Service) handleSkillRead(ctx context.Context, runID string, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleSkillRead(ctx context.Context, runID string, msg map[string]jsonv1.RawMessage) map[string]any {
 	if s.Store == nil || runID == "" {
 		return failResult("skill store unavailable")
 	}
@@ -173,7 +162,7 @@ func (s *Service) handleSkillRead(ctx context.Context, runID string, msg map[str
 		Start   int    `json:"start"`
 		End     int    `json:"end"`
 	}
-	if err := json.Unmarshal(msg["params"], &params); err != nil {
+	if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 		return failResult("bad skill_read params")
 	}
 	cleanPath, err := skillpkg.ValidateAttachedPath(params.Path)

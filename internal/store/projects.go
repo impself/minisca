@@ -57,30 +57,39 @@ func (s *Store) GetProject(ctx context.Context, id string) (Project, error) {
 	return p, nil
 }
 
+// likePattern 把搜索词转成 ILIKE 字面匹配模式：转义反斜杠与 %、_ 通配符。
+func likePattern(query string) string {
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+	return "%" + escaped + "%"
+}
+
+// likeFilter 展开 ILIKE 过滤条件：无搜索词时 filter 为 "TRUE" 原样返回，
+// 否则把参数编号代入 filter 中的每个 $%d 占位（多列匹配每列一个占位，
+// 重复传同一编号）。
+func likeFilter(filter string, index ...any) string {
+	if filter == "TRUE" {
+		return filter
+	}
+	return fmt.Sprintf(filter, index...)
+}
+
 // ListProjects 按名称/描述字面匹配并分页返回项目与总数。
 func (s *Store) ListProjects(ctx context.Context, limit, offset int, query string) ([]Project, int, error) {
 	args := []any{limit, offset}
 	filter := "TRUE"
 	if query != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
-		args = append(args, "%"+escaped+"%")
+		args = append(args, likePattern(query))
 		filter = `(name ILIKE $%d::text ESCAPE '\' OR description ILIKE $%d::text ESCAPE '\')`
 	}
-	condition := func(index int) string {
-		if filter == "TRUE" {
-			return filter
-		}
-		return fmt.Sprintf(filter, index, index)
-	}
 	var total int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE `+condition(1), args[2:]...).Scan(&total); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM projects WHERE `+likeFilter(filter, 1, 1), args[2:]...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count projects: %w", err)
 	}
 	if offset >= total {
 		return []Project{}, total, nil
 	}
 	rows, err := s.pool.Query(ctx,
-		`SELECT id::text, name, description, created_at, updated_at FROM projects WHERE `+condition(3)+
+		`SELECT id::text, name, description, created_at, updated_at FROM projects WHERE `+likeFilter(filter, 3, 3)+
 			` ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2`, args...,
 	)
 	if err != nil {
@@ -165,4 +174,9 @@ func associationError(op, id string, tag pgconn.CommandTag, err error, notFound,
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }

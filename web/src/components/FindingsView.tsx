@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Alert, App as AntApp, Button, Dropdown, Empty, Input, Segmented, Select, Table, Tag,
 } from 'antd';
@@ -7,7 +7,6 @@ import {
   CodeOutlined, DownloadOutlined, DownOutlined, ReloadOutlined,
 } from '@ant-design/icons';
 import {
-  ApiError,
   annotateRunItem,
   listFindings,
   type FindingItem,
@@ -16,6 +15,9 @@ import {
 } from '../api';
 import { triggerDownload } from '../download';
 import { shortTime } from '../format';
+import { useMutation } from '../hooks/useMutation';
+import { useResource } from '../hooks/useResource';
+import { defaultScanGoalLabel } from '../status';
 
 interface FindingsViewProps {
   projects: Project[];
@@ -33,6 +35,20 @@ const verdictLabelMap: Record<FindingItem['verdict'], string> = {
   confirmed: '确认漏洞',
   false_positive: '误报',
 };
+
+const verdictFilterOptions = [
+  { value: '', label: '全部判定' },
+  ...Object.entries(verdictLabelMap).map(([value, label]) => ({ value, label })),
+];
+
+const reviewFilterOptions = [
+  { value: '', label: '全部复核' },
+  ...Object.entries(reviewLabelMap).map(([value, { label }]) => ({ value, label })),
+];
+
+const verdictEditOptions = Object.entries(verdictLabelMap)
+  .filter(([value]) => value !== 'pending')
+  .map(([value, label]) => ({ value, label }));
 
 function findingRowKey(item: FindingItem): string {
   return `${item.run_id}:${item.item_index}`;
@@ -52,7 +68,7 @@ function buildFindingsMarkdown(resp: FindingsResponse): string {
     lines.push(
       `## ${idx + 1}. ${item.title || '未命名问题'}`,
       '',
-      `- 所属审查：${item.scan_goal || '默认全量审查'}（${item.project_name} · \`${item.run_id.slice(0, 8)}\`）`,
+      `- 所属审查：${item.scan_goal || defaultScanGoalLabel}（${item.project_name} · \`${item.run_id.slice(0, 8)}\`）`,
       `- 漏洞位置：\`${item.location || '未标明路径'}\``,
       `- 人工判定：${verdictLabelMap[item.verdict]}${item.note ? `（备注：${item.note}）` : ''}`,
       `- 复核一致性：${reviewLabelMap[item.review_status].label}`,
@@ -78,74 +94,46 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
   const [reviewStatus, setReviewStatus] = useState<string>('');
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
-  const [data, setData] = useState<FindingsResponse | null>(null);
-  const [error, setError] = useState<ApiError | Error | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [savingKey, setSavingKey] = useState<string | null>(null);
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
+  const { data, error, notFound, loading, reload } = useResource(
+    () => listFindings({ scope, projectId, verdict, reviewStatus, query }),
+    [scope, projectId, verdict, reviewStatus, query],
+    '漏洞台账加载失败',
+  );
+  const annotateMutation = useMutation();
+  const savingKey = annotateMutation.pendingKey;
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await listFindings({ scope, projectId, verdict, reviewStatus, query });
-      setData(result);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error('漏洞台账加载失败'));
-    } finally {
-      setLoading(false);
-    }
-  }, [scope, projectId, verdict, reviewStatus, query]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  const handleVerdictChange = async (
+  const annotate = async (
     item: FindingItem,
-    nextVerdict: 'confirmed' | 'false_positive',
+    nextVerdict: Exclude<FindingItem['verdict'], 'pending'>,
+    successText: string,
+    failureText: string,
   ) => {
     const key = findingRowKey(item);
     const note = (noteDrafts[key] ?? item.note).trim();
-    setSavingKey(key);
-    try {
-      await annotateRunItem(item.scan_id, item.run_id, {
+    await annotateMutation.run({
+      key,
+      action: () => annotateRunItem(item.scan_id, item.run_id, {
         kind: 'candidate',
         item_index: item.item_index,
         verdict: nextVerdict,
         note,
-      });
-      message.success(`已标记为${verdictLabelMap[nextVerdict]}`);
-      await load();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '保存判定失败，请重试');
-    } finally {
-      setSavingKey(null);
-    }
+      }),
+      success: successText,
+      failure: failureText,
+      onSuccess: reload,
+    });
   };
+
+  const handleVerdictChange = (item: FindingItem, nextVerdict: 'confirmed' | 'false_positive') =>
+    annotate(item, nextVerdict, `已标记为${verdictLabelMap[nextVerdict]}`, '保存判定失败，请重试');
 
   const handleSaveNote = async (item: FindingItem) => {
     if (item.verdict === 'pending') {
       message.info('请先在左侧选择「确认漏洞」或「误报」，再保存备注');
       return;
     }
-    const key = findingRowKey(item);
-    const note = (noteDrafts[key] ?? item.note).trim();
-    setSavingKey(key);
-    try {
-      await annotateRunItem(item.scan_id, item.run_id, {
-        kind: 'candidate',
-        item_index: item.item_index,
-        verdict: item.verdict,
-        note,
-      });
-      message.success('备注已保存');
-      await load();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '保存备注失败，请重试');
-    } finally {
-      setSavingKey(null);
-    }
+    await annotate(item, item.verdict, '备注已保存', '保存备注失败，请重试');
   };
 
   const dateStamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
@@ -215,8 +203,8 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
       width: 240,
       render: (_, item) => (
         <div className="ms-findings-scan-cell">
-          <span className="ms-findings-scan-goal" title={item.scan_goal || '默认全量审查'}>
-            {item.scan_goal || '默认全量审查'}
+          <span className="ms-findings-scan-goal" title={item.scan_goal || defaultScanGoalLabel}>
+            {item.scan_goal || defaultScanGoalLabel}
           </span>
           <span className="ms-findings-scan-meta">
             <span>{item.project_name}</span>
@@ -241,10 +229,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
             onChange={(val) => void handleVerdictChange(item, val)}
             style={{ width: 120 }}
             aria-label={`人工判定 ${item.title}`}
-            options={[
-              { value: 'confirmed', label: '确认漏洞' },
-              { value: 'false_positive', label: '误报' },
-            ]}
+            options={verdictEditOptions}
           />
         );
       },
@@ -266,7 +251,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
     },
   ];
 
-  const isNotFound = error instanceof ApiError && error.status === 404;
+  const isNotFound = notFound;
 
   return (
     <div className="ms-workpage">
@@ -276,7 +261,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
           <p>跨项目汇总所有代码审查发现，支持快速分诊与批量导出。</p>
         </div>
         <div className="ms-findings-head-actions">
-          <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+          <Button icon={<ReloadOutlined />} onClick={() => void reload()} loading={loading}>
             刷新
           </Button>
           <Dropdown menu={{ items: exportMenu }} disabled={!data || rows.length === 0}>
@@ -295,7 +280,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
           description="重启 minisca serve 后刷新页面，即可查看跨项目汇总的漏洞台账与待审核计数。"
         />
       ) : (
-        error && <Alert type="error" showIcon message="漏洞台账加载失败" description={error.message} />
+        error && <Alert type="error" showIcon message="漏洞台账加载失败" description={error} />
       )}
 
       {!isNotFound && (
@@ -352,24 +337,14 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
               onChange={setVerdict}
               style={{ width: 120 }}
               aria-label="按人工判定筛选"
-              options={[
-                { value: '', label: '全部判定' },
-                { value: 'pending', label: '待审核' },
-                { value: 'confirmed', label: '确认漏洞' },
-                { value: 'false_positive', label: '误报' },
-              ]}
+              options={verdictFilterOptions}
             />
             <Select
               value={reviewStatus}
               onChange={setReviewStatus}
               style={{ width: 135 }}
               aria-label="按复核状态筛选"
-              options={[
-                { value: '', label: '全部复核' },
-                { value: 'confirmed_both', label: '独立复核确认' },
-                { value: 'disputed', label: '复核有分歧' },
-                { value: 'unverified', label: '待复核' },
-              ]}
+              options={reviewFilterOptions}
             />
             <Segmented
               value={scope}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,25 +52,37 @@ var (
 
 const agentMessageColumns = `id::text, seq, session_id::text, role, content, reasoning, status, request_id, call_id::text, created_at`
 
-func scanAgentMessage(rows pgx.Rows) (AgentMessage, error) {
+// scanAgentMessage 用调用方的操作名 op 包装 Scan 错误。
+func scanAgentMessage(row interface {
+	Scan(dest ...any) error
+}, op string) (AgentMessage, error) {
 	var m AgentMessage
-	if err := rows.Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
+	if err := row.Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
 		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt); err != nil {
-		return AgentMessage{}, fmt.Errorf("scan agent message: %w", err)
+		return AgentMessage{}, fmt.Errorf("%s: %w", op, err)
 	}
 	return m, nil
+}
+
+// scanAgentSession 返回会话 6 列的扫描结果；Scan 错误原样返回，
+// 由调用方按各自的操作名包装。
+func scanAgentSession(row interface {
+	Scan(dest ...any) error
+}) (AgentSession, error) {
+	var session AgentSession
+	err := row.Scan(&session.ID, &session.Title, &session.ProjectID, &session.ModelProfileID,
+		&session.CreatedAt, &session.UpdatedAt)
+	return session, err
 }
 
 // CreateAgentSession 新建一条空会话；标题在首条用户消息落库时生成。
 // projectID 为 nil 时归属个人，否则挂在对应项目下。
 func (s *Store) CreateAgentSession(ctx context.Context, projectID *string) (AgentSession, error) {
-	var session AgentSession
-	err := s.pool.QueryRow(ctx,
+	session, err := scanAgentSession(s.pool.QueryRow(ctx,
 		`INSERT INTO agent_sessions (project_id) VALUES ($1::uuid)
 		 RETURNING id::text, title, project_id::text, model_profile_id::text, created_at, updated_at`,
 		projectID,
-	).Scan(&session.ID, &session.Title, &session.ProjectID, &session.ModelProfileID,
-		&session.CreatedAt, &session.UpdatedAt)
+	))
 	if err != nil {
 		return AgentSession{}, fmt.Errorf("create agent session: %w", err)
 	}
@@ -80,12 +91,10 @@ func (s *Store) CreateAgentSession(ctx context.Context, projectID *string) (Agen
 
 // GetAgentSession 读取单条会话；不存在返回 ErrAgentSessionNotFound。
 func (s *Store) GetAgentSession(ctx context.Context, id string) (AgentSession, error) {
-	var session AgentSession
-	err := s.pool.QueryRow(ctx,
+	session, err := scanAgentSession(s.pool.QueryRow(ctx,
 		`SELECT id::text, title, project_id::text, model_profile_id::text, created_at, updated_at
 		 FROM agent_sessions WHERE id=$1::uuid`, id,
-	).Scan(&session.ID, &session.Title, &session.ProjectID, &session.ModelProfileID,
-		&session.CreatedAt, &session.UpdatedAt)
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentSession{}, fmt.Errorf("%w: %s", ErrAgentSessionNotFound, id)
 	}
@@ -100,19 +109,12 @@ func (s *Store) ListAgentSessions(ctx context.Context, limit, offset int, query 
 	args := []any{limit, offset}
 	filter := "TRUE"
 	if query != "" {
-		escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
-		args = append(args, "%"+escaped+"%")
+		args = append(args, likePattern(query))
 		filter = `title ILIKE $%d::text ESCAPE '\'`
-	}
-	condition := func(index int) string {
-		if filter == "TRUE" {
-			return filter
-		}
-		return fmt.Sprintf(filter, index)
 	}
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM agent_sessions WHERE `+condition(1), args[2:]...,
+		`SELECT count(*) FROM agent_sessions WHERE `+likeFilter(filter, 1), args[2:]...,
 	).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count agent sessions: %w", err)
 	}
@@ -121,7 +123,7 @@ func (s *Store) ListAgentSessions(ctx context.Context, limit, offset int, query 
 	}
 	rows, err := s.pool.Query(ctx,
 		`SELECT id::text, title, project_id::text, model_profile_id::text, created_at, updated_at
-		 FROM agent_sessions WHERE `+condition(3)+
+		 FROM agent_sessions WHERE `+likeFilter(filter, 3)+
 			` ORDER BY updated_at DESC, id DESC LIMIT $1 OFFSET $2`, args...,
 	)
 	if err != nil {
@@ -130,9 +132,8 @@ func (s *Store) ListAgentSessions(ctx context.Context, limit, offset int, query 
 	defer rows.Close()
 	sessions := []AgentSession{}
 	for rows.Next() {
-		var session AgentSession
-		if err := rows.Scan(&session.ID, &session.Title, &session.ProjectID,
-			&session.ModelProfileID, &session.CreatedAt, &session.UpdatedAt); err != nil {
+		session, err := scanAgentSession(rows)
+		if err != nil {
 			return nil, 0, fmt.Errorf("scan agent session: %w", err)
 		}
 		sessions = append(sessions, session)
@@ -156,7 +157,7 @@ func (s *Store) AgentMessages(ctx context.Context, sessionID string, limit int) 
 	defer rows.Close()
 	messages := []AgentMessage{}
 	for rows.Next() {
-		m, err := scanAgentMessage(rows)
+		m, err := scanAgentMessage(rows, "scan agent message")
 		if err != nil {
 			return nil, err
 		}
@@ -180,7 +181,7 @@ func (s *Store) AgentMessagesAfter(ctx context.Context, sessionID string, after 
 	defer rows.Close()
 	messages := []AgentMessage{}
 	for rows.Next() {
-		m, err := scanAgentMessage(rows)
+		m, err := scanAgentMessage(rows, "scan agent message")
 		if err != nil {
 			return nil, err
 		}
@@ -195,17 +196,15 @@ func (s *Store) AgentMessagesAfter(ctx context.Context, sessionID string, after 
 // AgentMessageByRequest 按提交键查找消息。重复提交只回读已保存结果，
 // 不重复询问模型。
 func (s *Store) AgentMessageByRequest(ctx context.Context, sessionID, requestID, role string) (AgentMessage, error) {
-	var m AgentMessage
-	err := s.pool.QueryRow(ctx,
+	m, err := scanAgentMessage(s.pool.QueryRow(ctx,
 		`SELECT `+agentMessageColumns+` FROM agent_messages
 		 WHERE session_id=$1::uuid AND request_id=$2 AND role=$3`, sessionID, requestID, role,
-	).Scan(&m.ID, &m.Seq, &m.SessionID, &m.Role, &m.Content,
-		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
+	), "find agent message")
 	if errors.Is(err, pgx.ErrNoRows) {
 		return AgentMessage{}, fmt.Errorf("%w: request %s", ErrAgentMessageNotFound, requestID)
 	}
 	if err != nil {
-		return AgentMessage{}, fmt.Errorf("find agent message: %w", err)
+		return AgentMessage{}, err
 	}
 	return m, nil
 }

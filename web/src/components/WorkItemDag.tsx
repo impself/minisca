@@ -1,9 +1,9 @@
 import { useId, useMemo, useRef } from 'react';
 import type { RunControlState, WorkEdge, WorkItem } from '../api';
+import { clipText, formatInt } from '../format';
 import { workItemKindLabels } from '../status';
 import {
   buildDagLayout,
-  clipText,
   compactTokens,
   HEADER_H,
   NODE_H,
@@ -38,7 +38,7 @@ export function WorkItemDag({
     const normal: DagEdge[] = [];
     const hot: DagEdge[] = [];
     for (const edge of layout.edges) {
-      if (selectedWorkId !== null && (edge.upstreamId === selectedWorkId || edge.downstreamId === selectedWorkId)) {
+      if (edgeIsHot(edge)) {
         hot.push(edge);
       } else {
         normal.push(edge);
@@ -273,7 +273,7 @@ export function WorkItemDag({
                       `状态：${statusView.label}`,
                       `耗时：${durationText}`,
                       `执行方：${item.owner_id ?? '未分配'}`,
-                      `证据：${item.evidence_count} · 模型调用：${item.call_count} · 已知 Token：${item.total_tokens.toLocaleString('zh-CN')}`,
+                      `证据：${item.evidence_count} · 模型调用：${item.call_count} · 已知 Token：${formatInt(item.total_tokens)}`,
                     ].join('\n')}
                   </title>
                 </g>

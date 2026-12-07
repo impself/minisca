@@ -81,7 +81,7 @@ func runServe(args []string) error {
 			return fmt.Errorf("连接 ScanFlow Redis (%s) 失败: %w", redisAddr, err)
 		}
 		svc.SetScanFlowMode(true)
-		app.StartScanFlowDispatcher(sigCtx, svc, dispatcher)
+		app.StartScanFlowDispatcher(sigCtx, dispatcher)
 	}
 	server := &http.Server{
 		Addr:              *addr,

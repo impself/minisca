@@ -489,8 +489,7 @@
   gap: 10px;
 }
 
-.ms-canvas-skeleton,
-.ms-canvas-empty {
+.ms-canvas-skeleton {
   display: flex;
   flex: 1;
   align-items: center;

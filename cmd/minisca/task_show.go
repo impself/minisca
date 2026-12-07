@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -101,7 +101,7 @@ func runTaskShow(args []string) error {
 		if err != nil {
 			return err
 		}
-		enc := json.NewEncoder(os.Stdout)
+		enc := jsonv1.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(result)
 	case *file != "":
@@ -288,7 +288,7 @@ func printSemgrep(ctx context.Context, svc *tools.Service, opts tools.SemgrepOpt
 		return err
 	}
 	if asJSON {
-		encoded, merr := json.MarshalIndent(res, "", "  ")
+		encoded, merr := jsonv1.MarshalIndent(res, "", "  ")
 		if merr != nil {
 			return merr
 		}

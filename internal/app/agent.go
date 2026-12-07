@@ -3,12 +3,11 @@ package app
 import (
 	"cmp"
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -22,7 +21,7 @@ import (
 // AgentCheckResult 是一次 agent check 的输出。
 type AgentCheckResult struct {
 	ExecutorID string
-	Probes     map[string]json.RawMessage
+	Probes     map[string]jsonv1.RawMessage
 	Stderr     []string
 }
 
@@ -35,10 +34,26 @@ const materialsByteLimit = 150_000
 type RunOptions struct {
 	PipelineMode     string
 	MaxContextTokens int
-	ResumeCheckpoint json.RawMessage
+	ResumeCheckpoint jsonv1.RawMessage
 	ResumeReport     []byte
 	PriorFindings    string
 	BusinessContext  *store.BusinessContext
+}
+
+// workerRequest 是一次 WorkerHost 执行的输入，由审查入口与诊断入口分别组装。
+type workerRequest struct {
+	PythonPath     string
+	WorkDir        string
+	TaskID         string
+	Goal           string
+	Scope          tools.Scope
+	StartTimeout   time.Duration
+	RequestTimeout time.Duration
+	// RunID 为空表示诊断或握手，不绑定运行；此时 Settled 也为空。
+	// report.submit 入口按 runID 为空拒绝，不会写到 Settled。
+	RunID   string
+	Options RunOptions
+	Settled *atomic.Bool
 }
 
 // RunAgentRunWithOptions 执行一次审查，供 HTTP 与 CLI 共用。
@@ -64,14 +79,15 @@ func (s *Service) RunAgentRunWithOptions(ctx context.Context, pythonPath, workDi
 			runErr = errors.Join(runErr, saveErr)
 		}
 	}()
-	gate := modelgate.New(s.Store.Pool())
-	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, runID, gate, opts, settled)
+	return s.runWorker(ctx, workerRequest{
+		PythonPath: pythonPath, WorkDir: workDir, TaskID: taskID, Goal: goal, Scope: scope,
+		StartTimeout: startTimeout, RequestTimeout: requestTimeout,
+		RunID: runID, Options: opts, Settled: settled,
+	})
 }
 
 // RunAgentCheck 诊断入口：握手 + 可选工具探针。
 func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string, taskID string, scope tools.Scope, startTimeout, requestTimeout time.Duration) (*AgentCheckResult, error) {
-	gate := modelgate.New(s.Store.Pool())
 	// 诊断同样下发真实 goal（无任务时为空串）。
 	goal := ""
 	if taskID != "" {
@@ -81,39 +97,38 @@ func (s *Service) RunAgentCheck(ctx context.Context, pythonPath, workDir string,
 		}
 		goal = details.Task.Goal
 	}
-	return s.runWorker(ctx, pythonPath, workDir, taskID, goal, scope,
-		startTimeout, requestTimeout, "", gate, RunOptions{}, nil)
+	return s.runWorker(ctx, workerRequest{
+		PythonPath: pythonPath, WorkDir: workDir, TaskID: taskID, Goal: goal, Scope: scope,
+		StartTimeout: startTimeout, RequestTimeout: requestTimeout,
+	})
 }
 
-func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, goal string, scope tools.Scope, startTimeout, requestTimeout time.Duration, runID string, gate *modelgate.Service, opts RunOptions, settled *atomic.Bool) (result *AgentCheckResult, runErr error) {
-	absPython, err := filepath.Abs(pythonPath)
+func (s *Service) runWorker(ctx context.Context, req workerRequest) (result *AgentCheckResult, runErr error) {
+	taskID, runID := req.TaskID, req.RunID
+	absPython, err := filepath.Abs(req.PythonPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
+	if err := os.MkdirAll(req.WorkDir, 0o755); err != nil {
 		return nil, err
 	}
 
 	// goal 由调用方解析后随 start 下发；这里只准备工具服务与快照身份。
 	var svc *tools.Service
 	var snapshotDigest string
-	// 报告保存入口核对候选位置用的生效范围：与 SourceTools 同规则
-	// （任务记录的分析对象优先，禁止读取合并）。
-	effScope := scope
+	// 报告保存入口核对候选位置用的生效范围，与源码工具取同一条规则。
+	effScope := req.Scope
 	if taskID != "" {
 		details, err := s.TaskDetails(ctx, taskID)
 		if err != nil {
 			return nil, err
 		}
-		if len(details.Task.AnalyzePaths) > 0 {
-			effScope.Analyze = details.Task.AnalyzePaths
-		}
-		effScope.DenyRead = slices.Concat(details.Task.DenyReadPaths, scope.DenyRead)
+		effScope = effectiveScope(details.Task, req.Scope)
 		if runID == "" {
 			// 诊断模式将覆盖率产物写入可写工作目录，保持任务快照目录只读。
-			svc, err = openSourceTools(details, scope, filepath.Join(workDir, "agent-check-coverage-"+taskID+".json"))
+			svc, err = openSourceTools(details, req.Scope, filepath.Join(req.WorkDir, "agent-check-coverage-"+taskID+".json"))
 		} else {
-			svc, err = s.SourceTools(ctx, taskID, scope)
+			svc, err = s.SourceTools(ctx, taskID, req.Scope)
 		}
 		if err != nil {
 			return nil, err
@@ -126,16 +141,16 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 
 	cfg := workerhost.Config{
 		PythonPath:       absPython,
-		WorkDir:          workDir,
-		StartTimeout:     startTimeout,
-		RequestTimeout:   requestTimeout,
-		PipelineMode:     opts.PipelineMode,
-		MaxContextTokens: opts.MaxContextTokens,
-		ResumeCheckpoint: opts.ResumeCheckpoint,
-		PriorFindings:    opts.PriorFindings,
+		WorkDir:          req.WorkDir,
+		StartTimeout:     req.StartTimeout,
+		RequestTimeout:   req.RequestTimeout,
+		PipelineMode:     req.Options.PipelineMode,
+		MaxContextTokens: req.Options.MaxContextTokens,
+		ResumeCheckpoint: req.Options.ResumeCheckpoint,
+		PriorFindings:    req.Options.PriorFindings,
 	}
-	if opts.BusinessContext != nil {
-		cfg.BusinessContext, err = json.Marshal(opts.BusinessContext)
+	if req.Options.BusinessContext != nil {
+		cfg.BusinessContext, err = jsonv1.Marshal(req.Options.BusinessContext)
 		if err != nil {
 			return nil, err
 		}
@@ -150,8 +165,10 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 	if runID != "" {
 		mode = "run"
 	}
+	handler := s.protocolHandler(ctx, svc, snapshotDigest, effScope, modelgate.New(s.Store.Pool()),
+		taskID, runID, executorID, req.Options.ResumeReport, req.Settled)
 	host, err := workerhost.Start(ctx, cfg, executorID, cmp.Or(taskID, "check-scan"), cmp.Or(snapshotDigest, "check-snapshot"),
-		mode, goal, runID, s.checkHandler(ctx, svc, snapshotDigest, effScope, gate, taskID, runID, executorID, opts.ResumeReport, settled))
+		mode, req.Goal, runID, handler)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +186,7 @@ func (s *Service) runWorker(ctx context.Context, pythonPath, workDir, taskID, go
 		return &AgentCheckResult{ExecutorID: executorID, Stderr: host.Stderr()}, nil
 	}
 
-	return s.waitWorker(ctx, host, executorID, runID, settled)
+	return s.waitWorker(ctx, host, executorID, runID, req.Settled)
 }
 
 // waitWorker 等待 Python 退出（run 模式）或探针结果（check 模式）。
@@ -217,7 +234,7 @@ func (s *Service) waitWorker(ctx context.Context, host *workerhost.Host, executo
 			errMsg := event["error"]
 			return nil, fmt.Errorf("agent check 探针失败: %s", errMsg)
 		}
-		result.Probes = map[string]json.RawMessage{"probes": probes}
+		result.Probes = map[string]jsonv1.RawMessage{"probes": probes}
 		return result, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()

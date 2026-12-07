@@ -57,13 +57,8 @@ func (a api) createGitScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_base_task_id", "基线会话编号须为 36 位 UUID")
 		return
 	}
-	for _, field := range [][]string{body.AnalyzePaths, body.DenyReadPaths} {
-		for _, entry := range field {
-			if !utf8.ValidString(entry) || strings.ContainsRune(entry, 0) {
-				respondError(c, http.StatusBadRequest, "invalid_scope", "路径必须为有效的 UTF-8 文本")
-				return
-			}
-		}
+	if !validScopePaths(c, body.AnalyzePaths, body.DenyReadPaths) {
+		return
 	}
 	var skillIDs []string
 	for _, id := range body.SkillIDs {
@@ -96,21 +91,13 @@ func (a api) createGitScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_git_ref", err.Error())
 	case errors.Is(err, workspace.ErrGitFetchFailed):
 		respondError(c, http.StatusBadGateway, "git_fetch_failed", err.Error())
-	case errors.Is(err, app.ErrIdempotencyConflict):
-		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
 	case errors.Is(err, store.ErrProjectNotFound):
 		respondError(c, http.StatusBadRequest, "project_not_found", "项目不存在或已删除")
-	case errors.Is(err, app.ErrBaseTaskNotReady):
-		respondError(c, http.StatusBadRequest, "invalid_base_task", "增量基线会话不存在或快照尚未就绪")
-	case errors.Is(err, app.ErrNoChangedFiles):
-		respondError(c, http.StatusBadRequest, "no_changes", "新快照相对基线没有新增或修改的文件，已取消增量审查")
-	case errors.Is(err, app.ErrSkillPayload):
-		respondError(c, http.StatusBadRequest, "invalid_skills", err.Error())
-	case errors.Is(err, tools.ErrInvalidScope):
-		respondError(c, http.StatusBadRequest, "invalid_scope", "分析及禁止读取的路径必须存在于源码快照中，使用相对路径")
-	case errors.Is(err, workspace.ErrInvalidArchive):
-		respondError(c, http.StatusBadRequest, "invalid_archive", "导出的源码归档超过大小或路径安全限制")
 	default:
-		respondInternal(c, err)
+		if !respondImportError(c, err,
+			"分析及禁止读取的路径必须存在于源码快照中，使用相对路径",
+			"导出的源码归档超过大小或路径安全限制") {
+			respondInternal(c, err)
+		}
 	}
 }

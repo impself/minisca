@@ -253,34 +253,26 @@ export function skillExportUrl(id: string): string {
   return `/api/skills/${encodeURIComponent(id)}/export.zip`;
 }
 
+// parseSkillFile 校验技能文件读写共用的一份响应结构；读取与保存的错误文案不同。
+function parseSkillFile(data: unknown, invalidMessage: string): SkillFile {
+  if (!isObject(data) || typeof data.path !== 'string' || typeof data.content !== 'string') {
+    throw new ApiError('invalid_response', invalidMessage, 0);
+  }
+  return {
+    path: data.path,
+    content: data.content,
+    binary: data.binary === true,
+    size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : data.content.length,
+    updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
+  };
+}
+
 export async function getSkillFile(id: string, path: string): Promise<SkillFile> {
-  return getJSON(`/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, (data) => {
-    if (!isObject(data) || typeof data.path !== 'string' || typeof data.content !== 'string') {
-      throw new ApiError('invalid_response', '技能文件响应无效', 0);
-    }
-    return {
-      path: data.path,
-      content: data.content,
-      binary: data.binary === true,
-      size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : data.content.length,
-      updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
-    };
-  });
+  return getJSON(`/api/skills/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`, (data) => parseSkillFile(data, '技能文件响应无效'));
 }
 
 export async function upsertSkillFile(id: string, path: string, content: string, binary: boolean): Promise<SkillFile> {
-  return sendJSON(`/api/skills/${encodeURIComponent(id)}/file`, 'PUT', { path, content, binary }, (data) => {
-    if (!isObject(data) || typeof data.path !== 'string' || typeof data.content !== 'string') {
-      throw new ApiError('invalid_response', '保存技能文件响应无效', 0);
-    }
-    return {
-      path: data.path,
-      content: data.content,
-      binary: data.binary === true,
-      size_bytes: typeof data.size_bytes === 'number' ? data.size_bytes : data.content.length,
-      updated_at: typeof data.updated_at === 'string' ? data.updated_at : '',
-    };
-  }, '保存技能文件失败');
+  return sendJSON(`/api/skills/${encodeURIComponent(id)}/file`, 'PUT', { path, content, binary }, (data) => parseSkillFile(data, '保存技能文件响应无效'), '保存技能文件失败');
 }
 
 export function deleteSkillFile(id: string, path: string): Promise<void> {

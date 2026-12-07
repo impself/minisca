@@ -7,17 +7,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/store"
-	"github.com/jackc/pgx/v5"
 )
 
 // annotateRunItem 处理 POST /api/scans/:id/runs/:run_id/annotations：保存
 // 用户对候选（确认／误报）或排除项（排除正确／有误）的人工判定。标注是
 // 人工记录，不进入 Agent 的调查上下文。
 func (a api) annotateRunItem(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) || !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_id", "会话或运行编号须为 36 位 UUID")
+	scanID, runID, ok := scanRunIDParams(c, "invalid_id", "会话或运行编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	var body struct {
@@ -35,11 +32,8 @@ func (a api) annotateRunItem(c *gin.Context) {
 		return
 	}
 	// 条目下标在报告条数范围内校验（报告不可变，下标稳定）。
-	var count int
-	err := a.svc.Store.Pool().QueryRow(c.Request.Context(),
-		`SELECT jsonb_array_length(coalesce(report->CASE $2 WHEN 'candidate' THEN 'candidates' ELSE 'excluded' END, '[]'::jsonb))
-		 FROM review_runs WHERE id=$1::uuid AND task_id=$3::uuid`, runID, body.Kind, scanID).Scan(&count)
-	if errors.Is(err, pgx.ErrNoRows) {
+	count, err := a.svc.Store.ReportItemCount(c.Request.Context(), scanID, runID, body.Kind)
+	if errors.Is(err, store.ErrEvidenceNotFound) {
 		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
 		return
 	}

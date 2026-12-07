@@ -144,6 +144,17 @@ func validateUpstream(up Upstream) error {
 	return nil
 }
 
+// requireUpstream 校验解析出的上游配置；无效时记日志并回 502（what 用于区分
+// 日志场景，如 "active model config"），返回是否可以继续处理。
+func requireUpstream(w http.ResponseWriter, up Upstream, what string) bool {
+	if err := validateUpstream(up); err != nil {
+		log.Printf("modelproxy: invalid %s: %v", what, err)
+		writeJSONError(w, http.StatusBadGateway, "invalid upstream configuration")
+		return false
+	}
+	return true
+}
+
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/healthz":
@@ -184,9 +195,7 @@ func (g *gateway) handleActiveModel(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadGateway, "upstream configuration unavailable")
 		return
 	}
-	if err := validateUpstream(up); err != nil {
-		log.Printf("modelproxy: invalid active model config: %v", err)
-		writeJSONError(w, http.StatusBadGateway, "invalid upstream configuration")
+	if !requireUpstream(w, up, "active model config") {
 		return
 	}
 	model := strings.TrimSpace(up.Model)
@@ -198,6 +207,8 @@ func (g *gateway) handleActiveModel(w http.ResponseWriter, r *http.Request) {
 	if timeout <= 0 {
 		timeout = g.defaultTimeout
 	}
+	// 指纹输入与响应的超时口径保持一致：upstreamVersion 不再做回退。
+	up.Timeout = timeout
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(activeModelResponse{
@@ -235,9 +246,7 @@ func (g *gateway) forwardChatCompletions(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusBadGateway, "upstream configuration unavailable")
 		return
 	}
-	if err := validateUpstream(up); err != nil {
-		log.Printf("modelproxy: invalid upstream config: %v", err)
-		writeJSONError(w, http.StatusBadGateway, "invalid upstream configuration")
+	if !requireUpstream(w, up, "upstream config") {
 		return
 	}
 	if !g.verifyConfigVersion(r, up) {
@@ -254,10 +263,8 @@ func (g *gateway) forwardChatCompletions(w http.ResponseWriter, r *http.Request)
 		body = rewritten
 	}
 
+	// up 来自 resolveForRequest，Timeout 已规范化。
 	timeout := up.Timeout
-	if timeout <= 0 {
-		timeout = g.defaultTimeout
-	}
 	reqCtx := r.Context()
 	if timeout > 0 {
 		var cancel context.CancelFunc
@@ -299,30 +306,42 @@ func (g *gateway) forwardChatCompletions(w http.ResponseWriter, r *http.Request)
 	copyFlush(w, resp.Body)
 }
 
+// resolveForRequest 按请求头选择上游：profile 绑定优先，其次静态上游声明，
+// 都没有时取当前生效配置。返回前把 Timeout 统一规范化为 defaultTimeout。
 func (g *gateway) resolveForRequest(r *http.Request) (Upstream, error) {
 	reqProfileID := strings.TrimSpace(r.Header.Get("X-Minisca-Profile-Id"))
-	if reqProfileID != "" {
+	var (
+		up  Upstream
+		err error
+	)
+	switch {
+	case reqProfileID != "":
 		if g.resolveProfile == nil {
 			return Upstream{}, errors.New("modelproxy: profile binding requested without ResolveProfile")
 		}
-		return g.resolveProfile(r.Context(), reqProfileID)
-	}
-	if strings.TrimSpace(r.Header.Get("X-Minisca-Static-Upstream")) == "1" {
+		up, err = g.resolveProfile(r.Context(), reqProfileID)
+	case strings.TrimSpace(r.Header.Get("X-Minisca-Static-Upstream")) == "1":
 		if g.resolveProfile == nil {
-			return g.resolve(r.Context())
+			up, err = g.resolve(r.Context())
+		} else {
+			up, err = g.resolveProfile(r.Context(), "")
 		}
-		return g.resolveProfile(r.Context(), "")
+	default:
+		up, err = g.resolve(r.Context())
 	}
-	return g.resolve(r.Context())
+	if err != nil {
+		return Upstream{}, err
+	}
+	if up.Timeout <= 0 {
+		up.Timeout = g.defaultTimeout
+	}
+	return up, nil
 }
 
 // upstreamVersion 对上游配置的全部关键字段计算单向 HMAC-SHA256 版本指纹：
 // 同一 profile_id 下的模型、地址、密钥或超时任一变更都会使版本指纹变化，且绝不泄露密钥。
+// 调用方须传入已经规范化的 Timeout（见 resolveForRequest 与 handleActiveModel）。
 func (g *gateway) upstreamVersion(up Upstream) string {
-	timeout := up.Timeout
-	if timeout <= 0 {
-		timeout = g.defaultTimeout
-	}
 	mac := hmac.New(sha256.New, g.gatewayToken)
 	writeField := func(v string) {
 		_, _ = fmt.Fprintf(mac, "%d:%s|", len(v), v)
@@ -331,7 +350,7 @@ func (g *gateway) upstreamVersion(up Upstream) string {
 	writeField(strings.TrimRight(strings.TrimSpace(up.BaseURL), "/"))
 	writeField(strings.TrimSpace(up.APIKey))
 	writeField(strings.TrimSpace(up.Model))
-	writeField(fmt.Sprintf("%d", int(timeout.Seconds())))
+	writeField(fmt.Sprintf("%d", int(up.Timeout.Seconds())))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 

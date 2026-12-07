@@ -218,3 +218,44 @@ func (s *Store) AgentPlan(ctx context.Context, scanID, runID string) ([]AgentAss
 	}
 	return assignments, nil
 }
+
+// OriginalWorkID 在调用方的事务内返回一个逻辑工作项最早代次的编号。
+// 恢复会创建新的工作项编号，模型请求编号仍以最早的编号为前缀。
+func OriginalWorkID(ctx context.Context, tx pgx.Tx, runID, workKey string) (string, error) {
+	var id string
+	err := tx.QueryRow(ctx, `SELECT id::text FROM work_items WHERE run_id = $1::uuid
+		AND work_key = $2 ORDER BY generation LIMIT 1`, runID, workKey).Scan(&id)
+	return id, err
+}
+
+// UpstreamResult 是一个上游工作项的结果；Data 是独立拷贝，可在查询结束后继续持有。
+type UpstreamResult struct {
+	Kind string
+	Key  string
+	Data []byte
+}
+
+// UpstreamResults 返回某工作项的全部上游结果，按 kind 与 work_key 排序。
+func (s *Store) UpstreamResults(ctx context.Context, workID string) ([]UpstreamResult, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT w.kind, w.work_key, w.result
+		 FROM work_deps d JOIN work_items w ON w.id = d.upstream_id
+		 WHERE d.downstream_id = $1::uuid ORDER BY w.kind, w.work_key`, workID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []UpstreamResult
+	for rows.Next() {
+		var r UpstreamResult
+		if err := rows.Scan(&r.Kind, &r.Key, &r.Data); err != nil {
+			return nil, err
+		}
+		r.Data = append([]byte(nil), r.Data...)
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

@@ -50,6 +50,28 @@ func resolveSemgrepBin(opts SemgrepOptions) (string, error) {
 	return "", errors.New("未找到 semgrep 可执行文件（请加入 PATH 或设置 MINISCA_SEMGREP_BIN）")
 }
 
+// resolveSemgrepDriver 取驱动选择：opts 显式指定优先，否则读环境变量；
+// 大小写与首尾空白不敏感。是否归一为 native 由调用方决定。
+func resolveSemgrepDriver(opts SemgrepOptions) string {
+	driver := strings.ToLower(strings.TrimSpace(opts.Driver))
+	if driver == "" {
+		driver = strings.ToLower(strings.TrimSpace(os.Getenv("MINISCA_SEMGREP_DRIVER")))
+	}
+	return driver
+}
+
+// semgrepScanArgs 构造 native 与 WSL 两条路径共用的 scan 参数序列：
+// 固定开关、逐规则 --config 与待扫描文件列表。路径的形式差异由调用方先行转换。
+func semgrepScanArgs(ruleFiles []string, scanPaths []string) []string {
+	args := []string{"scan", "--metrics=off", "--no-git-ignore", "--json"}
+	for _, rf := range ruleFiles {
+		args = append(args, "--config", rf)
+	}
+	args = append(args, "--")
+	args = append(args, scanPaths...)
+	return args
+}
+
 func runSemgrepProcess(ctx context.Context, snapDir string, opts SemgrepOptions, ruleFiles []string, entries []workspace.FileEntry) ([]byte, []byte, error) {
 	select {
 	case semgrepSem <- struct{}{}:
@@ -57,25 +79,18 @@ func runSemgrepProcess(ctx context.Context, snapDir string, opts SemgrepOptions,
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
-	driver := strings.ToLower(strings.TrimSpace(opts.Driver))
-	if driver == "" {
-		driver = strings.ToLower(strings.TrimSpace(os.Getenv("MINISCA_SEMGREP_DRIVER")))
-	}
-	if driver == "wsl" {
+	if resolveSemgrepDriver(opts) == "wsl" {
 		return runSemgrepWSL(ctx, snapDir, opts.WSLDistro, ruleFiles, entries)
 	}
 	bin, err := resolveSemgrepBin(opts)
 	if err != nil {
 		return nil, nil, err
 	}
-	args := []string{"scan", "--metrics=off", "--no-git-ignore", "--json"}
-	for _, rf := range ruleFiles {
-		args = append(args, "--config", rf)
+	scanPaths := make([]string, len(entries))
+	for i, e := range entries {
+		scanPaths[i] = filepath.FromSlash(e.Path)
 	}
-	args = append(args, "--")
-	for _, e := range entries {
-		args = append(args, filepath.FromSlash(e.Path))
-	}
+	args := semgrepScanArgs(ruleFiles, scanPaths)
 	env, cleanup := semgrepChildEnv()
 	defer cleanup()
 	cmd := exec.CommandContext(ctx, bin, args...)
@@ -100,15 +115,12 @@ func runSemgrepWSL(ctx context.Context, snapDir, distro string, ruleFiles []stri
 		args = append(args, "-d", distro)
 	}
 	args = append(args, "--", "sh", "-c",
-		`cd "$1" && shift && exec semgrep "$@"`, "sh", wslSnap,
-		"scan", "--metrics=off", "--no-git-ignore", "--json")
-	for _, rf := range wslRules {
-		args = append(args, "--config", rf)
+		`cd "$1" && shift && exec semgrep "$@"`, "sh", wslSnap)
+	scanPaths := make([]string, len(entries))
+	for i, e := range entries {
+		scanPaths[i] = e.Path
 	}
-	args = append(args, "--")
-	for _, e := range entries {
-		args = append(args, e.Path)
-	}
+	args = append(args, semgrepScanArgs(wslRules, scanPaths)...)
 	env, cleanup := semgrepChildEnv()
 	defer cleanup()
 	cmd := exec.CommandContext(ctx, "wsl", args...)

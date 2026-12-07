@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,18 +26,8 @@ func insertRunWithGoal(t *testing.T, pool *pgxpool.Pool, taskID, composedGoal st
 // 用户原文及其后的约束必须原样保留，否则恢复后独立复核会漏掉这些要求。
 func TestPriorFindingsColumnUpgrade(t *testing.T) {
 	pool := newSchemaPool(t)
-	ms, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatalf("load migrations: %v", err)
-	}
-	idx28 := slices.IndexFunc(ms, func(m migration) bool { return m.Version == 28 })
-	if idx28 < 0 {
-		t.Fatal("migration 028 missing")
-	}
+	ms := migrateUpTo(t, pool, 28)
 	ctx := context.Background()
-	if _, err := migrate(ctx, pool, ms[:idx28]); err != nil {
-		t.Fatalf("apply migrations before 028: %v", err)
-	}
 
 	taskID := insertLegacyTask(t, pool, "线索拆分测试")
 	markLegacyTaskReady(t, pool, taskID, "data/tasks/p/source", "digest-prior")

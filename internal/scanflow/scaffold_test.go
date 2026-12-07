@@ -334,6 +334,15 @@ func (f fixture) expireLease(t *testing.T, workID string) {
 	}
 }
 
+// setOnlyAttempt 把工作项的最大尝试次数改为 1，使下一次失败就是最终失败。
+func (f fixture) setOnlyAttempt(t *testing.T, ids ...string) {
+	t.Helper()
+	if _, err := f.pool.Exec(t.Context(),
+		`UPDATE work_items SET max_attempts = 1 WHERE id = ANY($1::uuid[])`, ids); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f fixture) effectCount(t *testing.T, workID string) int {
 	t.Helper()
 	var n int
@@ -501,15 +510,22 @@ func assertDelivered(t *testing.T, opt asynq.RedisClientOpt, events []outboxEven
 	}
 }
 
-func waitUntil(t *testing.T, what string, cond func() bool) {
+// pollUntil 每隔 10ms 轮询一次 cond 直到成立；超过期限调用 fail 报告失败并停止等待。
+func pollUntil(t *testing.T, timeout time.Duration, cond func() bool, fail func()) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(timeout)
 	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("等待%s超过 10 秒", what)
+			fail()
+			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	pollUntil(t, 10*time.Second, cond, func() { t.Fatalf("等待%s超过 10 秒", what) })
 }
 
 // lockWaiters 返回本测试的连接中正在等待锁的会话数。
@@ -527,13 +543,10 @@ func (f fixture) lockWaiters(t *testing.T) int {
 // waitForLockWaiters 等到正在等待锁的会话数等于 want。超出期限说明预期中的阻塞没有发生。
 func (f fixture) waitForLockWaiters(t *testing.T, want int) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for n := f.lockWaiters(t); n != want; n = f.lockWaiters(t) {
-		if time.Now().After(deadline) {
-			t.Fatalf("正在等待锁的会话数应为 %d，实际 %d", want, n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	var n int
+	pollUntil(t, 10*time.Second, func() bool { n = f.lockWaiters(t); return n == want }, func() {
+		t.Fatalf("正在等待锁的会话数应为 %d，实际 %d", want, n)
+	})
 }
 
 // holdRun 在测试自己的事务里锁住运行行，让其他事务停在锁运行行这一步，直到调用方提交。

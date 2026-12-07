@@ -207,14 +207,10 @@ func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
 	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}}, 0)
 }
 
-// Review 将工具说明与不受信任的源码材料分开提交；不向模型发送 max_tokens 截断限制。
-func (c *Client) Review(ctx context.Context, instruction, materials string, _ int) (Reply, error) {
-	return c.complete(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, 0)
-}
-
-// ReviewStream 以流式发送源码审查请求，实时回调思考与正文增量，结束返回聚合后的完整 Reply；
+// ReviewStream 以流式发送源码审查请求：工具说明与不受信任的源码材料分列
+// system 与 user 两轮，实时回调思考与正文增量，结束返回聚合后的完整 Reply；
 // 不向模型发送 max_tokens 截断限制。
-func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, _ int, onDelta func(StreamDelta)) (Reply, error) {
+func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, onDelta func(StreamDelta)) (Reply, error) {
 	return c.completeStream(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, 0, onDelta)
 }
 
@@ -225,7 +221,7 @@ type Turn struct {
 }
 
 // ChatTurns 按给定顺序发送多轮文本。调用方负责组装历史与系统提示。
-// maxOutputTokens 与 Review 同义：正数限制本次输出，0 表示不设限。
+// maxOutputTokens 正数限制本次输出，0 表示不设限。
 func (c *Client) ChatTurns(ctx context.Context, turns []Turn, maxOutputTokens int) (Reply, error) {
 	messages := make([]chatMessage, 0, len(turns))
 	for _, turn := range turns {
@@ -243,27 +239,45 @@ func (c *Client) ChatTurnsStream(ctx context.Context, turns []Turn, onDelta func
 	return c.completeStream(ctx, messages, 0, onDelta)
 }
 
-func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutputTokens int) (Reply, error) {
-	payload, err := json.Marshal(chatRequest{
+// postChat 构造并发送 chat/completions 请求，返回未读取的响应。
+// stream 为 true 时附加流式字段与 SSE Accept 头；响应体的关闭由调用方负责。
+func (c *Client) postChat(ctx context.Context, messages []chatMessage, maxOutputTokens int, stream bool) (*http.Response, error) {
+	chatReq := chatRequest{
 		Model:     c.llmConfig.Model,
 		Messages:  messages,
 		MaxTokens: maxOutputTokens,
-	})
+		Stream:    stream,
+	}
+	if stream {
+		chatReq.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
+	payload, err := json.Marshal(chatReq)
 	if err != nil {
-		return Reply{}, fmt.Errorf("marshal request: %w", err)
+		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
 	if err != nil {
-		return Reply{}, fmt.Errorf("build request: %w", err)
+		return nil, fmt.Errorf("build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
 	c.applyGatewayHeaders(req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return Reply{}, fmt.Errorf("llm request failed (network/timeout): %w", err)
+		return nil, fmt.Errorf("llm request failed (network/timeout): %w", err)
+	}
+	return resp, nil
+}
+
+func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutputTokens int) (Reply, error) {
+	resp, err := c.postChat(ctx, messages, maxOutputTokens, false)
+	if err != nil {
+		return Reply{}, err
 	}
 	defer resp.Body.Close()
 
@@ -279,29 +293,9 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutput
 }
 
 func (c *Client) completeStream(ctx context.Context, messages []chatMessage, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
-	payload, err := json.Marshal(chatRequest{
-		Model:         c.llmConfig.Model,
-		Messages:      messages,
-		MaxTokens:     maxOutputTokens,
-		Stream:        true,
-		StreamOptions: &streamOptions{IncludeUsage: true},
-	})
+	resp, err := c.postChat(ctx, messages, maxOutputTokens, true)
 	if err != nil {
-		return Reply{}, fmt.Errorf("marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
-	if err != nil {
-		return Reply{}, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
-	c.applyGatewayHeaders(req)
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return Reply{}, fmt.Errorf("llm request failed (network/timeout): %w", err)
+		return Reply{}, err
 	}
 	defer resp.Body.Close()
 
@@ -373,10 +367,7 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 			continue
 		}
 		d := chunk.Choices[0].Delta
-		reasoning := d.ReasoningContent
-		if reasoning == "" {
-			reasoning = d.Reasoning
-		}
+		reasoning := pickReasoning(d.ReasoningContent, d.Reasoning)
 		if reasoning != "" {
 			reasoningBuf.WriteString(reasoning)
 		}
@@ -393,6 +384,14 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 			fmt.Errorf("read stream response: %w", err)
 	}
 	return Reply{Usage: usage}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
+}
+
+// pickReasoning 兼容两种思考字段命名：优先 reasoning_content，为空回退 reasoning。
+func pickReasoning(primary, fallback string) string {
+	if primary != "" {
+		return primary
+	}
+	return fallback
 }
 
 func parseAPIError(statusCode int, body []byte) error {
@@ -413,10 +412,7 @@ func parseJSONReply(body []byte) (Reply, error) {
 		return Reply{}, fmt.Errorf("llm response has no choices (body: %s)", truncate(body, 200))
 	}
 	msg := cr.Choices[0].Message
-	reasoning := msg.ReasoningContent
-	if reasoning == "" {
-		reasoning = msg.Reasoning
-	}
+	reasoning := pickReasoning(msg.ReasoningContent, msg.Reasoning)
 	return Reply{
 		Content:   msg.Content,
 		Reasoning: reasoning,

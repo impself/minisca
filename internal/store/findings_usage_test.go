@@ -94,9 +94,7 @@ func TestAssembleFindingsToleranceAndSummary(t *testing.T) {
 }
 
 func TestFindingsUsageAndTaskSummaryIntegration(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	st := &Store{pool: pool}
+	st := newTestStore(t)
 	ctx := context.Background()
 
 	proj, err := st.CreateProject(ctx, ProjectInput{Name: "支付核心", Description: ""})
@@ -206,7 +204,7 @@ func TestFindingsUsageAndTaskSummaryIntegration(t *testing.T) {
 		t.Fatalf("FinishRunReport rDel: %v", err)
 	}
 
-	if _, err := pool.Exec(ctx,
+	if _, err := st.pool.Exec(ctx,
 		`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, prompt_tokens, completion_tokens, reserved_tokens)
 		 VALUES
 		   ($1::uuid, $2::uuid, 'req-ok', 'investigate', 'completed', 100, 40, 0),

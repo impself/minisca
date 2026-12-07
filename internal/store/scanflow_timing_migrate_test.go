@@ -8,17 +8,8 @@ import (
 func TestWorkItemTimingMigration(t *testing.T) {
 	pool := newSchemaPool(t)
 	ctx := t.Context()
-	migrations, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatal(err)
-	}
+	migrations := migrateUpTo(t, pool, 38)
 	index := slices.IndexFunc(migrations, func(m migration) bool { return m.Version == 38 })
-	if index < 0 {
-		t.Fatal("缺少迁移 038")
-	}
-	if _, err := migrate(ctx, pool, migrations[:index]); err != nil {
-		t.Fatal(err)
-	}
 	st := &Store{pool: pool}
 	taskID := insertLegacyTask(t, pool, "迁移前已完成的工作项")
 	const digest = "sha256:work-item-timing-migration"

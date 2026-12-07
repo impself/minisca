@@ -1,8 +1,50 @@
 package workerhost
 
 import (
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 )
+
+// spawnPython 构造命令、建立三条管道并启动进程；进程树挂接失败时终止已启动的进程并清理管道。
+func spawnPython(cfg Config) (cmd *exec.Cmd, stdin io.WriteCloser, stdout, stderr io.ReadCloser, procTree *processTree, err error) {
+	args := cfg.Args
+	if args == nil {
+		args = []string{"-m", "minisca_agent"}
+	}
+	cmd = exec.Command(cfg.PythonPath, args...)
+	cmd.Dir = cfg.WorkDir
+	prepareCommand(cmd)
+	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
+	// 不进入子进程环境（的真实权限机制之一）。
+	cmd.Env = whitelistedEnv()
+	stdin, err = cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: stdin pipe: %w", err)
+	}
+	stdout, err = cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: stdout pipe: %w", err)
+	}
+	stderr, err = cmd.StderrPipe()
+	if err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: stderr pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: start python: %w", err)
+	}
+	procTree, err = attachProcessTree(cmd)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_, _ = cmd.Process.Wait()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = stdin.Close()
+		return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: attach process tree: %w", err)
+	}
+	return cmd, stdin, stdout, stderr, procTree, nil
+}
 
 // whitelistedEnv 返回 Python 子进程允许的环境变量；Windows 运行必需
 // 的系统项之外全部剔除。

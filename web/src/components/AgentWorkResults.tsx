@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getAgentPlan, type AgentAssignment, type RunReport, type WorkItemActivity, type WorkItemKind } from '../api';
 import type { ScanEventMsg } from '../events';
+import { roundStatusLabels as timelineRoundStatusLabels } from '../status';
 
 export const workRoles: Record<WorkItemKind, { name: string; task: string }> = {
   plan: { name: '规划 Agent', task: '确定审查重点，分配调查任务。' },
@@ -21,13 +22,11 @@ const decisionLabels: Record<string, string> = {
   insufficient: '证据不足',
 };
 
-// ok 的文案与事件时间线的"进行中"不同：这里描述已保存的记录，运行结束后仍然成立。
+// ok 与 concluded 描述已保存的记录（运行结束后仍然成立），与事件时间线的「进行中/已完成」不同。
 const roundStatusLabels: Record<string, string> = {
+  ...timelineRoundStatusLabels,
   ok: '已记录本轮操作',
   concluded: '已提交结论',
-  denied: '已中止',
-  rounds_exhausted: '已达轮次上限',
-  format_error: '输出异常',
 };
 
 function AssignmentList({ assignments }: { assignments: AgentAssignment[] }) {

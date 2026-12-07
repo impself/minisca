@@ -3,7 +3,7 @@ import { Segmented } from 'antd';
 import type { RunControlState, RunReport, StageTiming, WorkEdge, WorkItem } from '../api';
 import type { ScanEventMsg } from '../events';
 import { formatClock, formatDurationMs, formatTime } from '../format';
-import { scanEventView, workItemKindLabels } from '../status';
+import { roundRoleLabels, roundStatusLabels, scanEventView, workItemKindLabels } from '../status';
 import { MsLoader } from './MsLoader';
 import { AgentRunRoles, workRoles } from './AgentWorkResults';
 import type { CodeInspectionTarget } from './ReportView';
@@ -12,20 +12,6 @@ import { WorkItemDag } from './WorkItemDag';
 import { WorkItemInspector } from './WorkItemInspector';
 import { effectiveWorkStatus, formatWorkDuration, stageOrder } from './workItemView';
 import './ExecutionTimeline.css';
-
-const roleLabels: Record<string, string> = {
-  planner: '规划',
-  worker: '调查',
-  verifier: '独立复核',
-};
-
-const statusLabels: Record<string, string> = {
-  ok: '进行中',
-  concluded: '已完成',
-  denied: '已中止',
-  rounds_exhausted: '已达轮次上限',
-  format_error: '输出异常',
-};
 
 const toolLabels: Record<string, string> = {
   tree: '浏览目录',
@@ -40,8 +26,8 @@ function eventSummary(event: ScanEventMsg): string {
   const gen = typeof payload.generation === 'number' ? `第 ${payload.generation} 代` : '';
   if (event.type === 'run.round') {
     const round = typeof payload.round === 'number' ? `第 ${payload.round} 轮` : '分析轮次';
-    const role = typeof payload.role === 'string' && payload.role ? ` · ${roleLabels[payload.role] ?? payload.role}` : '';
-    const status = typeof payload.status === 'string' ? ` · ${statusLabels[payload.status] ?? payload.status}` : '';
+    const role = typeof payload.role === 'string' && payload.role ? ` · ${roundRoleLabels[payload.role] ?? payload.role}` : '';
+    const status = typeof payload.status === 'string' ? ` · ${roundStatusLabels[payload.status] ?? payload.status}` : '';
     const actions = Array.isArray(payload.actions)
       ? payload.actions.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
         .map((item) => (typeof item.tool === 'string' ? (toolLabels[item.tool] ?? item.tool) : ''))

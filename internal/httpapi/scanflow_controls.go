@@ -9,9 +9,8 @@ import (
 )
 
 func (a api) controlScanFlow(c *gin.Context) {
-	scanID := c.Param("id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	var input struct {

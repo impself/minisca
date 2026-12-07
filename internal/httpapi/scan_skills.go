@@ -14,10 +14,8 @@ import (
 // createFindingSkillDraft 处理 POST /api/scans/:id/runs/:run_id/findings/:index/skill-draft：
 // 严格要求对应漏洞候选的人工判定为 verdict=confirmed，仅用预定义模板与技术栈标签组装 SKILL.md 草稿。
 func (a api) createFindingSkillDraft(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) || !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_id", "会话或运行编号须为 36 位 UUID")
+	scanID, runID, ok := scanRunIDParams(c, "invalid_id", "会话或运行编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	index, err := strconv.Atoi(c.Param("index"))
@@ -52,9 +50,8 @@ func (a api) createFindingSkillDraft(c *gin.Context) {
 // recommendSkills 处理 GET /api/scans/:id/recommended-skills：
 // 只读提取就绪快照的语言与框架标签，匹配已有技能的 tags 并排序返回；由用户点击后显式加入审查。
 func (a api) recommendSkills(c *gin.Context) {
-	scanID := c.Param("id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	out, err := a.svc.RecommendSkills(c.Request.Context(), scanID)

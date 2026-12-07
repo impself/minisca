@@ -87,9 +87,7 @@ func TestClaimExhaustedEndsRun(t *testing.T) {
 	ctx := t.Context()
 	run, ids, _ := f.toVerifies(t, 1)
 	// 只允许尝试一次。
-	if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = $1::uuid`, ids[0]); err != nil {
-		t.Fatal(err)
-	}
+	f.setOnlyAttempt(t, ids[0])
 	// 唯一的一次尝试：执行方领取后失联，租约到期且没有提交结果。
 	if _, err := f.svc.Claim(ctx, ids[0], 1, "worker-1", longLease); err != nil {
 		t.Fatal(err)
@@ -199,9 +197,7 @@ func TestPlanFailureEndsRun(t *testing.T) {
 	run := f.startRun(t)
 	plan := f.load(t, run).items["plan"]
 	// 只允许尝试一次。
-	if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = $1::uuid`, plan.id); err != nil {
-		t.Fatal(err)
-	}
+	f.setOnlyAttempt(t, plan.id)
 	lease, err := f.svc.Claim(ctx, plan.id, 1, "worker-1", longLease)
 	if err != nil {
 		t.Fatal(err)
@@ -335,9 +331,7 @@ func TestInvestigateFailureEndsRun(t *testing.T) {
 	g := f.load(t, run)
 	inv := g.items["inv-1"]
 	// 只允许尝试一次。
-	if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = $1::uuid`, inv.id); err != nil {
-		t.Fatal(err)
-	}
+	f.setOnlyAttempt(t, inv.id)
 	lease, err := f.svc.Claim(ctx, inv.id, 1, "worker-1", longLease)
 	if err != nil {
 		t.Fatal(err)

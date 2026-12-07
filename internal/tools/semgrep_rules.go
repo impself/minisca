@@ -26,10 +26,8 @@ var (
 
 // InspectSemgrep 检查本地 Semgrep CLI 可用性，并实时解析规则目录中的全部 YAML 规则元信息。
 func InspectSemgrep(ctx context.Context, opts SemgrepOptions) SemgrepInventory {
-	driver := strings.ToLower(strings.TrimSpace(opts.Driver))
-	if driver == "" {
-		driver = strings.ToLower(strings.TrimSpace(os.Getenv("MINISCA_SEMGREP_DRIVER")))
-	}
+	// 与 runSemgrepProcess 不同：这里把非 wsl 一律归一为 native，供对外展示。
+	driver := resolveSemgrepDriver(opts)
 	if driver != "wsl" {
 		driver = "native"
 	}

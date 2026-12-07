@@ -56,6 +56,12 @@ func (s Scope) ReadAccess(path string) (allowed bool, role Role) {
 	return true, RoleAuxiliary
 }
 
+// isPrefixEntry 判断路径是否命中单个范围条目：精确相等或位于该条目目录之下。
+// entry 须已去掉尾随 "/"。
+func isPrefixEntry(path, entry string) bool {
+	return path == entry || strings.HasPrefix(path, entry+"/")
+}
+
 // matches 判断路径是否命中任一条目：条目是目录前缀时匹配其下所有文件。
 func matches(path string, entries []string) bool {
 	for _, entry := range entries {
@@ -63,7 +69,7 @@ func matches(path string, entries []string) bool {
 		if entry == "" {
 			continue
 		}
-		if path == entry || strings.HasPrefix(path, entry+"/") {
+		if isPrefixEntry(path, entry) {
 			return true
 		}
 	}
@@ -117,7 +123,7 @@ func pathIsDirty(entry string) bool {
 func matchesAnyPath(entry string, paths []string) bool {
 	entry = strings.TrimSuffix(entry, "/")
 	for _, p := range paths {
-		if p == entry || strings.HasPrefix(p, entry+"/") {
+		if isPrefixEntry(p, entry) {
 			return true
 		}
 	}

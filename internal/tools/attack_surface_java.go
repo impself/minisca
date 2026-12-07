@@ -16,10 +16,8 @@ func (s *surfaceSource) javaEntry(n *sitter.Node) {
 			if len(args) == 0 {
 				return
 			}
-			if route, ok := s.literal(args[0]); ok {
+			if route, ok := s.literalOrNote(args[0], "path_expression"); ok {
 				s.routeCall(n, "http_route", "ANY", route, args[1:])
-			} else {
-				s.note(n, "path_expression")
 			}
 		}
 	case "method_declaration":
@@ -68,9 +66,8 @@ func (s *surfaceSource) javaHTTPPaths(n *sitter.Node) {
 		if len(args) != 1 {
 			return
 		}
-		route, ok := s.literal(args[0])
+		route, ok := s.literalOrNote(args[0], "path_expression")
 		if !ok {
-			s.note(cond, "path_expression")
 			return
 		}
 		kind := "http_route"
@@ -135,10 +132,7 @@ func (s *surfaceSource) springRoutes(method, modifiers *sitter.Node, handler str
 					url = strings.TrimRight(url, "/") + "/" + strings.TrimLeft(route, "/")
 				}
 				for _, m := range verbs {
-					if len(s.result.Entrypoints) == s.limit {
-						s.result.markTruncated()
-						return
-					}
+					// entry 到达上限时自行 markTruncated 并停止追加，这里无需重复检查。
 					s.entry(n, "http_route", m, url, handler)
 				}
 			}
@@ -185,12 +179,7 @@ func (s *surfaceSource) springList(n *sitter.Node, method bool) []string {
 	}
 	nodes := []*sitter.Node{n}
 	if n.Kind() == "element_value_array_initializer" {
-		nodes = nodes[:0]
-		for i := range n.NamedChildCount() {
-			if child := n.NamedChild(i); child.Kind() != "line_comment" && child.Kind() != "block_comment" {
-				nodes = append(nodes, child)
-			}
-		}
+		nodes = surfaceChildren(n)
 	}
 	var values []string
 	for _, node := range nodes {

@@ -11,6 +11,7 @@ import {
 import { CopyButton } from '../CopyButton';
 import { RefLink } from './RefLink';
 import { traceNodes } from '../../format';
+import { candidateRefs, verificationText } from '../../reportFields';
 import { buildFixPrompt } from '../../reportExport';
 import { ApiError, annotateRunItem, type CandidateAnnotation, type ReportCandidate } from '../../api';
 import type { CodeInspectionTarget } from './types';
@@ -202,9 +203,7 @@ export function CandidateCard({
   onOpenSkillDraft?: (index: number) => void;
   cardRef?: (el: HTMLLIElement | null) => void;
 }) {
-  const refs = item.refs?.length
-    ? item.refs
-    : [{ path: item.location.path, start: item.location.start, end: item.location.end }];
+  const refs = candidateRefs(item);
   const hasVerifiedEvidence = Boolean(item.refs?.some((r) => Boolean(r.evidence_id)));
   const isFP = annotation?.verdict === 'false_positive';
   const isConfirmed = annotation?.verdict === 'confirmed';
@@ -277,7 +276,7 @@ export function CandidateCard({
           <SafetyOutlined /> {hasVerifiedEvidence ? '已关联源码证据' : '引用待核对'}
         </span>
         <span className="ms-baseline-sep">·</span>
-        <span>{item.verification || '未运行验证'}</span>
+        <span>{verificationText(item)}</span>
         {annotation?.note && (
           <>
             <span className="ms-baseline-sep">·</span>
@@ -329,7 +328,7 @@ export function CandidateCard({
           <span className="ms-field-key">验证思路</span>
           <div className="ms-code-block ms-cand-poc">
             <div className="ms-code-bar">
-              <span>{item.verification || '未运行验证'}</span>
+              <span>{verificationText(item)}</span>
               <CopyButton text={item.poc} label="复制" />
             </div>
             <pre className="ms-mono">{item.poc}</pre>

@@ -1,24 +1,13 @@
 package store
 
 import (
-	"slices"
 	"testing"
 )
 
 func TestBusinessContextMigrationPreservesTechnicalRun(t *testing.T) {
 	pool := newSchemaPool(t)
 	ctx := t.Context()
-	migrations, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(migrations, func(m migration) bool { return m.Version == 36 })
-	if i < 0 {
-		t.Fatal("缺少迁移 036")
-	}
-	if _, err := migrate(ctx, pool, migrations[:i]); err != nil {
-		t.Fatal(err)
-	}
+	migrateUpTo(t, pool, 36)
 	s := &Store{pool: pool}
 	taskID := insertLegacyTask(t, pool, "旧技术运行")
 	var id string

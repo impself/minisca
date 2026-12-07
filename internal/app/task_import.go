@@ -103,49 +103,72 @@ func (s *Service) importTask(ctx context.Context, zipPath string, input ScanInpu
 		return ImportResult{}, err
 	}
 	taskDir := filepath.Join(s.DataDir, "tasks", task.ID)
-	snap, err := publishSnapshot(zipPath, taskDir)
+	staged, err := s.stageImport(ctx, task.ID, zipPath, taskDir, input, baseDetails)
 	if err != nil {
 		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	}
+	task.ImportStatus = "ready"
+	task.SourcePath = new(staged.sourcePath)
+	task.SourceDigest = new(staged.digest)
+	task.AnalyzePaths = staged.analyzePaths
+	task.DiffSummary = staged.diff
+	if s.autoRun {
+		if staged.diff != nil {
+			runInput.ComposedGoal += formatIncrementalGoalHint(staged.diff)
+		}
+		runInput.TaskID, runInput.SnapshotDigest = task.ID, staged.digest
+		s.goRun(func() { s.autoExecute(runInput) })
+	}
+	return ImportResult{Task: task, FileCount: staged.fileCount}, nil
+}
+
+// stagedImport 是快照发布并登记就绪后，回填到任务记录上的结果。
+type stagedImport struct {
+	sourcePath   string
+	digest       string
+	fileCount    int
+	analyzePaths []string
+	diff         *store.SnapshotDiffSummary
+}
+
+// stageImport 依次发布源码快照、计算增量差异、校验范围并登记任务就绪。
+// 任一步失败即返回，任务目录与失败状态由调用方统一清理。
+func (s *Service) stageImport(ctx context.Context, taskID, zipPath, taskDir string, input ScanInput, base TaskDetails) (stagedImport, error) {
+	snap, err := publishSnapshot(zipPath, taskDir)
+	if err != nil {
+		return stagedImport{}, err
 	}
 	paths := make([]string, 0, len(snap.Files))
 	for _, file := range snap.Files {
 		paths = append(paths, file.Path)
 	}
-	var (
-		diffSummary  *store.SnapshotDiffSummary
-		analyzePaths = input.Scope.Analyze
-	)
+	var diffSummary *store.SnapshotDiffSummary
+	analyzePaths := input.Scope.Analyze
 	if input.BaseTaskID != "" {
 		var changed []string
-		diffSummary, changed, err = buildIncrementalDiff(ctx, baseDetails.Task, baseDetails.Files, snap, taskDir, input.GitCommit, input.Scope.DenyRead)
+		diffSummary, changed, err = buildIncrementalDiff(ctx, base.Task, base.Files, snap, taskDir, input.GitCommit, input.Scope.DenyRead)
 		if err != nil {
-			return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+			return stagedImport{}, err
 		}
 		if len(analyzePaths) == 0 {
 			analyzePaths = changed
 		}
 	}
-	effectiveScope := tools.Scope{Focus: input.Scope.Focus, Analyze: analyzePaths, DenyRead: input.Scope.DenyRead}
-	if err := effectiveScope.Validate(paths); err != nil {
-		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	resolvedScope := tools.Scope{Focus: input.Scope.Focus, Analyze: analyzePaths, DenyRead: input.Scope.DenyRead}
+	if err := resolvedScope.Validate(paths); err != nil {
+		return stagedImport{}, err
 	}
 	sourcePath := filepath.ToSlash(filepath.Join(taskDir, "source"))
-	if err := s.Store.MarkTaskReadyWithDiff(ctx, task.ID, sourcePath, snap.Digest, len(snap.Files), analyzePaths, diffSummary); err != nil {
-		return ImportResult{Task: task}, s.failImport(ctx, task.ID, taskDir, err)
+	if err := s.Store.MarkTaskReadyWithDiff(ctx, taskID, sourcePath, snap.Digest, len(snap.Files), analyzePaths, diffSummary); err != nil {
+		return stagedImport{}, err
 	}
-	task.ImportStatus = "ready"
-	task.SourcePath = new(sourcePath)
-	task.SourceDigest = new(snap.Digest)
-	task.AnalyzePaths = analyzePaths
-	task.DiffSummary = diffSummary
-	if s.autoRun {
-		if diffSummary != nil {
-			runInput.ComposedGoal += formatIncrementalGoalHint(diffSummary)
-		}
-		runInput.TaskID, runInput.SnapshotDigest = task.ID, snap.Digest
-		s.goRun(func() { s.autoExecute(runInput) })
-	}
-	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
+	return stagedImport{
+		sourcePath:   sourcePath,
+		digest:       snap.Digest,
+		fileCount:    len(snap.Files),
+		analyzePaths: analyzePaths,
+		diff:         diffSummary,
+	}, nil
 }
 
 func (s *Service) reuseImport(ctx context.Context, key, digest string) (ImportResult, error) {

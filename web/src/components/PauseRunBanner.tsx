@@ -1,7 +1,30 @@
 import { useState } from 'react';
 import { Alert, Button } from 'antd';
 import { PauseCircleOutlined } from '@ant-design/icons';
-import { ApiError, controlScanFlow, resumeRun, stopPausedRun, type ScanRun } from '../api';
+import { ApiError, controlScanFlow, cancelRun, pauseRun, resumeRun, stopPausedRun, type ScanRun } from '../api';
+
+// isScanFlowRun 判断运行是否为 ScanFlow 运行：有工作项即按代次控制。
+export function isScanFlowRun(run: ScanRun): boolean {
+  return run.work_items.length > 0;
+}
+
+export type RunControlAction = 'pause' | 'resume' | 'stop' | 'cancel';
+
+// controlRun 按运行形态分发控制请求：ScanFlow 运行经控制接口按当前代次
+// 操作，本地运行分别调用暂停、恢复、结束与取消接口。
+export async function controlRun(run: ScanRun, action: RunControlAction, scanId: string): Promise<void> {
+  if (action === 'stop') {
+    await stopPausedRun(scanId, run.id);
+    return;
+  }
+  if (isScanFlowRun(run)) {
+    await controlScanFlow(scanId, { run_id: run.id, generation: run.generation, action });
+    return;
+  }
+  if (action === 'pause') await pauseRun(scanId, run.id);
+  else if (action === 'resume') await resumeRun(scanId, run.id);
+  else await cancelRun(scanId, run.id);
+}
 
 // PauseRunBanner 是暂停运行的确认条：ScanFlow 运行经控制接口按代次恢复或取消，
 // 本地运行按预算或检查点继续或结束。
@@ -14,7 +37,7 @@ export function PauseRunBanner({
   run: ScanRun;
   onUpdated: () => void;
 }) {
-  const isScanFlow = run.work_items.length > 0;
+  const isScanFlow = isScanFlowRun(run);
   const [busy, setBusy] = useState<'continue' | 'stop' | 'cancel' | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -22,11 +45,7 @@ export function PauseRunBanner({
     setErr(null);
     setBusy(action === 'resume' ? 'continue' : 'cancel');
     try {
-      await controlScanFlow(scanId, {
-        run_id: run.id,
-        generation: run.generation,
-        action,
-      });
+      await controlRun(run, action, scanId);
       onUpdated();
     } catch (error) {
       setErr(error instanceof ApiError ? error.message : '操作失败，请刷新后重试');
@@ -81,7 +100,7 @@ export function PauseRunBanner({
     setErr(null);
     setBusy('continue');
     try {
-      await resumeRun(scanId, run.id);
+      await controlRun(run, 'resume', scanId);
       onUpdated();
     } catch (error) {
       setErr(error instanceof ApiError ? error.message : '恢复审查失败，请重试');
@@ -94,7 +113,7 @@ export function PauseRunBanner({
     setErr(null);
     setBusy('stop');
     try {
-      await stopPausedRun(scanId, run.id);
+      await controlRun(run, 'stop', scanId);
       onUpdated();
     } catch (error) {
       setErr(error instanceof ApiError ? error.message : '结束审查失败，请重试');

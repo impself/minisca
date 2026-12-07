@@ -5,7 +5,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,8 +34,9 @@ func postJSON(t *testing.T, r http.Handler, path, body string, want int) string 
 	return rec.Body.String()
 }
 
-// postUpload 构造 multipart 请求并执行，返回状态码与响应体。
-func postUpload(t *testing.T, r *gin.Engine, archiveName string, archive []byte, prompt string, hasPrompt bool) (int, string) {
+// postUpload 构造 multipart 请求并执行，返回状态码与响应体；
+// idempotencyKey 非空时携带 Idempotency-Key 请求头。
+func postUpload(t *testing.T, r *gin.Engine, archiveName string, archive []byte, prompt string, hasPrompt bool, idempotencyKey string) (int, string) {
 	t.Helper()
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
@@ -59,34 +59,9 @@ func postUpload(t *testing.T, r *gin.Engine, archiveName string, archive []byte,
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	return w.Code, w.Body.String()
-}
-
-// postUploadWithKey 携带 Idempotency-Key 的上传请求。
-func postUploadWithKey(t *testing.T, r *gin.Engine, key, archivePath string, prompt string, hasPrompt bool) (int, string) {
-	t.Helper()
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("archive", filepath.Base(archivePath))
-	if err != nil {
-		t.Fatal(err)
+	if idempotencyKey != "" {
+		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
-	if _, err := part.Write(readFile(t, archivePath)); err != nil {
-		t.Fatal(err)
-	}
-	if hasPrompt {
-		if err := writer.WriteField("prompt", prompt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Idempotency-Key", key)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w.Code, w.Body.String()

@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -107,12 +107,12 @@ func contentDigest(zipPath string, input ScanInput) (string, error) {
 	h.Write(size[:])
 	h.Write([]byte(input.Goal))
 	if len(input.SkillIDs)+len(input.Scope.Analyze)+len(input.Scope.DenyRead) > 0 {
-		if err := json.NewEncoder(h).Encode([][]string{input.SkillIDs, input.Scope.Analyze, input.Scope.DenyRead}); err != nil {
+		if err := jsonv1.NewEncoder(h).Encode([][]string{input.SkillIDs, input.Scope.Analyze, input.Scope.DenyRead}); err != nil {
 			return "", err
 		}
 	}
 	if input.BaseTaskID != "" {
-		if err := json.NewEncoder(h).Encode([]string{input.SourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID}); err != nil {
+		if err := jsonv1.NewEncoder(h).Encode([]string{input.SourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID}); err != nil {
 			return "", err
 		}
 	}

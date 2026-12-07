@@ -15,10 +15,31 @@ import { ApiError, createGitScan, createScan, type ScanItem, type Skill } from '
 import { appendPromptTemplate, type PromptTemplate } from '../promptTemplates';
 import { ModelSwitcher } from './ModelSwitcher';
 import { PromptTemplatePicker } from './PromptTemplatePicker';
+import { ComposerCharCount, ComposerShortcutHint, ComposerStopButton } from './ComposerControls';
 import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
 const maxZipBytes = 100 * 1024 * 1024;
+
+function localIssueOf(invalidGitUrl: boolean, invalidType: boolean, oversize: boolean): string | null {
+  if (invalidGitUrl) return 'Git 仓库地址仅支持 http:// 或 https://';
+  if (invalidType) return '只支持 ZIP 压缩包';
+  if (oversize) return '文件超过 100 MiB 上限';
+  return null;
+}
+
+function bottomHintOf(baseTaskId: string, hasSourceScope: boolean, allowAttachment: boolean, sourceMode: 'zip' | 'git'): string {
+  if (baseTaskId) return '已启用增量复审：自动聚焦变更文件，未变更文件可作为辅助上下文只读';
+  if (hasSourceScope) return '已设置目录范围，提交源码快照时生效';
+  if (!allowAttachment) return '';
+  return sourceMode === 'git' ? '受控 HTTP/HTTPS 只读拉取（不执行仓库脚本，不设调用或轮次上限）' : '支持 .zip（100 MiB 以内），不设调用或轮次上限';
+}
+
+function composerPlaceholder(allowAttachment: boolean, sourceMode: 'zip' | 'git', queueMode: boolean): string {
+  if (allowAttachment) return sourceMode === 'git' ? '填写审查重点（可选），发送后拉取受控只读快照并开始审查…' : '输入审查重点，或拖入 ZIP 代码包 / 切换 Git 仓库开始分析…';
+  if (queueMode) return '当前正在审查，输入内容将加入待发送队列（本轮结束后自动执行）…';
+  return '输入补充审查重点（例如：重点查某个接口或确认已有防护）…';
+}
 
 interface ComposerProps {
   skills: Skill[];
@@ -133,26 +154,14 @@ export function Composer({
   const invalidGitUrl = sourceMode === 'git' && trimmedGitUrl !== '' && !/^https?:\/\/\S+$/i.test(trimmedGitUrl);
   const invalidType = sourceMode === 'zip' && file !== null && !file.name.toLowerCase().endsWith('.zip');
   const oversize = sourceMode === 'zip' && file !== null && file.size > maxZipBytes;
-  const localIssue = invalidGitUrl
-    ? 'Git 仓库地址仅支持 http:// 或 https://'
-    : invalidType
-      ? '只支持 ZIP 压缩包'
-      : oversize
-        ? '文件超过 100 MiB 上限'
-        : null;
+  const localIssue = localIssueOf(invalidGitUrl, invalidType, oversize);
   const hasCodeSource = sourceMode === 'git' ? trimmedGitUrl !== '' : file !== null;
   const blocked = Boolean(blockedReason) || locked;
   const sendDisabled = submitting || localIssue !== null || blocked
     || (allowAttachment
       ? (!hasCodeSource && (sourceMode === 'git' || hasSourceScope || !onTextSubmit || !prompt.trim()))
       : !prompt.trim());
-  const bottomHint = blockedReason ?? (baseTaskId
-    ? '已启用增量复审：自动聚焦变更文件，未变更文件可作为辅助上下文只读'
-    : hasSourceScope
-      ? '已设置目录范围，提交源码快照时生效'
-      : allowAttachment
-        ? (sourceMode === 'git' ? '受控 HTTP/HTTPS 只读拉取（不执行仓库脚本，不设调用或轮次上限）' : '支持 .zip（100 MiB 以内），不设调用或轮次上限')
-        : '');
+  const bottomHint = blockedReason ?? bottomHintOf(baseTaskId, hasSourceScope, allowAttachment, sourceMode);
 
   const selectedSkills = skills.filter((s) => selectedSkillIds.includes(s.id));
   const selectedBaseScan = baseScans.find((s) => s.id === baseTaskId);
@@ -176,34 +185,51 @@ export function Composer({
     setError(null);
   };
 
-  const submit = async () => {
-    if (sendDisabled) return;
-    if (!allowAttachment) {
-      const focus = prompt.trim();
-      if (!focus || !onFollowUp) return;
-      setSubmitting(true);
-      setError(null);
-      try {
-        await onFollowUp(focus, selectedSkillIds, carryAvailable && carryContext);
-        onPromptChange('');
-      } catch (err) {
-        setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
-      } finally {
-        setSubmitting(false);
-      }
-      return;
+  // 同一内容的重复提交复用同一幂等键；内容变化时换新键（与 ChatWorkspace 的提交签名同形）。
+  const rotateIdempotencyKey = (signature: string) => {
+    if (lastSignature.current !== signature) {
+      idemKey.current = crypto.randomUUID();
+      lastSignature.current = signature;
     }
+  };
 
+  const submitFollowUp = async () => {
+    const focus = prompt.trim();
+    if (!focus || !onFollowUp) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onFollowUp(focus, selectedSkillIds, carryAvailable && carryContext);
+      onPromptChange('');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '发起审查失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitText = async () => {
+    const text = prompt.trim();
+    if (!text || !onTextSubmit) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await onTextSubmit(text);
+      onPromptChange('');
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : '发送失败，请重试');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitSource = async () => {
     const toPaths = (value: string) => value.split('\n').map((path) => path.trim()).filter(Boolean);
 
     if (sourceMode === 'git') {
       setSubmitting(true);
       setError(null);
-      const signature = JSON.stringify(['git', trimmedGitUrl, gitRef.trim(), prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]);
-      if (lastSignature.current !== signature) {
-        idemKey.current = crypto.randomUUID();
-        lastSignature.current = signature;
-      }
+      rotateIdempotencyKey(JSON.stringify(['git', trimmedGitUrl, gitRef.trim(), prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]));
       try {
         const result = await createGitScan({
           gitUrl: trimmedGitUrl,
@@ -240,27 +266,12 @@ export function Composer({
     const zip = file;
     // 无附件的纯文本发送：附件驱动的模式二分——直接开始通用对话。
     if (!zip) {
-      const text = prompt.trim();
-      if (!text || !onTextSubmit) return;
-      setSubmitting(true);
-      setError(null);
-      try {
-        await onTextSubmit(text);
-        onPromptChange('');
-      } catch (err) {
-        setError(err instanceof Error && err.message ? err.message : '发送失败，请重试');
-      } finally {
-        setSubmitting(false);
-      }
+      await submitText();
       return;
     }
     setSubmitting(true);
     setError(null);
-    const signature = JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]);
-    if (lastSignature.current !== signature) {
-      idemKey.current = crypto.randomUUID();
-      lastSignature.current = signature;
-    }
+    rotateIdempotencyKey(JSON.stringify([zip.name, zip.size, zip.lastModified, prompt, selectedSkillIds, analyzePaths, denyReadPaths, baseTaskId]));
     try {
       const result = await createScan(
         zip,
@@ -288,6 +299,15 @@ export function Composer({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const submit = async () => {
+    if (sendDisabled) return;
+    if (!allowAttachment) {
+      await submitFollowUp();
+      return;
+    }
+    await submitSource();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -429,11 +449,7 @@ export function Composer({
         disabled={submitting || blocked}
         autoSize={{ minRows: 2, maxRows: 8 }}
         variant="borderless"
-        placeholder={allowAttachment
-          ? (sourceMode === 'git' ? '填写审查重点（可选），发送后拉取受控只读快照并开始审查…' : '输入审查重点，或拖入 ZIP 代码包 / 切换 Git 仓库开始分析…')
-          : queueMode
-            ? '当前正在审查，输入内容将加入待发送队列（本轮结束后自动执行）…'
-            : '输入补充审查重点（例如：重点查某个接口或确认已有防护）…'}
+        placeholder={composerPlaceholder(allowAttachment, sourceMode, queueMode)}
         aria-label="审查需求输入框"
         className="ms-composer-area"
       />
@@ -583,9 +599,7 @@ export function Composer({
         }} />
         <ModelSwitcher />
         <span className="ms-composer-spacer" />
-        {prompt.length > 0 && (
-          <span className="ms-char-count ms-mono" aria-label={`已输入 ${prompt.length} 字`}>{prompt.length} 字</span>
-        )}
+        {prompt.length > 0 && <ComposerCharCount count={prompt.length} />}
         {onPauseRunning && (
           <Tooltip title={pauseTooltip} placement="top">
             <button
@@ -601,18 +615,14 @@ export function Composer({
           </Tooltip>
         )}
         {onStopRunning && (
-          <Tooltip title={stopTooltip} placement="top">
-            <button
-              type="button"
-              className="ms-composer-stop"
-              aria-label={`${stopLabel}当前审查`}
-              disabled={stoppingRunning}
-              onClick={onStopRunning}
-            >
-              <span className="ms-composer-stop-sq" aria-hidden="true" />
-              <span>{stoppingRunning ? `${stopLabel}中…` : stopLabel}</span>
-            </button>
-          </Tooltip>
+          <ComposerStopButton
+            label={stopLabel}
+            busyLabel={`${stopLabel}中…`}
+            tooltip={stopTooltip}
+            ariaLabel={`${stopLabel}当前审查`}
+            disabled={stoppingRunning}
+            onClick={onStopRunning}
+          />
         )}
         <Tooltip title={sendDisabled ? '输入消息、选择 ZIP 或填写 Git 仓库' : (queueMode ? '加入待发送队列' : '发送')} placement="top">
           <button
@@ -631,10 +641,7 @@ export function Composer({
           {error ?? localIssue}
         </Typography.Text>
       )}
-      <div className="ms-composer-bottom">
-        {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
-        {bottomHint ? ` · ${bottomHint}` : ''}
-      </div>
+      <ComposerShortcutHint sendKey={sendKey} hint={bottomHint} />
     </div>
   );
 }

@@ -36,7 +36,7 @@ func TestAttackSurfaceReportIntegration(t *testing.T) {
 	if _, err := source.Read("server.go", 1, 50); err != nil {
 		t.Fatal(err)
 	}
-	handler := svc.checkHandler(ctx, source, digest, scope, modelgate.New(svc.Store.Pool()), id, run,
+	handler := svc.protocolHandler(ctx, source, digest, scope, modelgate.New(svc.Store.Pool()), id, run,
 		"gap-audit-test", nil, &atomic.Bool{})
 	dispatch := func(message map[string]any) map[string]any {
 		t.Helper()

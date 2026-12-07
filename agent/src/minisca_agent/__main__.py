@@ -7,7 +7,7 @@ import sys
 import threading
 
 from . import AGENT_VERSION, PROTOCOL_VERSION, protocol
-from .pipeline import ScanPipeline
+from .pipeline import MODES, ScanPipeline
 
 
 def main() -> int:
@@ -26,15 +26,7 @@ def main() -> int:
         pipeline_holder.append(pipeline)
         # 探针与调查循环都会阻塞等待应答；必须在 serve 线程之外执行，
         # 否则应答分派与执行体互相等待（死锁）。
-        if message.get("mode") in (
-            "check",
-            "run",
-            "source_probe",
-            "source_review",
-            "stage_plan",
-            "stage_investigate",
-            "stage_verify",
-        ):
+        if message.get("mode") in MODES:
             threading.Thread(target=pipeline.handle_message,
                              args=(message,), daemon=True).start()
 

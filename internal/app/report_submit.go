@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"sync/atomic"
 
 	"github.com/impself/minisca/internal/tools"
@@ -16,7 +16,7 @@ import (
 // 候选位置须属于分析对象（effScope 内 role=primary）且被引用证据覆盖；
 // confirmed_both 的复核引用还须由该复核工作项（role=verifier）亲自读取
 // 并覆盖候选位置。未决项可以引用本次运行保存的业务条款。
-func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, sourceState *runSourceState, settled *atomic.Bool, msg map[string]json.RawMessage) map[string]any {
+func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, effScope tools.Scope, sourceState *runSourceState, settled *atomic.Bool, msg map[string]jsonv1.RawMessage) map[string]any {
 	if runID == "" {
 		return failResult("no run bound for report.submit")
 	}
@@ -25,14 +25,14 @@ func (s *Service) handleRunFinish(ctx context.Context, scanID, runID string, eff
 		return map[string]any{"type": "run.finish.ack"}
 	}
 	var report struct {
-		FormatVersion string           `json:"format_version"`
-		StopReason    string           `json:"stop_reason"`
-		Candidates    []reportFinding  `json:"candidates"`
-		Excluded      []reportFinding  `json:"excluded"`
-		OpenItems     []reportOpenItem `json:"open_items"`
-		AttackSurface json.RawMessage  `json:"attack_surface"`
+		FormatVersion string            `json:"format_version"`
+		StopReason    string            `json:"stop_reason"`
+		Candidates    []reportFinding   `json:"candidates"`
+		Excluded      []reportFinding   `json:"excluded"`
+		OpenItems     []reportOpenItem  `json:"open_items"`
+		AttackSurface jsonv1.RawMessage `json:"attack_surface"`
 	}
-	if err := jsonv2.Unmarshal(msg["report"], &report); err != nil ||
+	if err := json.Unmarshal(msg["report"], &report); err != nil ||
 		(report.FormatVersion != "1" && report.FormatVersion != "2") || report.StopReason == "" ||
 		report.Candidates == nil || report.Excluded == nil || report.OpenItems == nil {
 		return failResult("report requires version 1 or 2, stop_reason and result lists")
@@ -88,7 +88,7 @@ func restoreCoverageFromReport(cov *tools.Coverage, report []byte) {
 			} `json:"files"`
 		} `json:"coverage"`
 	}
-	if err := json.Unmarshal(report, &doc); err != nil {
+	if err := jsonv1.Unmarshal(report, &doc); err != nil {
 		return
 	}
 	for _, f := range doc.Coverage.Files {
@@ -106,9 +106,9 @@ func restoreCoverageFromReport(cov *tools.Coverage, report []byte) {
 // attach 把单运行覆盖清单写进报告 coverage 字段：逐文件给出
 // 角色、已读区间与未读原因，模型填写的 note 保留；files_read 概要
 // 被逐文件清单取代。
-func (state *runSourceState) attach(report json.RawMessage, version string, candidates, excluded []reportFinding) (json.RawMessage, error) {
+func (state *runSourceState) attach(report jsonv1.RawMessage, version string, candidates, excluded []reportFinding) (jsonv1.RawMessage, error) {
 	var doc map[string]any
-	if err := json.Unmarshal(report, &doc); err != nil {
+	if err := jsonv1.Unmarshal(report, &doc); err != nil {
 		return nil, err
 	}
 	note := ""
@@ -136,5 +136,5 @@ func (state *runSourceState) attach(report json.RawMessage, version string, cand
 	if version == "2" && state.surface != nil {
 		state.attachAttackSurface(doc, candidates, excluded)
 	}
-	return json.Marshal(doc)
+	return jsonv1.Marshal(doc)
 }

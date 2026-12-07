@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"uuid"
 
 	"github.com/gin-gonic/gin"
@@ -25,18 +26,69 @@ func validUUID(s string) bool {
 	return err == nil
 }
 
+// pathUUID 校验一个 UUID 值；非法时按调用点指定的错误码与文案写回 400 并
+// 返回 false。各入口的 invalid_scan_id / invalid_id 等码与文案有意不同，
+// 由调用点保留。
+func pathUUID(c *gin.Context, raw, code, message string) (string, bool) {
+	if !validUUID(raw) {
+		respondError(c, http.StatusBadRequest, code, message)
+		return "", false
+	}
+	return raw, true
+}
+
+func scanIDParam(c *gin.Context) (string, bool) {
+	return pathUUID(c, c.Param("id"), "invalid_scan_id", "会话编号须为 36 位 UUID")
+}
+
+func sessionIDParam(c *gin.Context) (string, bool) {
+	return pathUUID(c, c.Param("id"), "invalid_session_id", "会话编号须为 36 位 UUID")
+}
+
+func skillIDParam(c *gin.Context) (string, bool) {
+	return pathUUID(c, c.Param("skill_id"), "invalid_skill_id", "技能编号须为 36 位 UUID")
+}
+
+func runIDParam(c *gin.Context) (string, bool) {
+	return pathUUID(c, c.Param("run_id"), "invalid_run_id", "运行编号须为 36 位 UUID")
+}
+
+// scanRunIDParams 校验会话与运行两个路径参数，二者共用调用点指定的错误码与文案。
+func scanRunIDParams(c *gin.Context, code, message string) (scanID, runID string, ok bool) {
+	scanID, runID = c.Param("id"), c.Param("run_id")
+	if !validUUID(scanID) || !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, code, message)
+		return "", "", false
+	}
+	return scanID, runID, true
+}
+
 // pageParams 解析分页参数；非法值写回 400 并返回 false。
 func pageParams(c *gin.Context) (limit, offset int, ok bool) {
-	limit, offset = defaultPageLimit, 0
+	return pageParamsLimit(c, defaultPageLimit, maxPageLimit, "limit 须为 1–100 的整数", false)
+}
+
+// pageParamsLimit 是 pageParams 的参数化版本：defaultLimit 为未传 limit 时的取值，
+// maxLimit 为 limit 上限，limitMsg 为超限文案；trim 决定是否容忍参数两侧空白。
+// findings 接口一直接受带空白的整数，且未传 limit 时取 0（store 层把 0 当作
+// 返回全部，是兼容行为），这里保持原行为。
+func pageParamsLimit(c *gin.Context, defaultLimit, maxLimit int, limitMsg string, trim bool) (limit, offset int, ok bool) {
+	limit, offset = defaultLimit, 0
 	if s := c.Query("limit"); s != "" {
+		if trim {
+			s = strings.TrimSpace(s)
+		}
 		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > maxPageLimit {
-			respondError(c, http.StatusBadRequest, "invalid_limit", "limit 须为 1–100 的整数")
+		if err != nil || n < 1 || n > maxLimit {
+			respondError(c, http.StatusBadRequest, "invalid_limit", limitMsg)
 			return 0, 0, false
 		}
 		limit = n
 	}
 	if s := c.Query("offset"); s != "" {
+		if trim {
+			s = strings.TrimSpace(s)
+		}
 		n, err := strconv.Atoi(s)
 		if err != nil || n < 0 {
 			respondError(c, http.StatusBadRequest, "invalid_offset", "offset 须为非负整数")

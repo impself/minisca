@@ -24,27 +24,6 @@ const (
 	skillImportBytes    = 12 << 20
 )
 
-func limitSmallBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, smallJSONBodyBytes)
-		c.Next()
-	}
-}
-
-func limitJSONBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, jsonBodyBytes)
-		c.Next()
-	}
-}
-
-func limitSkillImportBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, skillImportBytes)
-		c.Next()
-	}
-}
-
 // validField 校验管理字段是 UTF-8 且不超过长度上限。
 func validField(s string, maxRunes int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxRunes
@@ -162,9 +141,8 @@ func (a api) listModelProfiles(c *gin.Context) {
 }
 
 func (a api) updateModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -226,9 +204,8 @@ func (a api) updateModelProfile(c *gin.Context) {
 }
 
 func (a api) activateModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -302,9 +279,8 @@ func (a api) testModelConnection(c *gin.Context) {
 }
 
 func (a api) deleteModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	if err := a.svc.Store.DeleteModelProfile(c.Request.Context(), id); err != nil {

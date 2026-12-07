@@ -8,34 +8,34 @@ import {
   SettingOutlined,
 } from '@ant-design/icons';
 import type { ScanDetail } from '../api';
-import { importStatusView, runStatusView } from '../status';
-import { MsLoader } from './MsLoader';
+import { defaultScanGoalLabel, importStatusView, runStatusView } from '../status';
+import { StatusDot } from './StatusChip';
 
 interface ScanHeaderProps {
   scan: ScanDetail | null;
   /** 打开的是通用对话时，提供会话标题与运行无关的状态。 */
-  agentSession?: { title: string } | null;
+  agentSession: { title: string } | null;
   loading: boolean;
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
   onOpenSettings: () => void;
   selectedRunId?: string | null;
   onSelectRun?: (runId: string) => void;
-  canvasOpen?: boolean;
+  canvasOpen: boolean;
   onToggleCanvas?: () => void;
   onOpenSnapshotFiles?: () => void;
 }
 
 export function ScanHeader({
   scan,
-  agentSession = null,
+  agentSession,
   loading,
   sidebarCollapsed,
   onToggleSidebar,
   onOpenSettings,
   selectedRunId,
   onSelectRun,
-  canvasOpen = true,
+  canvasOpen,
   onToggleCanvas,
   onOpenSnapshotFiles,
 }: ScanHeaderProps) {
@@ -44,7 +44,7 @@ export function ScanHeader({
     ? '正在加载…'
     : agentSession
       ? (agentSession.title || '未命名对话')
-      : scan?.goal || (scan ? '默认全量审查' : '代码审查');
+      : scan?.goal || (scan ? defaultScanGoalLabel : '代码审查');
 
   const activeRun = scan?.runs.find((r) => r.id === selectedRunId) ?? scan?.runs[0];
   const activeRunView = activeRun ? runStatusView(activeRun.status, activeRun.control_state) : null;
@@ -93,10 +93,7 @@ export function ScanHeader({
 
       <div className="ms-header-actions">
         {status && scan?.import_status !== 'ready' && (
-          <span className="ms-header-status" style={{ color: status.color }}>
-            <i className="ms-status-dot" style={{ background: status.color }} />
-            {status.label}
-          </span>
+          <StatusDot view={status} className="ms-header-status" />
         )}
         {scan && scan.runs.length > 1 && onSelectRun ? (
           <Select
@@ -118,13 +115,9 @@ export function ScanHeader({
             })}
           />
         ) : activeRun && activeRunView ? (
-          <span className="ms-header-run" style={activeRunView.color ? { color: activeRunView.color } : undefined}>
-            {activeRun.status === 'running'
-              ? <MsLoader kind="ring" small label={activeRunView.label} />
-              : <i className="ms-status-dot" style={activeRunView.color ? { background: activeRunView.color } : undefined} />}
-            {activeRunView.label}
+          <StatusDot view={activeRunView} loading={activeRun.status === 'running'} className="ms-header-run">
             {activeRun.generation > 1 ? ` · 第 ${activeRun.generation} 代` : ''}
-          </span>
+          </StatusDot>
         ) : null}
         {scan && scan.import_status === 'ready' && onToggleCanvas && (
           <Tooltip title={canvasOpen ? '收起右侧报告' : '展开右侧报告'}>

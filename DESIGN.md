@@ -256,7 +256,7 @@ W4 在已有技术报告的会话提供「按业务规则续审」。业务规�
 **令牌治理规则**：
 
 - `--ms-*` 令牌的唯一声明处是 `web/src/theme.ts` 的 `appVars`（浅色／深色各一套，经 `applyAppVars` 挂到文档根）；AntD 主题值在同一文件的 `lightTheme`／`darkTheme` 中声明。
-- `styles.css` 与组件只引用令牌，**禁止硬编码十六进制色值**；新增颜色先在 theme.ts 登记两套值再使用。
+- `web/src/styles/` 下的样式文件与组件只引用令牌，**禁止硬编码十六进制色值**；新增颜色先在 theme.ts 登记两套值再使用。
 - 类名统一 `ms-` 前缀（含图谱 `ms-gc-*`、覆盖图 `ms-cov-*`、工作台页面 `ms-code-*`／`ms-skill-*`／`ms-tool-*`）。
 - 文档化常量例外：代码块内部白色文字与悬停底（两种主题下代码块恒为深色，见下表）；判定角标错误红底白字。此两类不再新增。
 
@@ -394,11 +394,12 @@ MiniSCA 自有前端集中在 `web/`。服务端状态直接来自 API；选中�
 | 位置 | 职责 |
 | --- | --- |
 | `web/src/theme.ts` | 令牌唯一声明处：AntD 主题、`appVars`（`--ms-*` 两套）、布局常量与偏好应用 |
-| `web/src/styles.css` | 全部自有样式（`ms-` 前缀），只引用令牌 |
-| `web/src/api.ts` | HTTP 入口与外部数据校验（含 `coverage.files[].ranges` 归一化）；`ApiError` 结构 |
+| `web/src/styles.css`、`web/src/styles/` | 入口文件只按序 `@import`；自有样式（`ms-` 前缀）按页面区域拆在 `styles/` 下，只引用令牌 |
+| `web/src/api/` | HTTP 入口与外部数据校验（含 `coverage.files[].ranges` 归一化）；`ApiError` 结构。`index.ts` 汇总导出，页面仍从 `./api` 引用 |
 | `web/src/format.ts` | 展示格式：时间、分组、运行状态、停止原因、trace 切分 |
 | `web/src/events.ts` | SSE 订阅与信封校验 |
 | `web/src/App.tsx` | 应用外壳、四视图路由、主题与偏好持久化 |
+| `web/src/hooks/` | 从 App 与 ChatWorkspace 抽出的有状态逻辑：数据加载（`useResource`）、变更提交（`useMutation`）、扫描事件流（`useScanStream`）、布局与偏好 |
 | `web/src/presets.tsx` | 技能图标映射 |
 | `web/src/components/HistorySidebar.tsx` | 图标栏视图导航 + 会话面板（搜索、分组、状态点） |
 | `web/src/components/ChatWorkspace.tsx` | 双栏协同工作台：统一欢迎区（含公开样例携重点导入与已有快照续审）、左栏结构化取证推理流（`read` 动作直达源码）、右栏 `LiveAuditCanvas` 实时浏览、分栏拖拽调宽与品牌入场动画 |

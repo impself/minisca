@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Button, Empty, Tooltip } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import type { ReportRef, RunReport } from '../api';
+import { candidateRefs } from '../reportFields';
 import { GraphCanvas, type GraphEdgeSpec } from './GraphCanvas';
 import { GraphFileTree, type GraphFileSpec } from './GraphFileTree';
 import { GraphDetail } from './GraphDetail';
@@ -52,10 +53,7 @@ export function GraphWorkbench({ scanId, report, onInspectTarget }: {
   const edges = useMemo<GraphEdgeSpec[]>(() => {
     const list: GraphEdgeSpec[] = [];
     rep.candidates.forEach((candidate, index) => {
-      const refs: ReportRef[] = candidate.refs?.length
-        ? candidate.refs
-        : [{ path: candidate.location.path, start: candidate.location.start, end: candidate.location.end }];
-      for (const ref of refs) {
+      for (const ref of candidateRefs(candidate)) {
         list.push({ candIndex: index, filePath: ref.path, hasEvidence: Boolean(ref.evidence_id) });
       }
     });

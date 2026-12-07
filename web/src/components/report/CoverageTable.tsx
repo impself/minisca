@@ -1,4 +1,5 @@
 import type { CoverageFile } from '../../api';
+import { formatRanges } from '../../format';
 import { coverageRoleLabel, coverageStatusView } from '../../status';
 import { StatusChip } from '../StatusChip';
 
@@ -22,7 +23,7 @@ export function CoverageTable({ files }: { files: CoverageFile[] }) {
                   <td className="ms-mono ms-detail-ellipsis" title={file.path}>{file.path}</td>
                   <td>{coverageRoleLabel[file.role] ?? file.role}</td>
                   <td><StatusChip view={state} /></td>
-                  <td className="ms-mono">{file.ranges.map(([s, e]) => `${s}-${e}`).join('、') || '—'}</td>
+                  <td className="ms-mono">{formatRanges(file.ranges) || '—'}</td>
                   <td className="ms-mono">{file.total_lines > 0 ? `${file.read_lines}/${file.total_lines}` : '—'}</td>
                 </tr>
               );

@@ -11,7 +11,6 @@ DEFAULT_SYSTEM_TOKENS = 1_200
 DEFAULT_OUTPUT_RESERVE_TOKENS = 2_000
 DEFAULT_VERIFIER_RESERVE_TOKENS = 2_000
 DEFAULT_BYTE_LIMIT = 150_000
-ADJACENT_LINE_GAP = 3
 
 # read 条目首行形如 "read server.go 1-10 [primary]（共 10 行，evidence e1）:"，
 # 正文每行「行号\t原文」，由 _act_read 生成，格式稳定可反向解析。
@@ -33,7 +32,7 @@ def merge_read_spans(
     spans: list[dict],
     allowed_roles: tuple[str, ...] = ("primary", "auxiliary"),
 ) -> list[dict]:
-    """按文件聚合获准读取区间，合并重叠或间隔不超过 3 行的相邻片段。"""
+    """按文件合并重叠或首尾连续的已读区间。"""
     by_path: dict[str, list[dict]] = {}
     for item in spans or []:
         if not isinstance(item, dict):
@@ -62,7 +61,7 @@ def merge_read_spans(
         items = sorted(by_path[path], key=lambda x: (x["start"], x["end"]))
         for cur in items:
             ev_id = cur["evidence_id"]
-            if merged and merged[-1]["path"] == path and cur["start"] <= merged[-1]["end"] + ADJACENT_LINE_GAP:
+            if merged and merged[-1]["path"] == path and cur["start"] <= merged[-1]["end"] + 1:
                 prev = merged[-1]
                 prev["end"] = max(prev["end"], cur["end"])
                 if cur["role"] == "primary":
@@ -170,29 +169,20 @@ def _truncate_to_budget(text: str, token_budget: int, byte_limit: int) -> str:
     return text[:lo] + "\n（材料因预算上限硬截断，未展示部分请按需 read 回看）"
 
 
-def select_materials(
+def _build_head(
     goal: str,
     current_round: int,
-    read_spans: list[dict],
-    log_entries: list[str],
-    *,
-    role: str = "worker",
-    handoff: dict | None = None,
-    business_rules: list[dict] | None = None,
-    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
-    system_tokens: int = DEFAULT_SYSTEM_TOKENS,
-    output_reserve_tokens: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
-    verifier_reserve_tokens: int = DEFAULT_VERIFIER_RESERVE_TOKENS,
-    byte_limit: int = DEFAULT_BYTE_LIMIT,
-) -> dict:
-    """在 Token 上限与单回合字节封顶内分组选择调查材料并保留省略清单。"""
-    reserve_verify = 0 if role == "verifier" else verifier_reserve_tokens
-    token_budget = max(
-        256,
-        max_context_tokens - system_tokens - output_reserve_tokens - reserve_verify,
-    )
+    role: str,
+    handoff: dict | None,
+    business_rules: list[dict] | None,
+    merged: list[dict],
+    token_budget: int,
+    byte_limit: int,
+) -> tuple[list[str], str, int, int]:
+    """组装头部材料，超预算时压缩可再生的区间清单与过长交接问题。
 
-    merged = merge_read_spans(read_spans)
+    返回 (head 行列表, rules_header, 头部占用 tokens, 头部占用 bytes)。
+    """
     head = [
         f"审查目标：{goal}",
         f"当前角色：{role}｜当前第 {max(1, int(current_round))} 轮",
@@ -231,16 +221,37 @@ def select_materials(
         head_text = "\n".join(head)
     used_tokens = estimate_tokens(head_text) + 96
     used_bytes = len(head_text.encode("utf-8")) + 240
+    return head, rules_header, used_tokens, used_bytes
 
+
+def _select_entries(
+    log_entries: list[str],
+    *,
+    used_tokens: int,
+    used_bytes: int,
+    token_budget: int,
+    byte_limit: int,
+) -> tuple[
+    list[tuple[int, int, str, str]],
+    dict[int, dict],
+    set[int],
+    dict[int, str],
+    list[dict],
+    dict[int, list[tuple[int, int]]],
+]:
+    """预算主循环：按组别优先级选择记录，返回索引、span、保留与省略清单。
+
+    返回 (indexed, entry_spans, kept_indices, entry_text, omitted_refs, later_ranges)。
+    """
     indexed: list[tuple[int, int, str, str]] = []
-    for idx, entry in enumerate(log_entries or []):
+    for idx, entry in enumerate(log_entries):
         if not entry:
             continue
         prio, group = _classify_entry(entry)
         indexed.append((idx, prio, group, entry))
 
     entry_spans: dict[int, dict] = {}
-    for idx, entry in enumerate(log_entries or []):
+    for idx, entry in enumerate(log_entries):
         if entry:
             span = _read_entry_span(entry)
             if span:
@@ -298,6 +309,67 @@ def select_materials(
             reason = "token_budget_exceeded" if used_tokens + entry_tokens > token_budget else "byte_limit_exceeded"
             record_omitted(idx, prio, group, entry, reason)
 
+    return indexed, entry_spans, kept_indices, entry_text, omitted_refs, later_ranges
+
+
+def _build_sent_refs(
+    indexed: list[tuple[int, int, str, str]],
+    entry_spans: dict[int, dict],
+    kept_indices: set[int],
+    later_ranges: dict[int, list[tuple[int, int]]],
+) -> list[dict]:
+    """按原始顺序为保留下来的 read 条目记录实际发送的行区间。"""
+    sent_refs: list[dict] = []
+    for idx, _, group, _ in indexed:
+        if idx not in kept_indices or idx not in entry_spans:
+            continue
+        span = entry_spans[idx]
+        # 部分交叠被裁剪后按实际发送的连续段记录。
+        for seg_start, seg_end in _kept_segments(span["start"], span["end"], later_ranges.get(idx, [])):
+            sent_refs.append({
+                "path": span["path"],
+                "start": seg_start,
+                "end": seg_end,
+                "evidence_id": span["evidence_id"],
+                "group": group,
+            })
+    return sent_refs
+
+
+def select_materials(
+    goal: str,
+    current_round: int,
+    read_spans: list[dict],
+    log_entries: list[str],
+    *,
+    role: str = "worker",
+    handoff: dict | None = None,
+    business_rules: list[dict] | None = None,
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
+    system_tokens: int = DEFAULT_SYSTEM_TOKENS,
+    output_reserve_tokens: int = DEFAULT_OUTPUT_RESERVE_TOKENS,
+    verifier_reserve_tokens: int = DEFAULT_VERIFIER_RESERVE_TOKENS,
+    byte_limit: int = DEFAULT_BYTE_LIMIT,
+) -> dict:
+    """在 Token 上限与单回合字节封顶内分组选择调查材料并保留省略清单。"""
+    reserve_verify = 0 if role == "verifier" else verifier_reserve_tokens
+    token_budget = max(
+        256,
+        max_context_tokens - system_tokens - output_reserve_tokens - reserve_verify,
+    )
+
+    merged = merge_read_spans(read_spans)
+    head, rules_header, used_tokens, used_bytes = _build_head(
+        goal, current_round, role, handoff, business_rules, merged, token_budget, byte_limit,
+    )
+    indexed, entry_spans, kept_indices, entry_text, omitted_refs, later_ranges = _select_entries(
+        log_entries or [],
+        used_tokens=used_tokens,
+        used_bytes=used_bytes,
+        token_budget=token_budget,
+        byte_limit=byte_limit,
+    )
+
     omitted_refs.sort(key=lambda item: item["index"])
     kept_entries = [entry_text[idx] for idx, _, _, _ in indexed if idx in kept_indices]
     lines = list(head) + kept_entries
@@ -311,25 +383,11 @@ def select_materials(
     if rules_header and not materials.startswith(rules_header + "\n"):
         raise ProtocolError("业务规则超过模型上下文容量，本轮未发送请求")
 
-    sent_refs: list[dict] = []
-    for idx, prio, group, entry in indexed:
-        if idx not in kept_indices or idx not in entry_spans:
-            continue
-        span = entry_spans[idx]
-        # 部分交叠被裁剪后按实际发送的连续段记录。
-        for seg_start, seg_end in _kept_segments(span["start"], span["end"], later_ranges.get(idx, [])):
-            sent_refs.append({
-                "path": span["path"],
-                "start": seg_start,
-                "end": seg_end,
-                "evidence_id": span["evidence_id"],
-                "group": group,
-            })
+    sent_refs = _build_sent_refs(indexed, entry_spans, kept_indices, later_ranges)
     return {
         "materials": materials,
         "estimated_tokens": estimate_tokens(materials),
         "token_budget": token_budget,
-        "merged_spans": merged,
         "sent_refs": sent_refs,
         "omitted_refs": omitted_refs,
     }

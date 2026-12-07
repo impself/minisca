@@ -28,17 +28,17 @@ func TestValidateGitURLAndRef(t *testing.T) {
 		"http://10.0.0.1/repo.git",
 	}
 	for _, raw := range badURLs {
-		if _, err := ValidateGitURL(ctx, raw); !errors.Is(err, ErrInvalidGitURL) {
-			t.Errorf("ValidateGitURL(%q) = %v, want ErrInvalidGitURL", raw, err)
+		if _, err := validateGitURL(ctx, raw); !errors.Is(err, ErrInvalidGitURL) {
+			t.Errorf("validateGitURL(%q) = %v, want ErrInvalidGitURL", raw, err)
 		}
 	}
 
 	// 链路本地元数据地址即使开启私网放行也必须始终拒绝。
 	t.Setenv("MINISCA_ALLOW_PRIVATE_GIT", "1")
-	if _, err := ValidateGitURL(ctx, "http://169.254.169.254/repo.git"); !errors.Is(err, ErrInvalidGitURL) {
+	if _, err := validateGitURL(ctx, "http://169.254.169.254/repo.git"); !errors.Is(err, ErrInvalidGitURL) {
 		t.Fatalf("metadata address must always be blocked, got %v", err)
 	}
-	if _, err := ValidateGitURL(ctx, "http://127.0.0.1:18080/repo.git"); err != nil {
+	if _, err := validateGitURL(ctx, "http://127.0.0.1:18080/repo.git"); err != nil {
 		t.Fatalf("loopback should be allowed when MINISCA_ALLOW_PRIVATE_GIT=1, got %v", err)
 	}
 
@@ -54,13 +54,13 @@ func TestValidateGitURLAndRef(t *testing.T) {
 		"bad:ref",
 	}
 	for _, ref := range badRefs {
-		if _, err := ValidateGitRef(ref); !errors.Is(err, ErrInvalidGitRef) {
-			t.Errorf("ValidateGitRef(%q) = %v, want ErrInvalidGitRef", ref, err)
+		if _, err := validateGitRef(ref); !errors.Is(err, ErrInvalidGitRef) {
+			t.Errorf("validateGitRef(%q) = %v, want ErrInvalidGitRef", ref, err)
 		}
 	}
 	for _, ref := range []string{"", "main", "v1.0.0", "feature/auth-fix", "0123456789abcdef"} {
-		if _, err := ValidateGitRef(ref); err != nil {
-			t.Errorf("ValidateGitRef(%q) unexpected error: %v", ref, err)
+		if _, err := validateGitRef(ref); err != nil {
+			t.Errorf("validateGitRef(%q) unexpected error: %v", ref, err)
 		}
 	}
 }

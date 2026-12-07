@@ -88,19 +88,14 @@ func (a api) importSkill(c *gin.Context) {
 			return
 		}
 		if err := a.svc.Store.ReplaceSkillPackage(c.Request.Context(), targetID, sk, files); err != nil {
-			if isNotFound(err) {
+			if isRowNotFound(err) {
 				respondError(c, http.StatusNotFound, "skill_not_found", "目标技能不存在")
 				return
 			}
 			respondInternal(c, err)
 			return
 		}
-		detail, err := a.svc.Store.GetSkill(c.Request.Context(), targetID)
-		if err != nil {
-			respondInternal(c, err)
-			return
-		}
-		respondJSON(c, http.StatusOK, detail)
+		a.respondSkillDetail(c, targetID, http.StatusOK)
 		return
 	}
 
@@ -109,23 +104,27 @@ func (a api) importSkill(c *gin.Context) {
 		respondInternal(c, err)
 		return
 	}
+	a.respondSkillDetail(c, id, http.StatusCreated)
+}
+
+// respondSkillDetail 写入成功后回读技能详情并按状态码响应。
+func (a api) respondSkillDetail(c *gin.Context, id string, status int) {
 	detail, err := a.svc.Store.GetSkill(c.Request.Context(), id)
 	if err != nil {
 		respondInternal(c, err)
 		return
 	}
-	respondJSON(c, http.StatusCreated, detail)
+	respondJSON(c, status, detail)
 }
 
 func (a api) exportSkillZip(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	detail, err := a.svc.Store.GetSkill(c.Request.Context(), id)
 	if err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "skill_not_found", "技能不存在")
 			return
 		}
@@ -162,9 +161,8 @@ func (a api) exportSkillZip(c *gin.Context) {
 }
 
 func (a api) getSkillFile(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	cleanPath, err := skillpkg.ValidateAttachedPath(c.Query("path"))
@@ -174,7 +172,7 @@ func (a api) getSkillFile(c *gin.Context) {
 	}
 	f, err := a.svc.Store.GetSkillFile(c.Request.Context(), id, cleanPath)
 	if err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "file_not_found", "技能文件不存在")
 			return
 		}
@@ -185,9 +183,8 @@ func (a api) getSkillFile(c *gin.Context) {
 }
 
 func (a api) upsertSkillFile(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	var body skillFileWriteBody
@@ -225,7 +222,7 @@ func (a api) upsertSkillFile(c *gin.Context) {
 		Path: cleanPath, Content: body.Content, SizeBytes: size, Binary: body.Binary,
 	})
 	if err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "skill_not_found", "技能不存在")
 			return
 		}
@@ -236,9 +233,8 @@ func (a api) upsertSkillFile(c *gin.Context) {
 }
 
 func (a api) deleteSkillFile(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	cleanPath, err := skillpkg.ValidateAttachedPath(c.Query("path"))
@@ -247,7 +243,7 @@ func (a api) deleteSkillFile(c *gin.Context) {
 		return
 	}
 	if err := a.svc.Store.DeleteSkillFile(c.Request.Context(), id, cleanPath); err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "file_not_found", "技能文件不存在")
 			return
 		}

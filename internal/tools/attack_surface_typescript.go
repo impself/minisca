@@ -72,9 +72,8 @@ func (s *surfaceSource) typeScriptEntry(n *sitter.Node) {
 	if method == "" || len(args) < 2 {
 		return
 	}
-	route, ok := s.literal(args[0])
+	route, ok := s.literalOrNote(args[0], "path_expression")
 	if !ok {
-		s.note(n, "path_expression")
 		return
 	}
 	s.routeCall(n, kind, method, route, args[1:])
@@ -108,11 +107,8 @@ func (s *surfaceSource) fastifyRoute(n, config *sitter.Node) {
 		return
 	}
 	if methods.Kind() == "array" {
-		for i := range methods.NamedChildCount() {
-			value := methods.NamedChild(i)
-			if value.Kind() != "comment" {
-				s.fastifyMethod(n, route, handler, hint, value)
-			}
+		for _, value := range surfaceChildren(methods) {
+			s.fastifyMethod(n, route, handler, hint, value)
 		}
 		return
 	}

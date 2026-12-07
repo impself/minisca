@@ -1,10 +1,11 @@
 import type { RunReport, ScanRun } from '../../api';
-import { formatTime, stopReasonLabels } from '../../format';
+import { formatInt, formatTime } from '../../format';
 import {
   controlStateViewMap,
   modelCallPurposeLabels,
   modelCallStatusView,
   runStatusView,
+  stopReasonLabels,
 } from '../../status';
 import { CopyButton } from '../CopyButton';
 import { StatusChip } from '../StatusChip';
@@ -81,7 +82,7 @@ export function CallsPanel({ report }: { report: RunReport }) {
           })}
         </tbody>
       </table>
-      <p className="ms-chat-meta">已结算合计 {tokens.toLocaleString('zh-CN')} tokens；{unknown > 0 ? `${unknown} 条结果未知以 — 显示。` : '全部调用已结算。'}</p>
+      <p className="ms-chat-meta">已结算合计 {formatInt(tokens)} tokens；{unknown > 0 ? `${unknown} 条结果未知以 — 显示。` : '全部调用已结算。'}</p>
     </div>
   );
 }

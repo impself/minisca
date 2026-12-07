@@ -1,18 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Empty, Skeleton, Table, Tag } from 'antd';
 import type { TableProps } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import {
-  ApiError,
   getUsageOverview,
   type UsageAnomalyRow,
   type UsageModelRow,
-  type UsageOverview,
   type UsageProjectRow,
   type UsagePurposeRow,
 } from '../api';
-import { shortTime, stopReasonLabels } from '../format';
-import { modelCallPurposeLabels, modelCallStatusView, statusOf } from '../status';
+import { shortTime } from '../format';
+import { useResource } from '../hooks/useResource';
+import { modelCallPurposeLabels, modelCallStatusView, statusOf, stopReasonLabels } from '../status';
 import { StatusChip } from './StatusChip';
 
 interface UsagePanelProps {
@@ -26,28 +24,9 @@ const extraStopReasons: Record<string, string> = {
 };
 
 export function UsagePanel({ onOpenScan }: UsagePanelProps) {
-  const [data, setData] = useState<UsageOverview | null>(null);
-  const [error, setError] = useState<ApiError | Error | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { data, error, notFound, loading, reload } = useResource(getUsageOverview, [], '用量统计加载失败');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await getUsageOverview();
-      setData(result);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err : new Error('用量统计加载失败'));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  if (error instanceof ApiError && error.status === 404) {
+  if (notFound) {
     return (
       <Alert
         type="info"
@@ -64,8 +43,8 @@ export function UsagePanel({ onOpenScan }: UsagePanelProps) {
         type="error"
         showIcon
         message="用量统计加载失败"
-        description={error.message}
-        action={<Button size="small" onClick={() => void load()}>重试</Button>}
+        description={error}
+        action={<Button size="small" onClick={() => void reload()}>重试</Button>}
       />
     );
   }
@@ -227,7 +206,7 @@ export function UsagePanel({ onOpenScan }: UsagePanelProps) {
           {summary.agent_calls > 0 &&
             ` · 通用对话 ${summary.agent_calls} 次 (${summary.agent_total_tokens.toLocaleString()} tokens)`}
         </span>
-        <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+        <Button size="small" icon={<ReloadOutlined />} onClick={() => void reload()} loading={loading}>
           刷新
         </Button>
       </div>

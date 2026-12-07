@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"time"
 
@@ -16,12 +16,12 @@ import (
 // 结果未知"区分。
 type authorizeModelRequest func(context.Context, string, string, string, string, int, string, string) (modelgate.Decision, error)
 
-func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID, executorID string, msg map[string]json.RawMessage, authorize authorizeModelRequest) map[string]any {
+func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID, executorID string, msg map[string]jsonv1.RawMessage, authorize authorizeModelRequest) map[string]any {
 	// purpose/instruction/materials 由 Python 放在消息顶层。材料内容按
 	// UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
 	instruction := rawString(msg, "instruction")
 	materials := rawString(msg, "materials")
-	if len([]byte(materials)) > materialsByteLimit {
+	if len(materials) > materialsByteLimit {
 		return failResult("materials_too_large")
 	}
 	// 发送前按输入估算预留预算，并取回按剩余预算允许的输出上限。
@@ -58,7 +58,7 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	live := s.liveRun(scanID, runID, executorID)
 	live.start(purpose)
 	defer live.finish()
-	reply, err := client.ReviewStream(ctx, instruction, materials, 0, func(d llm.StreamDelta) {
+	reply, err := client.ReviewStream(ctx, instruction, materials, func(d llm.StreamDelta) {
 		if d.Reasoning != "" {
 			live.append(d.Reasoning)
 		}

@@ -6,9 +6,7 @@ import (
 )
 
 func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	s := &Store{pool: pool}
+	s := newTestStore(t)
 	ctx := context.Background()
 
 	task, err := s.CreateTask(ctx, TaskInput{Goal: "预算暂停恢复测试"})

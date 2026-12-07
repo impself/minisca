@@ -137,15 +137,12 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 	digest := followUpDigest(request, *task.SourceDigest)
 	idemKey := request.IdempotencyKey
 	if idemKey != "" {
-		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
-		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
-			return FollowUpRun{}, gerr
+		run, err := s.boundFollowUpRun(ctx, taskID, idemKey, digest)
+		if err == nil {
+			return run, nil
 		}
-		if gerr == nil {
-			if bound != digest {
-				return FollowUpRun{}, ErrIdempotencyConflict
-			}
-			return FollowUpRun{ID: runID, Reused: true}, nil
+		if !errors.Is(err, store.ErrRunNotFound) {
+			return FollowUpRun{}, err
 		}
 	}
 	if _, err := s.readyTaskFiles(task); err != nil {
@@ -172,31 +169,16 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 			return FollowUpRun{}, ErrRunInProgress
 		}
 	}
-	parent := ""
-	if request.BusinessContext != nil {
-		for _, r := range runs {
-			if r.Status == "completed" && r.BusinessContext == nil {
-				parent = r.ID
-				break
-			}
-		}
-		if parent == "" {
-			return FollowUpRun{}, ErrBusinessParentRequired
-		}
-	} else if len(runs) > 0 {
-		parent = runs[0].ID
+	parent, err := followUpParent(runs, request.BusinessContext != nil)
+	if err != nil {
+		return FollowUpRun{}, err
 	}
 	prior := ""
 	if request.CarryContext {
-		// 取最近一次已完成运行：中止或暂停的运行没有形成结论，不带。
-		for _, r := range runs {
-			if r.Status != "completed" || r.BusinessContext != nil {
-				continue
-			}
-			if prior, err = s.priorRunFindings(ctx, taskID, r.ID); err != nil {
+		if concluded, ok := lastConcludedTechnicalRun(runs); ok {
+			if prior, err = s.priorRunFindings(ctx, taskID, concluded.ID); err != nil {
 				return FollowUpRun{}, err
 			}
-			break
 		}
 	}
 	_, modelName, _, _ := s.resolveScanLLM(ctx)
@@ -209,14 +191,7 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 	}
 	if errors.Is(err, store.ErrDuplicateRunKey) {
 		// 并发窗口：同键插入已由另一请求完成，重查取回。
-		existing, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
-		if gerr != nil {
-			return FollowUpRun{}, gerr
-		}
-		if bound != digest {
-			return FollowUpRun{}, ErrIdempotencyConflict
-		}
-		return FollowUpRun{ID: existing, Reused: true}, nil
+		return s.boundFollowUpRun(ctx, taskID, idemKey, digest)
 	}
 	if errors.Is(err, store.ErrRunAlreadyRunning) {
 		return FollowUpRun{}, ErrRunInProgress
@@ -225,6 +200,44 @@ func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request 
 		return FollowUpRun{}, err
 	}
 	return FollowUpRun{ID: runID, Goal: input.ComposedGoal, PriorFindings: prior}, nil
+}
+
+// boundFollowUpRun 按提交键取回该任务下已创建的运行；同键不同内容判为冲突。
+func (s *Service) boundFollowUpRun(ctx context.Context, taskID, key, digest string) (FollowUpRun, error) {
+	runID, bound, err := s.Store.RunByKey(ctx, taskID, key)
+	if err != nil {
+		return FollowUpRun{}, err
+	}
+	if bound != digest {
+		return FollowUpRun{}, ErrIdempotencyConflict
+	}
+	return FollowUpRun{ID: runID, Reused: true}, nil
+}
+
+// followUpParent 返回续审登记的父运行：业务审查必须承接已完成的技术审查，
+// 技术续审承接最近一次运行。
+func followUpParent(runs []store.Run, business bool) (string, error) {
+	if business {
+		if concluded, ok := lastConcludedTechnicalRun(runs); ok {
+			return concluded.ID, nil
+		}
+		return "", ErrBusinessParentRequired
+	}
+	if len(runs) > 0 {
+		return runs[0].ID, nil
+	}
+	return "", nil
+}
+
+// lastConcludedTechnicalRun 在按开始时间倒序的运行列表里找最近一次已完成的
+// 技术审查。中止或暂停的运行没有形成结论，不算。
+func lastConcludedTechnicalRun(runs []store.Run) (store.Run, bool) {
+	for _, r := range runs {
+		if r.Status == "completed" && r.BusinessContext == nil {
+			return r, true
+		}
+	}
+	return store.Run{}, false
 }
 
 // followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
@@ -250,7 +263,6 @@ func followUpDigest(input FollowUpInput, snapshotDigest string) string {
 
 // executeRun 以 WorkerHost 执行一次已创建的运行；goal 是完整执行目标。
 // 独立超时上下文：不随请求生命周期取消，页面关闭不影响后台执行。
-// executeRun 以独立超时上下文执行后台审查，不随请求取消而中断。
 func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
 	// 有模型时不设单次超时与会话总超时限制，避免长思维链被中途打断，仅由手动中止控制。
 	requestTimeout := 60 * time.Second

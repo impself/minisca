@@ -37,14 +37,13 @@ func (a api) listSkills(c *gin.Context) {
 }
 
 func (a api) getSkill(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	detail, err := a.svc.Store.GetSkill(c.Request.Context(), id)
 	if err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "skill_not_found", "技能不存在")
 			return
 		}
@@ -72,9 +71,8 @@ func (a api) createSkill(c *gin.Context) {
 }
 
 func (a api) updateSkill(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	sk, ok := bindSkill(c)
@@ -82,7 +80,7 @@ func (a api) updateSkill(c *gin.Context) {
 		return
 	}
 	if err := a.svc.Store.UpdateSkill(c.Request.Context(), id, sk); err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "skill_not_found", "技能不存在")
 			return
 		}
@@ -98,13 +96,12 @@ func (a api) updateSkill(c *gin.Context) {
 }
 
 func (a api) deleteSkill(c *gin.Context) {
-	id := c.Param("skill_id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_skill_id", "技能编号须为 36 位 UUID")
+	id, ok := skillIDParam(c)
+	if !ok {
 		return
 	}
 	if err := a.svc.Store.DeleteSkill(c.Request.Context(), id); err != nil {
-		if isNotFound(err) {
+		if isRowNotFound(err) {
 			respondError(c, http.StatusNotFound, "skill_not_found", "技能不存在")
 			return
 		}
@@ -114,6 +111,7 @@ func (a api) deleteSkill(c *gin.Context) {
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
 
+// bindSkill 解析技能写入请求体：SKILL.md 文本优先，其次按结构化字段处理。
 func bindSkill(c *gin.Context) (store.Skill, bool) {
 	var body skillWriteBody
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -130,54 +128,62 @@ func bindSkill(c *gin.Context) (store.Skill, bool) {
 		sourceRunID = &trimmed
 	}
 
-	// 优先采用标准 SKILL.md 文本：自动提取 frontmatter（name/title/description/tags）与正文指令。
 	if strings.TrimSpace(body.SkillMD) != "" {
-		fallback := strings.TrimSpace(body.Slug)
-		if fallback == "" {
-			fallback = strings.TrimSpace(body.Title)
-		}
-		parsed, err := skillpkg.ParseSkillMD(body.SkillMD, fallback)
-		if err != nil {
-			respondError(c, http.StatusBadRequest, "invalid_skill", err.Error())
-			return store.Skill{}, false
-		}
-		title := parsed.Title
-		if t := strings.TrimSpace(body.Title); t != "" {
-			title = t
-		}
-		desc := parsed.Description
-		if d := strings.TrimSpace(body.Description); d != "" {
-			desc = d
-		}
-		slug := parsed.Slug
-		if s := strings.TrimSpace(body.Slug); s != "" {
-			slug = skillpkg.NormalizeSlug(s)
-		}
-		icon := parsed.IconKey
-		if ik := normalizeSkillIcon(body.IconKey); ik != "" {
-			icon = ik
-		}
-		tags := parsed.Tags
-		if body.Tags != nil {
-			tags = skillpkg.NormalizeTags(body.Tags)
-		}
-		if title == "" || utf8.RuneCountInString(title) > maxSkillTitleRunes || utf8.RuneCountInString(desc) > maxSkillDescRunes {
-			respondError(c, http.StatusBadRequest, "invalid_skill", "技能名称不超过 80 字，说明不超过 300 字")
-			return store.Skill{}, false
-		}
-		return store.Skill{
-			Slug:         slug,
-			Title:        title,
-			Description:  desc,
-			Instructions: parsed.Body,
-			SkillMD:      parsed.Raw,
-			IconKey:      icon,
-			Tags:         tags,
-			SourceRunID:  sourceRunID,
-		}, true
+		return bindSkillMD(c, body, sourceRunID)
 	}
+	return bindStructuredSkill(c, body, sourceRunID)
+}
 
-	// 兼容按结构化字段（title + instructions）提交，自动生成标准 SKILL.md。
+// bindSkillMD 从标准 SKILL.md 文本自动提取 frontmatter（name/title/description/tags）
+// 与正文指令，请求体中的同名字段作为覆盖值。
+func bindSkillMD(c *gin.Context, body skillWriteBody, sourceRunID *string) (store.Skill, bool) {
+	fallback := strings.TrimSpace(body.Slug)
+	if fallback == "" {
+		fallback = strings.TrimSpace(body.Title)
+	}
+	parsed, err := skillpkg.ParseSkillMD(body.SkillMD, fallback)
+	if err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_skill", err.Error())
+		return store.Skill{}, false
+	}
+	title := parsed.Title
+	if t := strings.TrimSpace(body.Title); t != "" {
+		title = t
+	}
+	desc := parsed.Description
+	if d := strings.TrimSpace(body.Description); d != "" {
+		desc = d
+	}
+	slug := parsed.Slug
+	if s := strings.TrimSpace(body.Slug); s != "" {
+		slug = skillpkg.NormalizeSlug(s)
+	}
+	icon := parsed.IconKey
+	if ik := normalizeSkillIcon(body.IconKey); ik != "" {
+		icon = ik
+	}
+	tags := parsed.Tags
+	if body.Tags != nil {
+		tags = skillpkg.NormalizeTags(body.Tags)
+	}
+	if title == "" || utf8.RuneCountInString(title) > maxSkillTitleRunes || utf8.RuneCountInString(desc) > maxSkillDescRunes {
+		respondError(c, http.StatusBadRequest, "invalid_skill", "技能名称不超过 80 字，说明不超过 300 字")
+		return store.Skill{}, false
+	}
+	return store.Skill{
+		Slug:         slug,
+		Title:        title,
+		Description:  desc,
+		Instructions: parsed.Body,
+		SkillMD:      parsed.Raw,
+		IconKey:      icon,
+		Tags:         tags,
+		SourceRunID:  sourceRunID,
+	}, true
+}
+
+// bindStructuredSkill 兼容按结构化字段（title + instructions）提交，自动生成标准 SKILL.md。
+func bindStructuredSkill(c *gin.Context, body skillWriteBody, sourceRunID *string) (store.Skill, bool) {
 	title := strings.TrimSpace(body.Title)
 	desc := strings.TrimSpace(body.Description)
 	inst := strings.TrimSpace(body.Instructions)

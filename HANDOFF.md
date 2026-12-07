@@ -14,10 +14,10 @@
 | 位置 | 当前职责 |
 | --- | --- |
 | `cmd/minisca/` | help、serve（含 `--scanflow` / `MINISCA_EXECUTION_MODE=scanflow`）、agent check、review run／show（含 `--mode`）、llm、db、worker（`ExecuteScanFlowWork` 全四阶段执行器）和 task（含 `--git-url`/`--ref`/`--base-task`/`--symbols`/`--semgrep`/`--rules-dir`/`--attack-surface`）的参数与输出 |
-| `internal/app/` | 导入（ZIP / 受控 Git `git_import.go` / 快照级增量差异 `incremental.go`）、快照、源码与分析工具分发、WorkerHost 执行、ScanFlow 全流程阶段执行器与 Web 入队（`scanflow_full_review.go`：`plan → investigate → verify → finalize` + 内置 250ms Outbox 派发）、统一模型与报告处理（含 `verifier_refs`、`verification_review` 与 `report_attack_surface.go` 入口覆盖核对）、`skill_curation.go`（固定模板草稿与快照标签技能推荐）、Markdown 导出与实例锁 |
+| `internal/app/` | 导入（ZIP / 受控 Git `git_import.go` / 快照级增量差异 `incremental.go`）、快照、源码与分析工具分发、WorkerHost 执行、ScanFlow 全流程阶段执行器与 Web 入队（`scanflow_full_review.go`：`plan → investigate → verify → finalize` + 内置 250ms Outbox 派发）、统一模型与报告处理（含 `verifier_refs`、`verification_review` 与 `report_attack_surface.go` 入口覆盖核对）、`skill_curation.go` / `skill_templates.go` / `snapshot_tags.go`（固定模板草稿与快照标签技能推荐）、Markdown 导出与实例锁 |
 | `internal/httpapi/` | 上传、受控 Git 导入 `POST /api/scans/git`、增量复审、历史、漏洞台账 `/api/findings`、用量统计 `/api/usage`、暂停恢复与终止、单次运行 `stage_timings`、工作项只读详情 `/api/scans/:id/runs/:run_id/work-items/:work_id`、技能草稿 `/findings/:index/skill-draft`、快照技能推荐 `/recommended-skills`、SSE、工具注册表（实时 Semgrep v3.0 探测）与生产静态页面 |
 | `internal/store/` | 任务（迁移 `040` 新增 `source_kind`/`git_*`/`base_task_id`/`diff_summary` 并回收 `minisca_worker` 写权限）、报告、事件（`emitEvent` 使用 `pg_advisory_xact_lock`）、证据、模型调用归属、检查点、工作项计时/依赖边与只读联查（`scanflow_inspection.go`，迁移 `038`）、技能包与技术标签/来源运行（`skills.go`，迁移 `039`）；结构通过新编号迁移演进；`FinishRunReportTx` 供调用方在自己的事务内保存运行终态与 `run.finished` |
-| `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）、四语言只读攻击面识别（`attack_surface*.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go` `InspectSemgrep`） |
+| `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、Tree-sitter 结构导航（`symbols.go`）、四语言只读攻击面识别（`attack_surface*.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go`、`semgrep_exec.go`；`InspectSemgrep` 在 `semgrep_rules.go`） |
 | `internal/workspace/` | ZIP 快照导入、清单生成与受控 HTTP/HTTPS Git 导入（`git.go`，SSRF/ref 校验、无 `.git/` 导出） |
 | `internal/skillpkg/` | 标准 Agent Skill 包（`SKILL.md` frontmatter 含 `tags` + 附属文件）解析、校验与 ZIP 导出 |
 | `internal/modelgate/` | 准入（含 `investigate`/`summarize`/`format`/`plan`/`verify`）、请求幂等关联、拒绝、完成与未知状态（不设人为调用/Token 上限） |

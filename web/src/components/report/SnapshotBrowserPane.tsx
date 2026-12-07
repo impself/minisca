@@ -8,6 +8,7 @@ import {
   type CoverageFile,
   type SnapshotFile,
 } from '../../api';
+import { formatRanges } from '../../format';
 import { coverageStatusView } from '../../status';
 import { CopyButton } from '../CopyButton';
 import { SnapshotCodeViewer } from '../EvidenceCode';
@@ -193,7 +194,7 @@ export function SnapshotBrowserPane({
                 {activeCov && <StatusChip view={coverageStatusView(activeCov)} />}
                 {activeCov && activeCov.ranges.length > 0 && (
                   <span className="ms-mono ms-snapshot-ranges">
-                    已读行 {activeCov.ranges.map(([s, e]) => `${s}-${e}`).join('、')}
+                    已读行 {formatRanges(activeCov.ranges)}
                   </span>
                 )}
               </div>

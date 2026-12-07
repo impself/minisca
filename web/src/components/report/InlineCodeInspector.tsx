@@ -3,6 +3,8 @@ import { Alert, Button, Segmented, Skeleton, Tooltip } from 'antd';
 import { CloseOutlined, CodeOutlined } from '@ant-design/icons';
 import { CopyButton } from '../CopyButton';
 import { EvidenceCode, SnapshotCodeViewer } from '../EvidenceCode';
+import { formatRanges } from '../../format';
+import { locationText } from '../../reportFields';
 import { ApiError, browseSnapshotFile, type CoverageFile } from '../../api';
 import type { CodeInspectionTarget } from './types';
 
@@ -53,7 +55,7 @@ export function InlineCodeInspector({
 
   const covFile = coverageFiles?.find((f) => f.path === target.path);
   const rangeLabel = target.start !== undefined && target.end !== undefined
-    ? `${target.path}:${target.start}-${target.end}`
+    ? locationText({ path: target.path, start: target.start, end: target.end })
     : target.path;
 
   const copyPayload = viewMode === 'evidence' && target.evidenceDetail
@@ -70,7 +72,7 @@ export function InlineCodeInspector({
           </Tooltip>
           {covFile && covFile.ranges.length > 0 && (
             <span className="ms-inspector-read-hint ms-mono">
-              已读 {covFile.ranges.map(([s, e]) => `${s}-${e}`).join('、')}
+              已读 {formatRanges(covFile.ranges)}
             </span>
           )}
         </div>

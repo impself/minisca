@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/modelproxy"
 	"github.com/impself/minisca/internal/store"
@@ -154,8 +155,7 @@ func buildProfileUpstream(profile store.ModelProfile, base config.LLMConfig) (mo
 	}
 	if strings.TrimSpace(profile.APIKey) != "" {
 		up.APIKey = profile.APIKey
-	} else if strings.TrimSpace(profile.BaseURL) != "" &&
-		strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/") != strings.TrimRight(strings.TrimSpace(base.BaseURL), "/") {
+	} else if strings.TrimSpace(profile.BaseURL) != "" && !app.SameBaseURL(profile.BaseURL, base.BaseURL) {
 		return modelproxy.Upstream{}, errors.New("生效模型配置未填写专属 API Key 且地址与网关默认上游不同，拒绝复用默认密钥")
 	}
 	return up, nil

@@ -7,6 +7,7 @@ import {
   ZoomOutOutlined,
 } from '@ant-design/icons';
 import type { ReportCandidate } from '../api';
+import { clipText } from '../format';
 import type { GraphFileSpec } from './GraphFileTree';
 
 // 图谱画布的确定性二部布局：文件列在左（含读取状态与被引用区间），
@@ -51,10 +52,13 @@ interface ViewState {
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-function clipText(text: string, max: number): string {
-  const chars = [...text];
-  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
-}
+const stateStrip: Record<GraphFileSpec['state'], string> = {
+  full: 'ms-gc-strip--full',
+  partial: 'ms-gc-strip--partial',
+  unread: 'ms-gc-strip--unread',
+  denied: 'ms-gc-strip--denied',
+  unknown: 'ms-gc-strip--unknown',
+};
 
 export function GraphCanvas({ files, candidates, edges, selectedCandidate, selectedFile, focusFile, onSelectCandidate, onSelectFile }: {
   files: GraphFileSpec[];
@@ -71,7 +75,6 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
   const sizeRef = useRef({ w: 0, h: 0 });
   const [view, setView] = useState<ViewState>({ x: 0, y: 0, k: 1 });
   const dragRef = useRef<{ px: number; py: number; moved: boolean } | null>(null);
-  const layoutKey = `${files.length}:${candidates.length}`;
 
   const layout = useMemo(() => {
     const fileNodes: FileNode[] = [];
@@ -99,8 +102,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
       worldW: PAD * 2 + FILE_W + COL_GAP + CAND_W,
       worldH: PAD * 2 + contentH,
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey, files, candidates]);
+  }, [files, candidates]);
 
   const fileIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -212,14 +214,6 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     const wy = (event.clientY - rect.top) / minimapScale;
     const { w, h } = sizeRef.current;
     setView((current) => ({ ...current, x: w / 2 - wx * current.k, y: h / 2 - wy * current.k }));
-  };
-
-  const stateStrip: Record<GraphFileSpec['state'], string> = {
-    full: 'ms-gc-strip--full',
-    partial: 'ms-gc-strip--partial',
-    unread: 'ms-gc-strip--unread',
-    denied: 'ms-gc-strip--denied',
-    unknown: 'ms-gc-strip--unknown',
   };
 
   return (

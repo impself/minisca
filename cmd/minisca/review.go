@@ -2,13 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -193,17 +192,17 @@ func reviewShow(runID string) error {
 	}
 	// 覆盖记录属于任务目录、跨运行累积（查询工具覆盖跨进程累积）：
 	// 存在且合法时并入导出，缺失或非法不阻塞查询、无提示回退。
-	var doc map[string]json.RawMessage
-	if json.Unmarshal([]byte(out), &doc) == nil {
+	var doc map[string]jsonv1.RawMessage
+	if jsonv1.Unmarshal([]byte(out), &doc) == nil {
 		var run struct {
 			TaskID string `json:"task_id"`
 		}
-		if json.Unmarshal(doc["run"], &run) == nil && run.TaskID != "" {
-			if cov, cerr := os.ReadFile(filepath.Join("data", "tasks", run.TaskID, "coverage.json")); cerr == nil {
-				doc["coverage"] = json.RawMessage(cov)
+		if jsonv1.Unmarshal(doc["run"], &run) == nil && run.TaskID != "" {
+			if cov, cerr := os.ReadFile(app.TaskCoveragePath("data", run.TaskID)); cerr == nil {
+				doc["coverage"] = jsonv1.RawMessage(cov)
 			}
 		}
-		if indented, merr := json.MarshalIndent(doc, "", "  "); merr == nil {
+		if indented, merr := jsonv1.MarshalIndent(doc, "", "  "); merr == nil {
 			out = string(indented)
 		}
 	}

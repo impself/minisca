@@ -280,7 +280,7 @@ class VerifierAgent(BaseAgent):
                 "reason": (reason + "（独立复核引用未落在独立已读区间）").strip(),
                 "refs": [],
             }
-        refs = self._refs_for(path, start, end)
+        refs = [self._refs_for(path, start, end)]
         if decision in ("support", "exclude"):
             # 肯定结论必须亲自读过目标位置：只核对关联文件（调用方、保护逻辑）
             # 不足以宣布双方独立确认；引用区间不含目标时补一条目标读取证据。
@@ -298,10 +298,10 @@ class VerifierAgent(BaseAgent):
                     "refs": [],
                 }
             if t_path != path or t_start < start or t_end > end:
-                refs.extend(self._refs_for(t_path, t_start, t_end))
+                refs.append(self._refs_for(t_path, t_start, t_end))
             if decision == "support":
                 for location in self._blind_input.get("related_locations", []):
-                    ref = self._refs_for(location["path"], location["start"], location["end"])[0]
+                    ref = self._refs_for(location["path"], location["start"], location["end"])
                     if not ref.get("evidence_id"):
                         return {
                             "decision": "insufficient",

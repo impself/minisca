@@ -18,10 +18,10 @@ import (
 )
 
 var (
-	ErrHandshake  = errors.New("handshake failed")
-	ErrTimeout    = errors.New("worker timeout")
-	ErrNotRunning = errors.New("worker not running")
-	ErrProtocol   = errors.New("protocol violation")
+	errHandshake  = errors.New("handshake failed")
+	errTimeout    = errors.New("worker timeout")
+	errNotRunning = errors.New("worker not running")
+	errProtocol   = errors.New("protocol violation")
 )
 
 // Config 固定解释器与等待期限；StartTimeout 必须为正，RequestTimeout <= 0 表示不设单次请求超时。
@@ -83,39 +83,9 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 	if cfg.StartTimeout <= 0 {
 		return nil, fmt.Errorf("workerhost: start timeout must be positive")
 	}
-	args := cfg.Args
-	if args == nil {
-		args = []string{"-m", "minisca_agent"}
-	}
-	cmd := exec.Command(cfg.PythonPath, args...)
-	cmd.Dir = cfg.WorkDir
-	prepareCommand(cmd)
-	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
-	// 不进入子进程环境（的真实权限机制之一）。
-	cmd.Env = whitelistedEnv()
-	stdin, err := cmd.StdinPipe()
+	cmd, stdin, stdout, stderr, procTree, err := spawnPython(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("workerhost: stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("workerhost: stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("workerhost: stderr pipe: %w", err)
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("workerhost: start python: %w", err)
-	}
-	procTree, err := attachProcessTree(cmd)
-	if err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
-		_ = stdout.Close()
-		_ = stderr.Close()
-		_ = stdin.Close()
-		return nil, fmt.Errorf("workerhost: attach process tree: %w", err)
+		return nil, err
 	}
 
 	h := &Host{
@@ -151,16 +121,16 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 
 	if _, err := h.roundTrip(ctx, hello(), cfg.StartTimeout); err != nil {
 		_ = h.Kill()
-		return nil, fmt.Errorf("%w: hello: %w", ErrHandshake, err)
+		return nil, fmt.Errorf("%w: hello: %w", errHandshake, err)
 	}
 	accepted, err := h.roundTrip(ctx, startOf(executorID, scanID, snapshotID, mode, goal, runID, cfg), cfg.StartTimeout)
 	if err != nil {
 		_ = h.Kill()
-		return nil, fmt.Errorf("%w: start: %w", ErrHandshake, err)
+		return nil, fmt.Errorf("%w: start: %w", errHandshake, err)
 	}
 	if string(accepted["type"]) != `"start.accepted"` {
 		_ = h.Kill()
-		return nil, fmt.Errorf("%w: want start.accepted, got %v", ErrHandshake, accepted["type"])
+		return nil, fmt.Errorf("%w: want start.accepted, got %v", errHandshake, accepted["type"])
 	}
 	return h, nil
 }
@@ -206,15 +176,9 @@ func (h *Host) Close() error {
 	return h.Kill()
 }
 
-// FailErr 返回首个失败原因；无失败返回 nil。
-func (h *Host) FailErr() error {
-	h.failOnce.Do(func() {})
-	return h.failErr
-}
-
 func hello() map[string]any {
 	return map[string]any{
-		"protocol_version": ProtocolVersion,
+		"protocol_version": protocolVersion,
 		"type":             "hello",
 		"request_id":       newRequestID(),
 	}
@@ -222,7 +186,7 @@ func hello() map[string]any {
 
 func startOf(executorID, scanID, snapshotID, mode, goal, runID string, cfg Config) map[string]any {
 	message := map[string]any{
-		"protocol_version": ProtocolVersion,
+		"protocol_version": protocolVersion,
 		"type":             "start",
 		"request_id":       newRequestID(),
 		"executor_id":      executorID,

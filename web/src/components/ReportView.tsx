@@ -16,6 +16,7 @@ import { entrypointFollowUp } from './AttackSurfacePanel';
 import { BusinessRuleList } from './BusinessRuleList';
 import { SkillDraftDialog } from './SkillDraftDialog';
 import { triggerDownload } from '../download';
+import { candidatePaths } from '../reportFields';
 import { buildConfirmedJson, buildConfirmedMarkdown, buildFixPrompt, isConfirmed } from '../reportExport';
 import { type CandidateAnnotation, type RunReport } from '../api';
 import type { CodeInspectionTarget } from './report/types';
@@ -171,10 +172,7 @@ export function ReportView({
   const coverageLines = rep.coverage.files && rep.coverage.files.length > 0
     ? rep.coverage.files.map(coverageLine)
     : rep.coverage.files_read ?? [];
-  const candidatePaths = new Set(rep.candidates.flatMap((item) => [
-    item.location.path,
-    ...(item.refs?.map((ref) => ref.path) ?? []),
-  ]));
+  const candidatePathsSet = candidatePaths(rep.candidates);
 
   const covTotalCount = rep.coverage.files?.length ?? rep.coverage.files_read?.length ?? 0;
   const covReadCount = rep.coverage.files
@@ -474,7 +472,7 @@ export function ReportView({
                 </div>
                 {rep.coverage.files && rep.coverage.files.length > 0 && (
                   <div className="ms-coverage-map-wrap">
-                    <CoverageMap files={rep.coverage.files} candidatePaths={candidatePaths} />
+                    <CoverageMap files={rep.coverage.files} candidatePaths={candidatePathsSet} />
                     <div className="ms-coverage-legend" aria-hidden="true">
                       <span><i className="ms-cov-full" />已读</span>
                       <span><i className="ms-cov-partial" />部分读取</span>

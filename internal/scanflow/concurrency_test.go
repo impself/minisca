@@ -145,9 +145,7 @@ func TestConcurrentFinalFailures(t *testing.T) {
 
 			run, ids, _ := f.toVerifies(t, 2)
 			// 只允许尝试一次：这一次失败就是最终失败。
-			if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = ANY($1::uuid[])`, ids); err != nil {
-				t.Fatal(err)
-			}
+			f.setOnlyAttempt(t, ids...)
 			first, second := entry[tc.a](ids[0]), entry[tc.b](ids[1])
 
 			type outcome struct {
@@ -215,9 +213,7 @@ func TestFinalFailureDuringSiblingCommit(t *testing.T) {
 	run, ids, _ := f.toVerifies(t, 2)
 	a, b := ids[0], ids[1]
 	// 只允许尝试一次：这一次失败就是最终失败。
-	if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = $1::uuid`, a); err != nil {
-		t.Fatal(err)
-	}
+	f.setOnlyAttempt(t, a)
 	aLease, err := f.svc.Claim(ctx, a, 1, "worker-1", longLease)
 	if err != nil {
 		t.Fatal(err)
@@ -279,9 +275,7 @@ func TestFinalFailureBeforeSiblingCommit(t *testing.T) {
 	run, ids, invLease := f.toVerifies(t, 2)
 	a, b := ids[0], ids[1]
 	// 只允许尝试一次：这一次失败就是最终失败。
-	if _, err := f.pool.Exec(ctx, `UPDATE work_items SET max_attempts = 1 WHERE id = $1::uuid`, a); err != nil {
-		t.Fatal(err)
-	}
+	f.setOnlyAttempt(t, a)
 	aLease, err := f.svc.Claim(ctx, a, 1, "worker-1", longLease)
 	if err != nil {
 		t.Fatal(err)

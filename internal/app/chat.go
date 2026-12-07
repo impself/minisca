@@ -27,14 +27,9 @@ type AgentChatResult struct {
 	Replayed bool               `json:"replayed"`
 }
 
-// SendAgentMessage 保存用户消息、经模型网关发送一次真实请求并保存回复。
+// SendAgentMessageStream 保存用户消息、经模型网关发送一次真实请求并保存回复：
+// 以流式接收模型回复，实时通过 onDelta 推送片段，最终保存完整回复。
 // 同一 request_id 重复提交只回读已保存的助手消息，不重复调用模型。
-func (s *Service) SendAgentMessage(ctx context.Context, sessionID, content, requestID string) (AgentChatResult, error) {
-	return s.SendAgentMessageStream(ctx, sessionID, content, requestID, nil)
-}
-
-// SendAgentMessageStream 与 SendAgentMessage 语义一致，但以流式接收模型回复，
-// 实时通过 onDelta 推送片段，最终保存完整回复。
 func (s *Service) SendAgentMessageStream(ctx context.Context, sessionID, content, requestID string, onDelta func(llm.StreamDelta)) (AgentChatResult, error) {
 	session, err := s.Store.GetAgentSession(ctx, sessionID)
 	if err != nil {

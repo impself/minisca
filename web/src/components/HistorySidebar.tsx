@@ -35,7 +35,7 @@ import type { Project, ScanItem } from '../api';
 import type { ThemeMode } from '../theme';
 import type { SidebarStyle } from './SettingsPanel';
 import { formatTime, groupKeyOf, groupLabels, type HistoryGroup } from '../format';
-import { agentSessionView, importStatusView, runStatusViewMap } from '../status';
+import { agentSessionView, importStatusView, runStatusViewMap, type StatusView } from '../status';
 import { StatusDot } from './StatusChip';
 
 export interface SidebarItem {
@@ -96,6 +96,22 @@ function sidebarTime(timestamp: number) {
     return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
   }
   return `${date.getMonth() + 1}/${date.getDate()}`;
+}
+
+function rowStatusView(item: SidebarItem): StatusView {
+  if (item.kind === 'agent') return agentSessionView;
+  if (item.running) return runStatusViewMap.running;
+  if (item.paused) return runStatusViewMap.paused;
+  return importStatusView[item.status ?? 'ready'];
+}
+
+function emptyHistoryText(query: string, kindFilter: KindFilter, statusFilter: StatusFilter): string {
+  if (query) return `没有匹配“${query}”的会话`;
+  if (statusFilter === 'pending') return '当前没有待审核漏洞的审查';
+  if (statusFilter === 'running') return '当前没有进行中的审查';
+  if (kindFilter === 'scan') return '还没有源码审查会话';
+  if (kindFilter === 'agent') return '还没有通用对话';
+  return '还没有会话';
 }
 
 const viewGroups: Array<{ label: string; items: Array<{ key: WorkspaceView; label: string; icon: ReactNode }> }> = [
@@ -340,7 +356,6 @@ export function HistorySidebar({
   const onItemMenuClick = (item: SidebarItem, info: { key: string; domEvent?: { stopPropagation?: () => void } }) => {
     info.domEvent?.stopPropagation?.();
     setMenuOpenKey(null);
-    if (info.key === '__empty') return;
     if (info.key === '__pin') {
       togglePin(item.key);
       return;
@@ -374,13 +389,7 @@ export function HistorySidebar({
 
   const renderRow = (item: SidebarItem) => {
     const isPinned = pinnedSet.has(item.key);
-    const status = item.kind === 'agent'
-      ? agentSessionView
-      : item.running
-        ? runStatusViewMap.running
-        : item.paused
-          ? runStatusViewMap.paused
-          : importStatusView[item.status ?? 'ready'];
+    const status = rowStatusView(item);
     const pendingCount = item.kind === 'scan' ? (item.pendingVerdicts ?? 0) : 0;
     const selected = item.key === selectedKey;
     const menuItems = itemMenu(item);
@@ -708,15 +717,7 @@ export function HistorySidebar({
             <div className="ms-history-empty">
               {kindFilter === 'scan' ? <FileZipOutlined /> : <MessageOutlined />}
               <p>
-                {query
-                  ? `没有匹配“${query}”的会话`
-                  : statusFilter !== 'all'
-                    ? (statusFilter === 'pending' ? '当前没有待审核漏洞的审查' : '当前没有进行中的审查')
-                    : kindFilter === 'scan'
-                      ? '还没有源码审查会话'
-                      : kindFilter === 'agent'
-                        ? '还没有通用对话'
-                        : '还没有会话'}
+                {emptyHistoryText(query, kindFilter, statusFilter)}
               </p>
               <span>上传 ZIP 代码包开始审查，或直接输入问题对话。</span>
             </div>

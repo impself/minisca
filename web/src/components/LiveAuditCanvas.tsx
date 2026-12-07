@@ -9,6 +9,14 @@ import { ExecutionTimeline } from './ExecutionTimeline';
 import { MsLoader } from './MsLoader';
 import { parseRoundActions } from './roundEvent';
 
+// 顶栏「查看代码包源码」和流内 read 动作通过上层 activeTab='code' 切到源码页；
+// 初始默认态（list）下 ScanFlow 显示时间线、本地运行显示代码浏览。
+function canvasTabKey(activeTab: ReportTab, hasWorkItems: boolean): 'code' | 'timeline' {
+  if (activeTab === 'code') return 'code';
+  if (activeTab === 'calls') return 'timeline';
+  return hasWorkItems ? 'timeline' : 'code';
+}
+
 // LiveAuditCanvas 在运行尚未产生成品报告时，提供实时快照浏览与执行时间线，保持右栏即时可用。
 export function LiveAuditCanvas({
   scanId,
@@ -47,15 +55,7 @@ export function LiveAuditCanvas({
   maximized: boolean;
   onToggleMaximize: () => void;
 }) {
-  // 顶栏「查看代码包源码」和流内 read 动作通过上层 activeTab='code' 切到源码页；
-  // 初始默认态（list）下 ScanFlow 显示时间线、本地运行显示代码浏览。
-  const tab: 'code' | 'timeline' = activeTab === 'code'
-    ? 'code'
-    : activeTab === 'calls'
-      ? 'timeline'
-      : workItems.length > 0
-        ? 'timeline'
-        : 'code';
+  const tab = canvasTabKey(activeTab, workItems.length > 0);
   const recentReadPaths = useMemo(() => {
     const set = new Set<string>();
     for (const ev of events) {

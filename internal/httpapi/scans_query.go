@@ -62,14 +62,12 @@ func (a api) listScans(c *gin.Context) {
 // runReport 实现 GET /api/scans/{id}/runs/{run_id}/report：返回已保存
 // 的报告与终态。查询只读取数据，不触发工具或模型。
 func (a api) runReport(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	// 查询同时约束会话与运行：URL 中的编号必须互相匹配。
@@ -158,9 +156,8 @@ type scanDetail struct {
 }
 
 func (a api) scanDetails(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -300,9 +297,8 @@ func (a api) workItemDetails(c *gin.Context) {
 }
 
 func (a api) agentPlan(c *gin.Context) {
-	scanID, runID := c.Param("id"), c.Param("run_id")
-	if !validUUID(scanID) || !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_identity", "会话和运行编号须为 UUID")
+	scanID, runID, ok := scanRunIDParams(c, "invalid_run_identity", "会话和运行编号须为 UUID")
+	if !ok {
 		return
 	}
 	assignments, err := a.svc.Store.AgentPlan(c.Request.Context(), scanID, runID)

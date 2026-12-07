@@ -10,9 +10,7 @@ import (
 // TestTaskLifecycleIntegration 在真实 PostgreSQL 上验证 Task 的状态流转与
 // 状态守卫：importing → ready/failed 单向流转，重复提交被拒绝。
 func TestTaskLifecycleIntegration(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	st := &Store{pool: pool}
+	st := newTestStore(t)
 	ctx := context.Background()
 
 	t.Run("create starts importing", func(t *testing.T) {

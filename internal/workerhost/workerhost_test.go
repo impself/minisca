@@ -11,8 +11,15 @@ import (
 	"time"
 )
 
-// errors_Is 包装 errors.Is 便于多目标判断。
-func errors_Is(err error, target error) bool { return errors.Is(err, target) }
+// errorsIsAny 判断 err 是否属于任一目标错误类型。
+func errorsIsAny(err error, targets ...error) bool {
+	for _, target := range targets {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
 
 // protocolProbe 是真实 Python 进程的协议探针脚本：按 stdin 指令回放
 // 各类协议违规（无效 JSON、未知类型、超限行）。测的是协议处理路径，
@@ -114,7 +121,7 @@ func TestWriteErrorFormat(t *testing.T) {
 	if out["code"] != "unknown_type" || out["type"] != "error" || out["request_id"] != "rid-1" {
 		t.Fatalf("错误输出不符：%v", out)
 	}
-	if out["protocol_version"] != ProtocolVersion {
+	if out["protocol_version"] != protocolVersion {
 		t.Fatalf("协议版本缺失：%v", out["protocol_version"])
 	}
 }
@@ -125,12 +132,14 @@ func TestBadJSONEndsStream(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { _ = h.Kill() })
-	_, err = h.Request("tool.request", map[string]any{"tool": "tree"})
-	// 无效 JSON 无法关联应答：请求超时或进程退出，二者都是明确失败。
+	_, err = h.roundTrip(t.Context(), map[string]any{
+		"protocol_version": protocolVersion, "type": "tool.request", "request_id": newRequestID(), "tool": "tree",
+	}, 10*time.Second)
+	// 无效 JSON 无法关联应答：协议违规、请求超时或进程退出，都是明确失败。
 	if err == nil {
 		t.Fatal("无效 JSON 应导致明确失败")
 	}
-	if !errorsIsAny(err, ErrTimeout, ErrNotRunning) {
+	if !errorsIsAny(err, errProtocol, errTimeout, errNotRunning) {
 		t.Fatalf("失败类型不符: %v", err)
 	}
 }
@@ -141,11 +150,13 @@ func TestOversizeLineEndsStream(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { _ = h.Kill() })
-	_, err = h.Request("tool.request", map[string]any{"tool": "tree"})
+	_, err = h.roundTrip(t.Context(), map[string]any{
+		"protocol_version": protocolVersion, "type": "tool.request", "request_id": newRequestID(), "tool": "tree",
+	}, 10*time.Second)
 	if err == nil {
 		t.Fatal("超限行应导致明确失败")
 	}
-	if !errorsIsAny(err, ErrTimeout, ErrNotRunning) {
+	if !errorsIsAny(err, errProtocol, errTimeout, errNotRunning) {
 		t.Fatalf("失败类型不符: %v", err)
 	}
 }
@@ -159,7 +170,9 @@ func TestTimeoutReapsProcessTree(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = h.Kill() })
 
-	reply, err := h.Request("tool.request", map[string]any{"tool": "spawn"})
+	reply, err := h.roundTrip(t.Context(), map[string]any{
+		"protocol_version": protocolVersion, "type": "tool.request", "request_id": newRequestID(), "tool": "spawn",
+	}, 10*time.Second)
 	if err != nil {
 		t.Fatalf("spawn request: %v", err)
 	}
@@ -196,13 +209,4 @@ func TestTimeoutReapsProcessTree(t *testing.T) {
 	}
 	t.Fatalf("process leak after timeout: parent(%d) alive=%v, child(%d) alive=%v",
 		parentPID, processAlive(parentPID), childPID, processAlive(childPID))
-}
-
-func errorsIsAny(err error, targets ...error) bool {
-	for _, target := range targets {
-		if errors_Is(err, target) {
-			return true
-		}
-	}
-	return false
 }

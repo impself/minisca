@@ -1,8 +1,9 @@
 import { useRef, type ComponentRef, type KeyboardEvent } from 'react';
-import { Input, Tooltip } from 'antd';
+import { Input } from 'antd';
 import { ArrowUpOutlined } from '@ant-design/icons';
 import { appendPromptTemplate, type PromptTemplate } from '../promptTemplates';
 import { PromptTemplatePicker } from './PromptTemplatePicker';
+import { ComposerCharCount, ComposerShortcutHint, ComposerStopButton } from './ComposerControls';
 import type { SendKey } from './SettingsPanel';
 
 interface AgentComposerProps {
@@ -42,22 +43,16 @@ export function AgentComposer({
           textareaRef.current?.focus();
         }} />
         <span className="ms-composer-spacer" />
-        {draft.length > 0 && (
-          <span className="ms-char-count ms-mono" aria-label={`已输入 ${draft.length} 字`}>{draft.length} 字</span>
-        )}
+        {draft.length > 0 && <ComposerCharCount count={draft.length} />}
         {sending ? (
-          <Tooltip title="停止生成，已生成的内容会保留" placement="top">
-            <button
-              type="button"
-              className="ms-composer-stop"
-              aria-label="停止生成"
-              disabled={stopping}
-              onClick={onStop}
-            >
-              <span className="ms-composer-stop-sq" aria-hidden="true" />
-              <span>{stopping ? '停止中…' : '停止'}</span>
-            </button>
-          </Tooltip>
+          <ComposerStopButton
+            label="停止"
+            busyLabel="停止中…"
+            tooltip="停止生成，已生成的内容会保留"
+            ariaLabel="停止生成"
+            disabled={stopping}
+            onClick={onStop}
+          />
         ) : (
           <button
             type="button"
@@ -70,9 +65,7 @@ export function AgentComposer({
           </button>
         )}
       </div>
-      <div className="ms-composer-bottom">
-        {sendKey === 'enter' ? 'Enter 发送 · Shift + Enter 换行' : 'Ctrl / ⌘ + Enter 发送 · Enter 换行'}
-      </div>
+      <ComposerShortcutHint sendKey={sendKey} />
     </div>
   );
 }

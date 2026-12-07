@@ -5,11 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrTaskNotFound 表示查询的 Task 不存在。CLI 层用它给出面向用户的提示，
@@ -118,8 +116,7 @@ func (s *Store) CreateTask(ctx context.Context, input TaskInput) (Task, error) {
 		input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending, input.ProjectID,
 	)
 	task, err := scanTask(row)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if isUniqueViolation(err) {
 		return Task{}, fmt.Errorf("%w: %s", ErrDuplicateTaskKey, *input.IdempotencyKey)
 	}
 	if err != nil {
@@ -277,24 +274,14 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 	args := []any{limit, offset}
 	like := "TRUE"
 	if query != "" {
-		// 转义 LIKE 通配符，搜索词按字面匹配。
-		escaped := strings.ReplaceAll(query, `\`, `\\`)
-		escaped = strings.ReplaceAll(escaped, `%`, `\%`)
-		escaped = strings.ReplaceAll(escaped, `_`, `\_`)
-		args = append(args, "%"+escaped+"%")
 		// ILIKE 参数需要显式类型（42P18）；count 与取页的参数编号不同，
-		// 由 filter 分别生成。
+		// 由 likeFilter 分别代入。
+		args = append(args, likePattern(query))
 		like = "goal ILIKE $%d::text ESCAPE '\\'"
-	}
-	filter := func(first int) string {
-		if like == "TRUE" {
-			return "TRUE"
-		}
-		return fmt.Sprintf(like, first)
 	}
 	var total int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*) FROM tasks WHERE `+filter(1), args[2:]...).Scan(&total); err != nil {
+		`SELECT count(*) FROM tasks WHERE `+likeFilter(like, 1), args[2:]...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count tasks: %w", err)
 	}
 	if offset >= total {
@@ -322,7 +309,7 @@ func (s *Store) ListTasksPage(ctx context.Context, limit, offset int, query stri
 			ORDER BY r.started_at DESC, r.id DESC
 			LIMIT 1
 		 ) lr ON TRUE
-		 WHERE `+filter(3)+`
+		 WHERE `+likeFilter(like, 3)+`
 		 ORDER BY t.created_at DESC, t.id DESC LIMIT $1 OFFSET $2`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list tasks page: %w", err)

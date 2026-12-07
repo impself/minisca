@@ -8,7 +8,7 @@ class ContextSelectorTest(unittest.TestCase):
         spans = [
             {"path": "a.go", "start": 10, "end": 20, "role": "primary", "evidence_id": "e1"},
             {"path": "a.go", "start": 18, "end": 30, "role": "primary", "evidence_id": "e2"},
-            {"path": "a.go", "start": 33, "end": 40, "role": "primary", "evidence_id": "e3"},
+            {"path": "a.go", "start": 31, "end": 40, "role": "primary", "evidence_id": "e3"},
             {"path": "a.go", "start": 60, "end": 70, "role": "auxiliary", "evidence_id": "e4"},
             {"path": "secret.go", "start": 1, "end": 10, "role": "denied", "evidence_id": "bad"},
         ]
@@ -18,6 +18,19 @@ class ContextSelectorTest(unittest.TestCase):
         self.assertEqual((merged[0]["start"], merged[0]["end"]), (10, 40))
         self.assertEqual(merged[0]["evidence_ids"], ["e1", "e2", "e3"])
         self.assertEqual((merged[1]["start"], merged[1]["end"]), (60, 70))
+
+    def test_select_materials_keeps_unread_lines_out_of_the_read_inventory(self):
+        result = select_materials(
+            "核对源码声明",
+            current_round=2,
+            read_spans=[
+                {"path": "main.go", "start": 1, "end": 2, "role": "primary", "evidence_id": "e1"},
+                {"path": "main.go", "start": 4, "end": 5, "role": "primary", "evidence_id": "e2"},
+                {"path": "main.go", "start": 6, "end": 7, "role": "primary", "evidence_id": "e3"},
+            ],
+            log_entries=[],
+        )
+        self.assertIn("main.go:1-2; main.go:4-7", result["materials"])
 
     def test_select_materials_prioritizes_definitions_and_records_omitted_refs(self):
         long_other = "semgrep（semgrep@1.171.0, minisca-semgrep-v2.0）:\n" + ("hit\n" * 600)

@@ -25,9 +25,8 @@ const (
 // 较大值后续传。连接保持打开（心跳维持），由页面在终态后主动关闭；
 // 连接断开不影响后台状态。
 func (a api) scanEvents(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	after, ok := sseCursor(c)

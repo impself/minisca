@@ -256,28 +256,8 @@ func TestFaultS11CrashBeforeDispatch(t *testing.T) {
 		t.Fatalf("恢复后不应残留未派发 outbox 事件，实际 %d", undispatchedOutbox)
 	}
 
-	var finishedTotal int
-	var finishedStatus string
-	if err := f.pool.QueryRow(ctx,
-		`SELECT count(*), COALESCE(min(payload->>'status'), '')
-		 FROM scan_events WHERE scan_id = $1::uuid AND type = 'run.finished' AND payload->>'run_id' = $2`,
-		run.ScanID, run.RunID).Scan(&finishedTotal, &finishedStatus); err != nil {
-		t.Fatal(err)
-	}
-	if finishedTotal != 1 || finishedStatus != "completed" {
-		t.Fatalf("期望唯一 run.finished(completed)，实际 total=%d status=%q", finishedTotal, finishedStatus)
-	}
-
-	var conflicts, reclaims int64
-	if err := f.pool.QueryRow(ctx,
-		`SELECT COALESCE(sum(total) FILTER (WHERE name = 'effect_conflicts'), 0),
-		        COALESCE(sum(total) FILTER (WHERE name = 'lease_reclaims'), 0)
-		 FROM scanflow_work_counters`).Scan(&conflicts, &reclaims); err != nil {
-		t.Fatal(err)
-	}
-	if conflicts != 0 || reclaims != 0 {
-		t.Fatalf("期望 conflicts=0 reclaims=0，实际 conflicts=%d reclaims=%d", conflicts, reclaims)
-	}
+	assertRunFinishedOnce(t, f, run, "期望唯一 run.finished(completed)，实际 total=%d status=%q")
+	assertWorkCountersZero(t, f)
 
 	t.Logf("S11 recovery: outbox_dispatched=%s run_completed=%s",
 		outboxRecoveredAt.Sub(recoverStart).Round(time.Millisecond),

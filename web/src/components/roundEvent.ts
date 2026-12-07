@@ -1,17 +1,3 @@
-export const roundStatusLabels: Record<string, string> = {
-  ok: '进行中',
-  denied: '已中止',
-  format_error: '输出异常',
-  concluded: '已完成',
-  rounds_exhausted: '已达轮次上限',
-};
-
-export const roundRoleLabels: Record<string, string> = {
-  planner: '规划',
-  worker: '调查',
-  verifier: '独立复核',
-};
-
 export const roundErrorLabels: Record<string, string> = {
   send_failed: '网络发送异常，本次调用结果未知',
   budget_exhausted: '已达到本次运行的调用或 Token 预算上限',

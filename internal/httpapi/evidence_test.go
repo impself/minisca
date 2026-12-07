@@ -18,7 +18,7 @@ import (
 func TestEvidenceEndpointIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "证据回查", true)
+	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "证据回查", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
@@ -79,7 +79,7 @@ func TestEvidenceEndpointIntegration(t *testing.T) {
 		// 证据按快照内容摘要归属：内容相同的会话共享同一快照身份（合法），
 		// 这里用不同内容构造真正的跨快照场景。
 		other := writeSourceZip(t, "main.go", "package main\n// different\n")
-		code, body := postUpload(t, r, "other.zip", readFile(t, other), "另一个快照", true)
+		code, body := postUpload(t, r, "other.zip", readFile(t, other), "另一个快照", true, "")
 		if code != http.StatusAccepted {
 			t.Fatalf("第二次上传失败: %d %s", code, body)
 		}

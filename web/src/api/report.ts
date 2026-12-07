@@ -137,7 +137,7 @@ interface ReportFindingEvidence {
 
 export interface ReportCandidate extends ReportFindingEvidence {
   title: string;
-  location: { path: string; start: number; end: number };
+  location: AttackSurfaceLocation;
   description?: string;
   poc?: string;
   verification?: string;

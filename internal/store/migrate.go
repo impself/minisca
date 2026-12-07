@@ -33,6 +33,26 @@ type migration struct {
 	Checksum string
 }
 
+func (m migration) matchesChecksum(applied string) bool {
+	if m.Checksum == applied {
+		return true
+	}
+
+	// 015 和 016 曾以 LF 和 CRLF 发布，仅将已发布文件的两个校验值视为等同。
+	var lf, crlf string
+	switch m.Version {
+	case 15:
+		lf = "61ec2fc93f8d4bc37bbf142099ed1ecdaf0660d3db1a94ce689193c1aa799667"
+		crlf = "6ae93b8b5b27aba195b70ae7229e1f649d53839ce2d9b6f6970e52bc4d50c734"
+	case 16:
+		lf = "b80688d78a177c36a7e84cb8c8f56144c64a3845ac9f754293a38e985cf743d6"
+		crlf = "96bc3d1c4c9b3aa1f11b804bea22a7280f7992323ad639543426b485278f6b3c"
+	default:
+		return false
+	}
+	return (m.Checksum == lf && applied == crlf) || (m.Checksum == crlf && applied == lf)
+}
+
 // loadMigrations 读取形如 NNN_name.sql 的迁移文件，按版本升序返回，
 // 拒绝重复版本号与非法命名。
 func loadMigrations(fsys fs.FS) ([]migration, error) {
@@ -150,7 +170,7 @@ func migrate(ctx context.Context, pool *pgxpool.Pool, ms []migration) ([]migrati
 		if !ok {
 			return nil, fmt.Errorf("applied migration %d missing from binary; refusing to continue", v)
 		}
-		if m.Checksum != applied[v] {
+		if !m.matchesChecksum(applied[v]) {
 			return nil, fmt.Errorf("migration %03d_%s changed after being applied; refusing to run", v, m.Name)
 		}
 	}

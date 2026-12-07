@@ -77,6 +77,52 @@ func TestEmbeddedMigrationChecksums(t *testing.T) {
 	}
 }
 
+func TestMigratePublishedLineEndings(t *testing.T) {
+	pool := newSchemaPool(t)
+	migrations, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const agentSessions = "migrations/015_agent_sessions.sql"
+	lfFiles := make(map[string]string, 2)
+	for _, path := range []string{agentSessions, "migrations/016_projects_model_profiles.sql"} {
+		sql, err := fs.ReadFile(migrationFS, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lfFiles[path] = strings.ReplaceAll(string(sql), "\r\n", "\n")
+	}
+	lfMigrations, err := loadMigrations(writeMigrations(t, lfFiles))
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := slices.Clone(migrations)
+	for _, m := range lfMigrations {
+		i := slices.IndexFunc(previous, func(candidate migration) bool { return candidate.Version == m.Version })
+		previous[i] = m
+	}
+	if _, err := migrate(t.Context(), pool, previous); err != nil {
+		t.Fatalf("apply published LF migrations: %v", err)
+	}
+	store := Store{pool: pool}
+	if applied, err := store.Migrate(t.Context()); err != nil || len(applied) != 0 {
+		t.Fatalf("check published migrations without reapplying: applied=%d err=%v", len(applied), err)
+	}
+
+	changed, err := loadMigrations(writeMigrations(t, map[string]string{
+		agentSessions: strings.Replace(lfFiles[agentSessions], "title      TEXT", "title      VARCHAR(30)", 1),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(previous, func(m migration) bool { return m.Version == changed[0].Version })
+	previous[i] = changed[0]
+	if _, err := migrate(t.Context(), pool, previous); err == nil || !strings.Contains(err.Error(), "migration 015_agent_sessions changed after being applied") {
+		t.Fatalf("want migration 015 checksum mismatch after SQL edit, got %v", err)
+	}
+}
+
 func writeMigrations(t *testing.T, files map[string]string) fs.FS {
 	t.Helper()
 	dir := t.TempDir()

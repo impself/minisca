@@ -3,7 +3,6 @@ package scanflow_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,129 +10,6 @@ import (
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/jackc/pgx/v5"
 )
-
-// longLease 足够覆盖一次测试的执行时间。
-const longLease = time.Hour
-
-// toVerifies 中调查项提交的生效记录编号与结果。重放必须使用完全相同的字节。
-const invEffectID = "inv-1:1"
-
-var invResult = []byte(`{"candidates":[1,2,3]}`)
-
-// finishPlan 让 plan 经真实的领取与生效完成，并展开 n 段调查。
-func (f fixture) finishPlan(t *testing.T, run scanflow.Run, n int) {
-	t.Helper()
-	ctx := t.Context()
-	plan := f.load(t, run).items["plan"]
-	lease, err := f.svc.Claim(ctx, plan.id, 1, "worker-plan", longLease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = f.svc.CommitEffect(ctx, lease, "plan:1", []byte(`{"questions":["q1"]}`), func(ctx context.Context, tx pgx.Tx) error {
-		return scanflow.ExpandPlan(ctx, tx, run, investigates(n))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-// toVerifies 准备一条走到复核阶段的运行：plan 与调查都经真实的领取与生效完成，调查
-// 产生 n 个候选，n 个复核项均为 ready。返回复核项的工作项编号与调查项的领取凭证。
-func (f fixture) toVerifies(t *testing.T, n int) (scanflow.Run, []string, scanflow.Lease) {
-	t.Helper()
-	ctx := t.Context()
-	run := f.startRun(t)
-	f.finishPlan(t, run, 1)
-	inv := f.load(t, run).items["inv-1"]
-	lease, err := f.svc.Claim(ctx, inv.id, 1, "worker-inv", longLease)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, err = f.svc.CommitEffect(ctx, lease, invEffectID, invResult, func(ctx context.Context, tx pgx.Tx) error {
-		return scanflow.ExpandInvestigate(ctx, tx, run, "inv-1", payloads(n))
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := f.load(t, run)
-	ids := make([]string, n)
-	for i := range n {
-		ids[i] = g.items[fmt.Sprintf("inv-1/V-C%d", i+1)].id
-	}
-	return run, ids, lease
-}
-
-func (f fixture) itemStatus(t *testing.T, id string) string {
-	t.Helper()
-	var status string
-	if err := f.pool.QueryRow(t.Context(), `SELECT status FROM work_items WHERE id = $1::uuid`, id).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	return status
-}
-
-// expireLease 把工作项的租约截止时间设为它最近一次被领取的时间，表示领取后租约已到期。
-// 不依赖计时。真实运行中执行方先收到消息才去领取，所以这个时间一定晚于之前消息的派发时间。
-func (f fixture) expireLease(t *testing.T, workID string) {
-	t.Helper()
-	if _, err := f.pool.Exec(t.Context(),
-		`UPDATE work_items SET lease_until = updated_at WHERE id = $1::uuid`, workID); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func (f fixture) effectCount(t *testing.T, workID string) int {
-	t.Helper()
-	var n int
-	if err := f.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM work_effects WHERE work_id = $1::uuid`, workID).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// runState 是运行的当前状态与 run.finished 事件数。事件的运行编号保存在 payload 中。
-type runState struct {
-	status, failure, control, report string
-	finished                         bool
-	finishedEvents                   int
-}
-
-func (f fixture) runState(t *testing.T, run scanflow.Run) runState {
-	t.Helper()
-	var s runState
-	if err := f.pool.QueryRow(t.Context(),
-		`SELECT status, COALESCE(failure, ''), control_state, COALESCE(report::text, ''),
-		   finished_at IS NOT NULL,
-		   (SELECT count(*) FROM scan_events
-		    WHERE scan_id = $1::uuid AND type = 'run.finished' AND payload->>'run_id' = $2)
-		 FROM review_runs WHERE id = $2::uuid`, run.ScanID, run.RunID,
-	).Scan(&s.status, &s.failure, &s.control, &s.report, &s.finished, &s.finishedEvents); err != nil {
-		t.Fatal(err)
-	}
-	return s
-}
-
-// assertRunEndedBy 断言运行已因 workKey 最终失败而结束：汇总项为 skipped 并记录该工作项，
-// 没有汇总的派发事件，运行 failed 且 control_state 不变，只有一条 run.finished。
-func (f fixture) assertRunEndedBy(t *testing.T, run scanflow.Run, workKey string) {
-	t.Helper()
-	g := f.load(t, run)
-	final := g.items["finalize"]
-	if final.status != "skipped" || !strings.Contains(final.result, workKey) {
-		t.Errorf("汇总项应因 %s 被跳过并记录该工作项，实际 status=%s result=%s", workKey, final.status, final.result)
-	}
-	if n := g.outbox["finalize"]; n != 0 {
-		t.Errorf("汇总项不应有派发事件，实际 %d 条", n)
-	}
-	state := f.runState(t, run)
-	if state.status != "failed" || !state.finished || state.finishedEvents != 1 || state.control != "active" {
-		t.Errorf("运行应 failed、只有一条 run.finished 且 control_state 不变，实际 %+v", state)
-	}
-	if !strings.Contains(state.failure, workKey) {
-		t.Errorf("运行的 failure 应包含失败的 work_key %s，实际 %q", workKey, state.failure)
-	}
-}
 
 // TestClaim 领取与租约：租约未过期或代次不符时不能领取；租约过期后重新领取会递增
 // fencing_token 与 attempt，旧领取不能再续租；运行已结束时，同代仍为 ready 的工作项

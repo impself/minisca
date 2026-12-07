@@ -8,13 +8,9 @@ import { MsLoader } from './MsLoader';
 import { AgentRunRoles, workRoles } from './AgentWorkResults';
 import type { CodeInspectionTarget } from './ReportView';
 import { StatusChip } from './StatusChip';
-import {
-  WorkItemDag,
-  WorkItemInspector,
-  effectiveWorkStatus,
-  formatWorkDuration,
-  stageOrder,
-} from './WorkItemDag';
+import { WorkItemDag } from './WorkItemDag';
+import { WorkItemInspector } from './WorkItemInspector';
+import { effectiveWorkStatus, formatWorkDuration, stageOrder } from './workItemView';
 import './ExecutionTimeline.css';
 
 const roleLabels: Record<string, string> = {

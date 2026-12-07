@@ -1,0 +1,337 @@
+/* ── 报告展示（清单模式正文）────────────────── */
+
+.ms-report {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+
+.ms-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-candidate {
+  padding: 12px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.ms-candidate-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-candidate-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 4px;
+}
+
+.ms-ref-link {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text);
+  cursor: pointer;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  transition: border-color 150ms ease;
+}
+
+.ms-ref-link:hover:not(:disabled) {
+  border-color: var(--ms-accent);
+}
+
+.ms-ref-plain {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-candidate-text {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.ms-field-key {
+  flex: none;
+  margin-right: 8px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ant-color-fill-tertiary);
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0 0;
+  padding: 8px 8px 8px 0;
+  border-left: 2px solid var(--ms-border-strong);
+  list-style: none;
+}
+
+.ms-trace-node {
+  position: relative;
+  padding-left: 14px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-trace-node::before {
+  content: '';
+  position: absolute;
+  left: -5px;
+  top: 0.6em;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--ms-accent);
+  border-radius: 50%;
+  background: var(--ms-surface);
+}
+
+.ms-excluded-list,
+.ms-open-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.ms-excluded-list li,
+.ms-open-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.7;
+}
+
+.ms-excluded-entry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-coverage {
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+/* 覆盖分布迷你图：颜色编码读取状态，缝隙用背景色描边形成 */
+.ms-coverage-map-wrap {
+  padding: 12px 12px 8px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-coverage-map {
+  display: block;
+  width: 100%;
+  height: 128px;
+}
+
+.ms-coverage-map rect {
+  stroke: var(--ms-app-bg);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.ms-coverage-map .ms-cov-full {
+  fill: color-mix(in srgb, var(--ms-accent) 55%, transparent);
+}
+
+.ms-coverage-map .ms-cov-partial {
+  fill: color-mix(in srgb, var(--ms-accent) 26%, transparent);
+}
+
+.ms-coverage-map .ms-cov-unread {
+  fill: var(--ant-color-fill-tertiary);
+}
+
+.ms-coverage-map .ms-cov-denied {
+  fill: var(--ant-color-fill-quaternary);
+  stroke-dasharray: 3 2;
+}
+
+.ms-coverage-map .ms-cov-candidate {
+  fill: var(--ms-error-text);
+}
+
+.ms-coverage-legend {
+  display: flex;
+  gap: 12px;
+  padding-top: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-coverage-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-radius: 2px;
+  vertical-align: -1px;
+}
+
+.ms-coverage-legend .ms-cov-full {
+  background: color-mix(in srgb, var(--ms-accent) 55%, transparent);
+}
+
+.ms-coverage-legend .ms-cov-partial {
+  background: color-mix(in srgb, var(--ms-accent) 26%, transparent);
+}
+
+.ms-coverage-legend .ms-cov-unread {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.ms-coverage-legend .ms-cov-candidate-dot {
+  border-radius: 50%;
+  background: var(--ms-error-text);
+}
+
+.ms-coverage-body {
+  max-height: 200px;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ms-evidence-code {
+  max-height: 65vh;
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  overflow: auto;
+  background: var(--ms-code-body-bg);
+  color: var(--ms-code-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ms-evidence-line {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 8px;
+}
+
+.ms-evidence-line--selected {
+  background: color-mix(in srgb, var(--ms-focus-ring) 20%, transparent);
+  box-shadow: inset 2px 0 var(--ms-focus-ring);
+}
+
+/* ── 报告顶栏 ─────────────────────────────────── */
+
+.ms-report-topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-report-topbar-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-report-goal {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ms-report-id {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-report-topbar-status {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+@media (max-width: 1440px) {
+  .ms-report-goal {
+    max-width: 200px;
+  }
+}
+
+@media (max-width: 1100px) {
+  .ms-report-topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+  }
+
+  .ms-report-topbar-main {
+    flex-basis: 100%;
+  }
+}
+

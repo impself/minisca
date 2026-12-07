@@ -1,0 +1,368 @@
+package app
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
+)
+
+// MaxSkillsPerRun 单次审查允许选用的技能数上限。
+const MaxSkillsPerRun = 3
+
+// ErrSkillPayload 表示选用的技能不存在或总量超限。
+var ErrSkillPayload = errors.New("invalid skill selection")
+
+func (s *Service) prepareReviewInput(ctx context.Context, input store.ReviewRunInput, skillIDs []string) (store.ReviewRunInput, error) {
+	if len(skillIDs) == 0 {
+		return input, nil
+	}
+	if len(skillIDs) > MaxSkillsPerRun {
+		return input, fmt.Errorf("%w: 最多选用 %d 个技能", ErrSkillPayload, MaxSkillsPerRun)
+	}
+	skills, err := s.Store.ReviewSkills(ctx, skillIDs)
+	if err != nil {
+		return input, fmt.Errorf("%w: %v", ErrSkillPayload, err)
+	}
+	var b strings.Builder
+	b.WriteString(input.ComposedGoal)
+	for _, skill := range skills {
+		input.SkillVersionIDs = append(input.SkillVersionIDs, skill.VersionID)
+		b.WriteString("\n\n[技能 · ")
+		b.WriteString(skill.Title)
+		b.WriteString("]\n")
+		b.WriteString(skill.SkillMD)
+		if len(skill.Files) > 0 {
+			b.WriteString("\n\n该技能附带只读参考文件（可使用 skill_read 工具按需查阅，不执行脚本；skill_id=")
+			b.WriteString(skill.ID)
+			b.WriteString("）：\n")
+			for _, f := range skill.Files {
+				fmt.Fprintf(&b, "- %s (%d bytes)\n", f.Path, f.SizeBytes)
+			}
+		}
+	}
+	if b.Len() > 120_000 {
+		return input, fmt.Errorf("%w: 技能指令总量超出执行目标上限", ErrSkillPayload)
+	}
+	input.ComposedGoal = b.String()
+	return input, nil
+}
+
+// ErrTaskNotReady 表示任务的源码尚未就绪，不能发起新运行。
+var ErrTaskNotReady = errors.New("task not ready")
+
+// ErrRunInProgress 表示该任务已有进行中或暂停待确认的运行，需处理完毕后再发起。
+var ErrRunInProgress = errors.New("run already in progress")
+
+// ErrRunNotPaused 表示目标运行当前未处于暂停状态。
+var ErrRunNotPaused = errors.New("run is not paused")
+
+// ErrCheckpointMissing 表示暂停的运行缺少可恢复的检查点。
+var ErrCheckpointMissing = errors.New("checkpoint missing")
+
+// autoExecute 在导入完成后自动创建运行并执行（未配置模型时请求按无
+// 发送资格登记，报告如实记录）。失败不回滚导入，运行状态由终态事务
+// 记录为 failed。
+func (s *Service) autoExecute(input store.ReviewRunInput) {
+	taskID := input.TaskID
+	_, modelName, _, _ := s.resolveScanLLM(context.Background())
+	if s.scanFlow {
+		input.Model = cmp.Or(modelName, "scanflow-review")
+		if _, err := s.StartScanFlowReview(context.Background(), input); err != nil {
+			log.Printf("auto execute (scanflow): create run of task %s: %v", taskID, err)
+			if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
+				log.Printf("auto execute (scanflow): record startup failure for %s: %v", taskID, saveErr)
+			}
+		}
+		return
+	}
+	input.Model = cmp.Or(modelName, "auto-run")
+	runID, err := s.Store.StartReviewWithBudget(context.Background(), input)
+	if err != nil {
+		log.Printf("auto execute: create run of task %s: %v", taskID, err)
+		if saveErr := s.Store.FailPendingScan(context.Background(), taskID, "未能启动审查"); saveErr != nil {
+			log.Printf("auto execute: record startup failure for %s: %v", taskID, saveErr)
+		}
+		return
+	}
+	s.executeRun(taskID, input.ComposedGoal, runID, RunOptions{})
+}
+
+type FollowUpInput struct {
+	Focus           string
+	SkillIDs        []string
+	IdempotencyKey  string
+	CarryContext    bool
+	BusinessContext *store.BusinessContext
+}
+
+type FollowUpRun struct {
+	ID            string
+	Reused        bool
+	Goal          string
+	PriorFindings string
+}
+
+func (s *Service) StartFollowUpRun(ctx context.Context, taskID string, input FollowUpInput) (FollowUpRun, error) {
+	run, err := s.CreateFollowUpRun(ctx, taskID, input)
+	if err != nil || run.Reused || s.scanFlow {
+		return run, err
+	}
+	s.goRun(func() {
+		s.executeRun(taskID, run.Goal, run.ID, RunOptions{
+			PriorFindings:   run.PriorFindings,
+			BusinessContext: input.BusinessContext,
+		})
+	})
+	return run, nil
+}
+
+func (s *Service) CreateFollowUpRun(ctx context.Context, taskID string, request FollowUpInput) (FollowUpRun, error) {
+	task, err := s.Store.GetTask(ctx, taskID)
+	if err != nil {
+		return FollowUpRun{}, err
+	}
+	if task.ImportStatus != "ready" || task.SourceDigest == nil {
+		return FollowUpRun{}, ErrTaskNotReady
+	}
+	digest := followUpDigest(request, *task.SourceDigest)
+	idemKey := request.IdempotencyKey
+	if idemKey != "" {
+		runID, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
+		if gerr != nil && !errors.Is(gerr, store.ErrRunNotFound) {
+			return FollowUpRun{}, gerr
+		}
+		if gerr == nil {
+			if bound != digest {
+				return FollowUpRun{}, ErrIdempotencyConflict
+			}
+			return FollowUpRun{ID: runID, Reused: true}, nil
+		}
+	}
+	if _, err := s.readyTaskFiles(task); err != nil {
+		return FollowUpRun{}, err
+	}
+	base := task.Goal
+	if request.Focus != "" {
+		base += "\n本次重点：" + request.Focus
+	}
+	input, err := s.prepareReviewInput(ctx, store.ReviewRunInput{
+		TaskID: taskID, SnapshotDigest: *task.SourceDigest, Focus: request.Focus, ComposedGoal: base,
+		Idempotency:     store.RunIdempotency{Key: idemKey, ContentDigest: digest},
+		BusinessContext: request.BusinessContext,
+	}, request.SkillIDs)
+	if err != nil {
+		return FollowUpRun{}, err
+	}
+	runs, err := s.Store.TaskRuns(ctx, taskID)
+	if err != nil {
+		return FollowUpRun{}, err
+	}
+	for _, r := range runs {
+		if r.Status == "running" || r.Status == "paused" {
+			return FollowUpRun{}, ErrRunInProgress
+		}
+	}
+	parent := ""
+	if request.BusinessContext != nil {
+		for _, r := range runs {
+			if r.Status == "completed" && r.BusinessContext == nil {
+				parent = r.ID
+				break
+			}
+		}
+		if parent == "" {
+			return FollowUpRun{}, ErrBusinessParentRequired
+		}
+	} else if len(runs) > 0 {
+		parent = runs[0].ID
+	}
+	prior := ""
+	if request.CarryContext {
+		// 取最近一次已完成运行：中止或暂停的运行没有形成结论，不带。
+		for _, r := range runs {
+			if r.Status != "completed" || r.BusinessContext != nil {
+				continue
+			}
+			if prior, err = s.priorRunFindings(ctx, taskID, r.ID); err != nil {
+				return FollowUpRun{}, err
+			}
+			break
+		}
+	}
+	_, modelName, _, _ := s.resolveScanLLM(ctx)
+	input.Model, input.ParentRunID, input.PriorFindings = cmp.Or(modelName, "follow-up"), parent, prior
+	var runID string
+	if s.scanFlow {
+		runID, err = s.StartScanFlowReview(ctx, input)
+	} else {
+		runID, err = s.Store.StartReviewWithBudget(ctx, input)
+	}
+	if errors.Is(err, store.ErrDuplicateRunKey) {
+		// 并发窗口：同键插入已由另一请求完成，重查取回。
+		existing, bound, gerr := s.Store.RunByKey(ctx, taskID, idemKey)
+		if gerr != nil {
+			return FollowUpRun{}, gerr
+		}
+		if bound != digest {
+			return FollowUpRun{}, ErrIdempotencyConflict
+		}
+		return FollowUpRun{ID: existing, Reused: true}, nil
+	}
+	if errors.Is(err, store.ErrRunAlreadyRunning) {
+		return FollowUpRun{}, ErrRunInProgress
+	}
+	if err != nil {
+		return FollowUpRun{}, err
+	}
+	return FollowUpRun{ID: runID, Goal: input.ComposedGoal, PriorFindings: prior}, nil
+}
+
+// followUpDigest 汇总一次续审提交的内容：重点原文、技能序列（顺序参与
+// 组合目标）、快照摘要、预算上限与是否带入上一轮线索。同键不同摘要即
+// 不同的提交内容。
+func followUpDigest(input FollowUpInput, snapshotDigest string) string {
+	h := sha256.New()
+	h.Write([]byte(input.Focus))
+	h.Write([]byte{0})
+	for _, id := range input.SkillIDs {
+		h.Write([]byte(id))
+		h.Write([]byte{0})
+	}
+	h.Write([]byte(snapshotDigest))
+	if input.CarryContext {
+		h.Write([]byte("carry"))
+	}
+	if input.BusinessContext != nil {
+		h.Write([]byte("\x00business_context:" + input.BusinessContext.SHA256))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// executeRun 以 WorkerHost 执行一次已创建的运行；goal 是完整执行目标。
+// 独立超时上下文：不随请求生命周期取消，页面关闭不影响后台执行。
+// executeRun 以独立超时上下文执行后台审查，不随请求取消而中断。
+func (s *Service) executeRun(taskID, goal, runID string, opts RunOptions) {
+	// 有模型时不设单次超时与会话总超时限制，避免长思维链被中途打断，仅由手动中止控制。
+	requestTimeout := 60 * time.Second
+	var execCtx context.Context
+	var cancel context.CancelFunc
+	if client, _, _, err := s.resolveScanLLM(context.Background()); err == nil && client != nil {
+		requestTimeout = 0
+		execCtx, cancel = context.WithCancel(context.Background())
+	} else {
+		execCtx, cancel = context.WithTimeout(context.Background(), 15*time.Minute)
+	}
+	s.registerRunCancel(runID, cancel)
+	defer func() {
+		s.unregisterRunCancel(runID)
+		cancel()
+	}()
+	_, _ = s.RunAgentRunWithOptions(execCtx, DefaultPythonPath(),
+		filepath.Join(s.DataDir, "agent-work"), taskID, goal, tools.Scope{},
+		30*time.Second, requestTimeout, runID, opts)
+}
+
+// CancelRun 手动中止正在运行的审查：先保存 failed 终态并写入 run.finished 事件，
+// 再清除实时思考状态并取消本进程在途的模型请求与 Python 子进程。
+func (s *Service) CancelRun(ctx context.Context, taskID, runID string) (store.RunReportResult, error) {
+	if _, err := s.TaskDetails(ctx, taskID); err != nil {
+		return store.RunReportResult{}, err
+	}
+	run, err := s.Store.GetRun(ctx, taskID, runID)
+	if err != nil {
+		return store.RunReportResult{}, err
+	}
+	if run.Status != "running" {
+		return store.RunReportResult{}, ErrRunNotRunning
+	}
+	res, err := s.Store.CancelRunReport(ctx, taskID, runID)
+	if errors.Is(err, store.ErrRunControlConflict) {
+		return store.RunReportResult{}, ErrRunNotRunning
+	}
+	if err != nil {
+		return store.RunReportResult{}, err
+	}
+	s.clearLiveThinking(taskID, runID)
+	s.triggerRunCancel(runID)
+	return res, nil
+}
+
+// ResumeRun 从最新检查点恢复手动暂停的运行。
+func (s *Service) ResumeRun(ctx context.Context, taskID, runID string) (store.Run, error) {
+	details, err := s.TaskDetails(ctx, taskID)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if details.Task.ImportStatus != "ready" {
+		return store.Run{}, ErrTaskNotReady
+	}
+	run, err := s.Store.GetRun(ctx, taskID, runID)
+	if err != nil {
+		return store.Run{}, err
+	}
+	if run.Status != "paused" {
+		return store.Run{}, ErrRunNotPaused
+	}
+	cp, err := s.Store.LatestCheckpoint(ctx, taskID, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrEvidenceNotFound) {
+			return store.Run{}, ErrCheckpointMissing
+		}
+		return store.Run{}, err
+	}
+	updated, err := s.Store.ResumePausedRun(ctx, taskID, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrRunNotPaused) {
+			return store.Run{}, ErrRunNotPaused
+		}
+		if errors.Is(err, store.ErrRunAlreadyRunning) {
+			return store.Run{}, ErrRunInProgress
+		}
+		return store.Run{}, err
+	}
+	goal := updated.ComposedGoal
+	prior := updated.PriorFindings
+	if goal == "" {
+		goal = details.Task.Goal
+		if updated.Focus != "" {
+			goal += "\n本次重点：" + updated.Focus
+		}
+	}
+	s.goRun(func() {
+		s.executeRun(taskID, goal, runID, RunOptions{
+			ResumeCheckpoint: cp.State,
+			ResumeReport:     updated.Report,
+			PriorFindings:    prior,
+			BusinessContext:  updated.BusinessContext,
+		})
+	})
+	return updated, nil
+}
+
+// StopPausedRun 在用户决定不再追加预算时，把暂停运行保留的既有发现结束为 completed。
+func (s *Service) StopPausedRun(ctx context.Context, taskID, runID string) (store.RunReportResult, error) {
+	if _, err := s.TaskDetails(ctx, taskID); err != nil {
+		return store.RunReportResult{}, err
+	}
+	if _, err := s.Store.GetRun(ctx, taskID, runID); err != nil {
+		return store.RunReportResult{}, err
+	}
+	res, err := s.Store.FinalizePausedRun(ctx, taskID, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrRunNotPaused) {
+			return store.RunReportResult{}, ErrRunNotPaused
+		}
+		return store.RunReportResult{}, err
+	}
+	return res, nil
+}

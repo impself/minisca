@@ -5,11 +5,9 @@ import (
 	"errors"
 	"reflect"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/jackc/pgx/v5"
@@ -17,53 +15,6 @@ import (
 
 // 本文件的用例让两个事务实际重叠。它们的执行顺序靠数据库的等待状态确定，不依赖计时：
 // 发起一个事务后，等到另一个会话确实在等待锁，再让被挡住的一方继续。
-
-// lockWaiters 返回本测试的连接中正在等待锁的会话数。
-func (f fixture) lockWaiters(t *testing.T) int {
-	t.Helper()
-	var n int
-	if err := f.pool.QueryRow(t.Context(),
-		`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`,
-		f.app).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
-
-// waitForLockWaiters 等到正在等待锁的会话数等于 want。超出期限说明预期中的阻塞没有发生。
-func (f fixture) waitForLockWaiters(t *testing.T, want int) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for n := f.lockWaiters(t); n != want; n = f.lockWaiters(t) {
-		if time.Now().After(deadline) {
-			t.Fatalf("正在等待锁的会话数应为 %d，实际 %d", want, n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// holdRun 在测试自己的事务里锁住运行行，让其他事务停在锁运行行这一步，直到调用方提交。
-func (f fixture) holdRun(t *testing.T, run scanflow.Run) pgx.Tx {
-	t.Helper()
-	tx, err := f.pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(t.Context(), `SELECT 1 FROM review_runs WHERE id = $1::uuid FOR UPDATE`, run.RunID); err != nil {
-		t.Fatal(err)
-	}
-	return tx
-}
-
-// assertNoDeadlock 把数据库以死锁为由中止事务的情况单独报出来。
-func assertNoDeadlock(t *testing.T, errs ...error) {
-	t.Helper()
-	for _, err := range errs {
-		if err != nil && strings.Contains(err.Error(), "deadlock") {
-			t.Errorf("事务被数据库以死锁中止: %v", err)
-		}
-	}
-}
 
 // TestConcurrentDuplicateCommit 同一个结果的两个请求实际重叠：先到的请求停在 next 里时，
 // 后到的请求到达并被它挡住。先到的一次提交成功，后到的在等待之后读到生效记录并作为重放
@@ -251,33 +202,6 @@ func TestConcurrentFinalFailures(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// await 等待一个结果；超过期限报告失败并返回零值，避免用例卡住。
-func await[T any](t *testing.T, ch <-chan T, what string) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(10 * time.Second):
-		t.Errorf("等待%s超过 10 秒", what)
-		var zero T
-		return zero
-	}
-}
-
-// assertReplayAfterRun 断言运行结束后，对已经生效的结果再次提交仍返回原结果，不调用 next。
-func assertReplayAfterRun(t *testing.T, f fixture, lease scanflow.Lease, effectID string, result []byte) {
-	t.Helper()
-	var nextCalls atomic.Int32
-	saved, replayed, err := f.svc.CommitEffect(t.Context(), lease, effectID, result, func(ctx context.Context, tx pgx.Tx) error {
-		nextCalls.Add(1)
-		return nil
-	})
-	if !replayed || err != nil || !sameJSON(string(saved), string(result)) || nextCalls.Load() != 0 {
-		t.Errorf("运行结束后重放已生效的结果应返回原结果且不调用 next: replayed=%v saved=%s err=%v next=%d",
-			replayed, saved, err, nextCalls.Load())
 	}
 }
 

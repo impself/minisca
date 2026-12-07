@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -310,4 +311,85 @@ func writeAgentSSE(c *gin.Context, sessionID string, message store.AgentMessage)
 	}
 	_, err = c.Writer.WriteString("data: " + string(data) + "\n\n")
 	return err
+}
+
+func (a api) setAgentSessionProject(c *gin.Context) {
+	a.setProjectRef(c, "id", "invalid_session_id", "会话编号须为 36 位 UUID",
+		a.svc.Store.SetAgentSessionProject, "session_not_found", "会话不存在")
+}
+
+func (a api) setTaskProject(c *gin.Context) {
+	a.setProjectRef(c, "id", "invalid_scan_id", "会话编号须为 36 位 UUID",
+		a.svc.Store.SetTaskProject, "scan_not_found", "会话不存在")
+}
+
+func (a api) setProjectRef(c *gin.Context, idParam, invalidCode, invalidMessage string,
+	set func(context.Context, string, *string) error, notFoundCode, notFoundMessage string) {
+	id := c.Param(idParam)
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, invalidCode, invalidMessage)
+		return
+	}
+	var body struct {
+		ProjectID *string `json:"project_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	var projectID *string
+	if body.ProjectID != nil {
+		var ok bool
+		projectID, ok = optionalRef(*body.ProjectID)
+		if !ok {
+			respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID 或空串")
+			return
+		}
+	}
+	err := set(c.Request.Context(), id, projectID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrProjectNotFound):
+		respondError(c, http.StatusNotFound, "project_not_found", "项目不存在")
+	case errors.Is(err, store.ErrAgentSessionNotFound), errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, notFoundCode, notFoundMessage)
+	default:
+		respondInternal(c, err)
+	}
+}
+
+func (a api) setAgentSessionModel(c *gin.Context) {
+	id := c.Param("id")
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+		return
+	}
+	var body struct {
+		ProfileID *string `json:"profile_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	var profileID *string
+	if body.ProfileID != nil {
+		var ok bool
+		profileID, ok = optionalRef(*body.ProfileID)
+		if !ok {
+			respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID 或空串")
+			return
+		}
+	}
+	err := a.svc.Store.SetAgentSessionModel(c.Request.Context(), id, profileID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrModelProfileNotFound):
+		respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+	default:
+		respondInternal(c, err)
+	}
 }

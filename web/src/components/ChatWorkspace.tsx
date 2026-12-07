@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Segmented, Spin, Tabs, Tooltip } from 'antd';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Segmented, Spin, Tooltip } from 'antd';
 import {
   BranchesOutlined,
   CheckCircleOutlined,
@@ -10,11 +10,8 @@ import {
   FileSearchOutlined,
   FileTextOutlined,
   FileZipOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   LoadingOutlined,
   MessageOutlined,
-  PauseCircleOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
   ThunderboltOutlined,
@@ -36,27 +33,23 @@ import {
   listSkills,
   listTools,
   pauseRun,
-  resumeRun,
   startRun,
-  stopPausedRun,
   type Project,
-  type RunControlState,
   type ScanDetail,
   type ScanItem,
   type ScanRun,
   type Skill,
   type SkillRecommendations,
-  type StageTiming,
   type ToolInfo,
-  type WorkEdge,
-  type WorkItem,
 } from '../api';
 import { CopyButton } from './CopyButton';
 import type { CodeInspectionTarget } from './ReportView';
-import { ReportSwitcher, SnapshotBrowserPane, type ReportTab } from './ReportSwitcher';
-import { ExecutionTimeline } from './ExecutionTimeline';
+import { ReportSwitcher, type ReportTab } from './ReportSwitcher';
 import { MsLoader } from './MsLoader';
 import { ReasoningBlock } from './ReasoningBlock';
+import { formatRoundAction, parseRoundActions, roundErrorLabels, roundRoleLabels, roundStatusLabels, type RoundAction } from './roundEvent';
+import { LiveAuditCanvas } from './LiveAuditCanvas';
+import { PauseRunBanner } from './PauseRunBanner';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { subscribeScanEvents, type EventConnStatus, type LiveThinkingMsg, type ScanEventMsg } from '../events';
 import { type QueuedFollowUp } from '../followUpQueue';
@@ -111,77 +104,6 @@ const importStatusText = {
   ready: '代码快照',
   failed: '源码导入失败',
 } as const;
-
-const roundStatusLabels: Record<string, string> = {
-  ok: '进行中',
-  denied: '已中止',
-  format_error: '输出异常',
-  concluded: '已完成',
-  rounds_exhausted: '已达轮次上限',
-};
-
-const roundRoleLabels: Record<string, string> = {
-  planner: '规划',
-  worker: '调查',
-  verifier: '独立复核',
-};
-
-const roundErrorLabels: Record<string, string> = {
-  send_failed: '网络发送异常，本次调用结果未知',
-  budget_exhausted: '已达到本次运行的调用或 Token 预算上限',
-  user_paused: '已请求暂停，本次模型请求未发送',
-  model_unavailable: '模型服务暂不可用',
-  no_grant: '当前模式未授权调用模型',
-};
-
-interface RoundAction {
-  tool: string;
-  path?: string;
-  start?: number;
-  end?: number;
-  query?: string;
-  prefix?: string;
-  symbol?: string;
-}
-
-function formatRoundAction(act: RoundAction): string {
-  if (act.tool === 'symbols') {
-    return act.symbol ? `查符号 ${act.symbol}` : (act.path ? `查符号 ${act.path}` : '结构导航');
-  }
-  if (act.tool === 'semgrep') {
-    return act.path ? `Semgrep 扫描 ${act.path}` : 'Semgrep 扫描';
-  }
-  if (act.tool === 'tree') {
-    return act.prefix ? `浏览目录 ${act.prefix}` : '浏览目录';
-  }
-  if (act.tool === 'search') {
-    return act.query ? `搜索 "${act.query}"` : '搜索源码';
-  }
-  if (act.path) {
-    return `${act.tool} ${act.path}`;
-  }
-  return act.tool;
-}
-
-function parseRoundActions(payload: Record<string, unknown>): RoundAction[] {
-  if (!Array.isArray(payload.actions)) return [];
-  const actions: RoundAction[] = [];
-  for (const item of payload.actions) {
-    if (typeof item !== 'object' || item === null) continue;
-    const act = item as Record<string, unknown>;
-    if (typeof act.tool !== 'string') continue;
-    actions.push({
-      tool: act.tool,
-      path: typeof act.path === 'string' ? act.path : undefined,
-      start: typeof act.start === 'number' ? act.start : undefined,
-      end: typeof act.end === 'number' ? act.end : undefined,
-      query: typeof act.query === 'string' ? act.query : (typeof act.needle === 'string' ? act.needle : undefined),
-      prefix: typeof act.prefix === 'string' ? act.prefix : undefined,
-      symbol: typeof act.symbol === 'string' ? act.symbol : undefined,
-    });
-  }
-  return actions;
-}
 
 // 运行中的实时进度：模型流期间显示思考文本或正文接收量，Agent 执行工具时显示当前动作。
 interface LiveRunStatus {
@@ -1539,295 +1461,6 @@ export function ChatWorkspace({
           </section>
         )}
       </div>
-    </div>
-  );
-}
-
-// LiveAuditCanvas 在运行尚未产生成品报告时，提供实时快照浏览与执行时间线，保持右栏即时可用。
-function LiveAuditCanvas({
-  scanId,
-  runId,
-  goal,
-  runNumber,
-  running,
-  events,
-  workItems,
-  workEdges,
-  stageTimings,
-  generation,
-  controlState,
-  activeTab,
-  onTabChange,
-  inspectTarget,
-  onInspectTarget,
-  maximized,
-  onToggleMaximize,
-}: {
-  scanId: string;
-  runId?: string;
-  goal: string;
-  runNumber: number;
-  running: boolean;
-  events: ScanEventMsg[];
-  workItems: WorkItem[];
-  workEdges: WorkEdge[];
-  stageTimings: StageTiming[];
-  generation?: number;
-  controlState?: RunControlState;
-  activeTab: ReportTab;
-  onTabChange: (tab: ReportTab) => void;
-  inspectTarget: CodeInspectionTarget | null;
-  onInspectTarget: (target: CodeInspectionTarget | null) => void;
-  maximized: boolean;
-  onToggleMaximize: () => void;
-}) {
-  // 顶栏「查看代码包源码」和流内 read 动作通过上层 activeTab='code' 切到源码页；
-  // 初始默认态（list）下 ScanFlow 显示时间线、本地运行显示代码浏览。
-  const tab: 'code' | 'timeline' = activeTab === 'code'
-    ? 'code'
-    : activeTab === 'calls'
-      ? 'timeline'
-      : workItems.length > 0
-        ? 'timeline'
-        : 'code';
-  const recentReadPaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of events) {
-      if (ev.type !== 'run.round') continue;
-      for (const act of parseRoundActions(ev.payload)) {
-        if (act.tool === 'read' && act.path) set.add(act.path);
-      }
-    }
-    return set;
-  }, [events]);
-  const workDone = workItems.filter((item) => item.status === 'succeeded').length;
-  const timelineLabel = workItems.length > 0
-    ? `Agent 分工 (${workDone}/${workItems.length} 项)`
-    : 'Agent 分工';
-
-  return (
-    <div className="ms-audit-canvas">
-      <div className="ms-report-topbar">
-        <div className="ms-report-topbar-main">
-          <span className="ms-report-goal">{goal || '全面安全审查'}</span>
-          {runNumber > 0 && (
-            <span className="ms-badge">第 {runNumber} 次</span>
-          )}
-          {generation !== undefined && (generation > 1 || workItems.length > 0) && (
-            <span className="ms-badge ms-mono">第 {generation} 代</span>
-          )}
-        </div>
-        <div className="ms-report-topbar-status">
-          {running ? (
-            <span className="ms-live-pill">
-              <MsLoader kind="wave" label="分析中" />
-              <span>
-                {workItems.length > 0
-                  ? `执行中（已完成 ${workDone}/${workItems.length} 项）`
-                  : `分析中（已读 ${recentReadPaths.size} 文件）`}
-              </span>
-            </span>
-          ) : (
-            <span className="ms-badge">代码已就绪 · 等待开始</span>
-          )}
-          <Tooltip title={maximized ? '恢复双栏' : '全屏查看'}>
-            <Button
-              type="text"
-              size="small"
-              icon={maximized ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-              onClick={onToggleMaximize}
-              aria-label={maximized ? '恢复双栏' : '全屏查看'}
-            />
-          </Tooltip>
-        </div>
-      </div>
-
-      <Tabs
-        className="ms-report-tabs ms-canvas-tabs"
-        activeKey={tab}
-        onChange={(k) => onTabChange(k === 'code' ? 'code' : 'calls')}
-        size="small"
-        items={[
-          {
-            key: 'code',
-            label: '代码浏览',
-            children: (
-              <div className="ms-canvas-code-tab">
-                <SnapshotBrowserPane
-                  scanId={scanId}
-                  selectedPath={inspectTarget?.path}
-                  highlightRange={
-                    inspectTarget?.start !== undefined && inspectTarget?.end !== undefined
-                      ? { start: inspectTarget.start, end: inspectTarget.end }
-                      : undefined
-                  }
-                  onSelectPath={(path) => onInspectTarget({ path })}
-                />
-              </div>
-            ),
-          },
-          {
-            key: 'timeline',
-            label: timelineLabel,
-            children: (
-              <div className="ms-canvas-scroll">
-                <ExecutionTimeline
-                  events={events}
-                  workItems={workItems}
-                  workEdges={workEdges}
-                  stageTimings={stageTimings}
-                  scanId={scanId}
-                  runId={runId}
-                  generation={generation}
-                  controlState={controlState}
-                  onInspectTarget={(next) => {
-                    onInspectTarget(next);
-                    onTabChange('code');
-                  }}
-                />
-              </div>
-            ),
-          },
-        ]}
-      />
-    </div>
-  );
-}
-
-// PauseRunBanner 是暂停运行的确认条：ScanFlow 运行经控制接口按代次恢复或取消，
-// 本地运行按预算或检查点继续或结束。
-function PauseRunBanner({
-  scanId,
-  run,
-  onUpdated,
-}: {
-  scanId: string;
-  run: ScanRun;
-  onUpdated: () => void;
-}) {
-  const isScanFlow = run.work_items.length > 0;
-  const [busy, setBusy] = useState<'continue' | 'stop' | 'cancel' | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  const handleScanFlowAction = async (action: 'resume' | 'cancel') => {
-    setErr(null);
-    setBusy(action === 'resume' ? 'continue' : 'cancel');
-    try {
-      await controlScanFlow(scanId, {
-        run_id: run.id,
-        generation: run.generation,
-        action,
-      });
-      onUpdated();
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : '操作失败，请刷新后重试');
-      onUpdated();
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  if (isScanFlow) {
-    const doneCount = run.work_items.filter((item) => item.status === 'succeeded').length;
-    return (
-      <div className="ms-pause-banner" role="region" aria-label="任务暂停控制">
-        <div className="ms-pause-banner-head">
-          <span className="ms-pause-banner-title">
-            <PauseCircleOutlined />
-            已暂停（第 {run.generation} 代），已提交的工作项结果已保留
-          </span>
-          <span className="ms-pause-banner-meta ms-mono">
-            已完成 {doneCount}/{run.work_items.length} 项
-            {(run.used_calls ?? 0) > 0 ? ` · 调用 ${run.used_calls} 次` : ''}
-          </span>
-        </div>
-        <div className="ms-pause-banner-controls">
-          <div className="ms-pause-banner-actions">
-            <Button
-              type="primary"
-              size="small"
-              loading={busy === 'continue'}
-              disabled={busy !== null && busy !== 'continue'}
-              onClick={() => void handleScanFlowAction('resume')}
-            >
-              继续执行（第 {run.generation + 1} 代）
-            </Button>
-            <Button
-              size="small"
-              danger
-              loading={busy === 'cancel'}
-              disabled={busy !== null && busy !== 'cancel'}
-              onClick={() => void handleScanFlowAction('cancel')}
-            >
-              取消运行
-            </Button>
-          </div>
-        </div>
-        {err && <Alert type="error" showIcon message={err} />}
-      </div>
-    );
-  }
-
-  const handleResume = async () => {
-    setErr(null);
-    setBusy('continue');
-    try {
-      await resumeRun(scanId, run.id);
-      onUpdated();
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : '恢复审查失败，请重试');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const handleStop = async () => {
-    setErr(null);
-    setBusy('stop');
-    try {
-      await stopPausedRun(scanId, run.id);
-      onUpdated();
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : '结束审查失败，请重试');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <div className="ms-pause-banner" role="region" aria-label="审查暂停确认">
-      <div className="ms-pause-banner-head">
-        <span className="ms-pause-banner-title">
-          <PauseCircleOutlined />
-          已暂停，审查进度已保存到检查点
-        </span>
-        <span className="ms-pause-banner-meta ms-mono">
-          已调用 {run.used_calls ?? 0} 次 · {(run.used_tokens ?? 0).toLocaleString()} Token
-        </span>
-      </div>
-      <div className="ms-pause-banner-controls">
-        <div className="ms-pause-banner-actions">
-          <Button
-            type="primary"
-            size="small"
-            loading={busy === 'continue'}
-            disabled={busy !== null && busy !== 'continue'}
-            onClick={() => void handleResume()}
-          >
-            从断点继续审查
-          </Button>
-          <Button
-            size="small"
-            danger
-            loading={busy === 'stop'}
-            disabled={busy !== null && busy !== 'stop'}
-            onClick={() => void handleStop()}
-          >
-            就此结束
-          </Button>
-        </div>
-      </div>
-      {err && <Alert type="error" showIcon message={err} />}
     </div>
   );
 }

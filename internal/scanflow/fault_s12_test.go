@@ -22,8 +22,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const s12CommittedSignal = "S12_COMMITTED_BEFORE_ACK"
-
 // TestFaultS12WorkerASubprocess 供 TestFaultS12CrashAfterCommitBeforeAck 以独立 OS 进程运行。
 // 在测试 Handler 中调用生产 Worker.ProcessTask 完成 Claim/execute/CommitEffect，
 // 成功后在 Handler 返回给 Asynq（发送 Done ACK）之前通知父进程并阻塞，等待父进程强杀。

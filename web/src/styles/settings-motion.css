@@ -1,0 +1,626 @@
+/* ── 设置面板 ─────────────────────────────────── */
+
+.ms-settings-modal {
+  max-width: calc(100vw - 48px);
+}
+
+.ms-settings-modal .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-panel-shadow);
+}
+
+.ms-settings-layout {
+  display: flex;
+  min-height: 520px;
+  background: var(--ms-surface);
+}
+
+.ms-settings-nav {
+  display: flex;
+  flex: 0 0 196px;
+  flex-direction: column;
+  padding: 20px 12px 16px;
+  border-right: 1px solid var(--ms-border);
+  background: var(--ms-sidebar-bg);
+}
+
+.ms-settings-brand {
+  display: flex;
+  align-items: center;
+  margin: 0 8px 24px;
+  gap: 8px;
+  color: var(--ant-color-text);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.ms-settings-nav-label {
+  margin: 0 12px 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-settings-nav-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 36px;
+  margin-bottom: 2px;
+  padding: 0 12px;
+  gap: 8px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--ant-color-text-secondary);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+}
+
+.ms-settings-nav-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-settings-nav-item[aria-current='page'] {
+  color: var(--ms-active-text);
+  background: var(--ms-active-bg);
+  font-weight: 600;
+}
+
+.ms-settings-nav-note {
+  display: flex;
+  align-items: center;
+  margin-top: auto;
+  padding: 12px 8px 0;
+  gap: 8px;
+  border-top: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-settings-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--ms-brand);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-settings-content {
+  flex: 1;
+  min-width: 0;
+  padding: 24px 32px;
+}
+
+.ms-settings-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 20px;
+  gap: 16px;
+}
+
+.ms-settings-header h2 {
+  margin: 0 0 4px;
+  color: var(--ant-color-text);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.ms-settings-header p {
+  margin: 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-settings-fields {
+  display: flex;
+  flex-direction: column;
+}
+
+.ms-setting-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(220px, 270px);
+  align-items: center;
+  min-height: 68px;
+  gap: 24px;
+  border-bottom: 1px solid var(--ms-border);
+  color: var(--ant-color-text);
+}
+
+.ms-setting-row strong,
+.ms-setting-row small {
+  display: block;
+}
+
+.ms-setting-row strong {
+  margin-bottom: 2px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-setting-row small {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-setting-row .ant-select {
+  width: 100%;
+}
+
+.ms-setting-value {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.ms-settings-callout {
+  margin-top: 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  color: var(--ant-color-text-secondary);
+  background: var(--ms-surface-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.ms-shortcut-list {
+  margin-top: 20px;
+}
+
+.ms-shortcut-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+/* ── 焦点与动效 ───────────────────────────────── */
+
+.ms-shell :is(button, label, [role='button'], [tabindex]):focus-visible,
+.ms-settings-modal :is(button, [tabindex]):focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1360px) {
+  .ms-model-pill-meta {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .ms-header-run {
+    display: none;
+  }
+}
+
+/* ===== 活动指示器（改自 uiverse.io，MIT）=====
+   ring: barisdogansutcu/light-rat-32；dots: Javierrocadev/new-sloth-45；
+   sweep: Smit-Prajapati/soft-donkey-32；wave: mrpumps31232/strange-dragonfly-94。
+   颜色一律走令牌；prefers-reduced-motion 时呈现静态形态，状态由文字与 aria-label 表达。 */
+.ms-ld-ring {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  transform-origin: center;
+  animation: ms-ld-rotate 2s linear infinite;
+}
+
+.ms-ld-ring--sm {
+  width: 14px;
+  height: 14px;
+}
+
+.ms-ld-ring circle {
+  fill: none;
+  stroke: var(--ms-accent);
+  stroke-width: 2;
+  stroke-dasharray: 1, 200;
+  stroke-dashoffset: 0;
+  stroke-linecap: round;
+  animation: ms-ld-dash 1.5s ease-in-out infinite;
+}
+
+.ms-ld-ring--sm circle {
+  stroke-width: 5;
+}
+
+.ms-ld-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ms-ld-dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ms-accent);
+  animation: ms-ld-bounce 1.2s ease-in-out infinite;
+}
+
+.ms-ld-dots i:nth-child(2) {
+  animation-delay: -150ms;
+}
+
+.ms-ld-dots i:nth-child(3) {
+  animation-delay: -300ms;
+}
+
+.ms-ld-sweep {
+  position: relative;
+  display: inline-block;
+  width: 220px;
+  max-width: 100%;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: var(--ms-surface-muted);
+  flex: none;
+}
+
+.ms-ld-sweep::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -30%;
+  width: 30%;
+  border-radius: 1px;
+  background: var(--ms-accent);
+  animation: ms-ld-sweep-move 1.8s ease-in-out infinite;
+}
+
+.ms-ld-wave {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 18px;
+  flex: none;
+}
+
+.ms-ld-wave i {
+  width: 3px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--ms-accent);
+  animation: ms-ld-wave-bar 1s ease-in-out infinite;
+}
+
+.ms-ld-wave i:nth-child(2) {
+  animation-delay: 100ms;
+}
+
+.ms-ld-wave i:nth-child(3) {
+  animation-delay: 200ms;
+}
+
+.ms-ld-wave i:nth-child(4) {
+  animation-delay: 300ms;
+}
+
+@keyframes ms-ld-rotate {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ms-ld-dash {
+  0% {
+    stroke-dasharray: 1, 200;
+    stroke-dashoffset: 0;
+  }
+
+  50% {
+    stroke-dasharray: 90, 200;
+    stroke-dashoffset: -35px;
+  }
+
+  100% {
+    stroke-dashoffset: -125px;
+  }
+}
+
+@keyframes ms-ld-bounce {
+  0%, 80%, 100% {
+    transform: translateY(0);
+  }
+
+  40% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes ms-ld-sweep-move {
+  to {
+    left: 100%;
+  }
+}
+
+@keyframes ms-ld-wave-bar {
+  0%, 100% {
+    height: 6px;
+  }
+
+  50% {
+    height: 16px;
+  }
+}
+
+/* 指示器与周边文字的适配 */
+.ms-run-status--running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ms-events-empty .ms-ld-sweep {
+  display: flex;
+  margin-bottom: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-ld-ring,
+  .ms-ld-ring circle,
+  .ms-ld-dots i,
+  .ms-ld-sweep::after,
+  .ms-ld-wave i {
+    animation: none;
+  }
+
+  /* 静态形态：固定弧段、居中光带、半高波形；状态仍由文字与 aria-label 表达。 */
+  .ms-ld-ring circle {
+    stroke-dasharray: 42, 200;
+  }
+
+  .ms-ld-sweep::after {
+    left: 35%;
+  }
+
+  .ms-ld-wave i {
+    height: 12px;
+  }
+}
+
+/* ===== 品牌入场动画（方案第 20 节）=====：仅首次访问播放（localStorage 标记），
+   reduced-motion 由组件侧直接跳过；播放结束停在静态字标。 */
+.ms-agent-card {
+  position: relative;
+  overflow: hidden;
+}
+
+.ms-agent-card-avatar {
+  position: relative;
+}
+
+.ms-intro-ring {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ms-intro-play .ms-intro-ring {
+  opacity: 1;
+}
+
+.ms-intro-play .ms-intro-ring-arc {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ms-intro-arc-draw 600ms ease-out forwards, ms-intro-arc-collapse 300ms ease 600ms forwards;
+}
+
+.ms-intro-play .ms-agent-card-avatar > .anticon {
+  opacity: 0;
+  animation: ms-intro-icon-in 400ms ease 600ms forwards;
+}
+
+.ms-intro-play .ms-agent-card h1 {
+  opacity: 0;
+  /* 标题用裁剪揭示模拟光圈扫过；宽度首帧占位，无布局跳动。 */
+  clip-path: inset(0 100% 0 0);
+  animation: ms-intro-reveal 400ms ease 900ms forwards;
+}
+
+.ms-intro-play .ms-agent-card > p {
+  opacity: 0;
+  animation: ms-intro-rise 500ms ease 1300ms forwards;
+}
+
+.ms-intro-play .ms-agent-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 42%, var(--ms-accent-tint) 50%, transparent 58%);
+  transform: translateX(-130%);
+  animation: ms-intro-sweep 400ms ease-in-out 900ms forwards;
+}
+
+@keyframes ms-intro-arc-draw {
+  from {
+    stroke-dashoffset: 100;
+  }
+
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes ms-intro-arc-collapse {
+  to {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+@keyframes ms-intro-icon-in {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ms-intro-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ms-intro-reveal {
+  to {
+    opacity: 1;
+    clip-path: inset(0 -5% 0 0);
+  }
+}
+
+@keyframes ms-intro-sweep {
+  to {
+    transform: translateX(130%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-intro-play .ms-intro-ring,
+  .ms-intro-play .ms-agent-card h1,
+  .ms-intro-play .ms-agent-card > p {
+    animation: none;
+    opacity: 1;
+    clip-path: none;
+  }
+
+  .ms-intro-play .ms-intro-ring {
+    opacity: 0;
+  }
+
+  .ms-intro-play .ms-agent-card::after {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .ms-shell .ms-sider {
+    position: relative;
+    z-index: 20;
+  }
+
+  .ms-shell.ms-shell--history-open .ms-sider {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 25;
+    width: calc(var(--ms-rail-width) + var(--ms-sidebar-width)) !important;
+  }
+
+  .ms-history-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    display: block;
+    border: 0;
+    background: rgba(24, 24, 29, 0.22);
+  }
+
+  .ms-shell--rail-expanded .ms-sider {
+    width: var(--ms-expanded-rail-width) !important;
+  }
+
+  .ms-shell--rail-expanded .ms-sidebar--closed {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .ms-workpage {
+    padding: 20px 16px 24px;
+  }
+
+  .ms-workpage-head {
+    flex-direction: column;
+  }
+
+  .ms-chat-column {
+    padding-inline: 16px;
+  }
+
+  .ms-agent-card h1 {
+    font-size: 26px;
+  }
+}
+
+@media (max-height: 700px) {
+  .ms-chat--welcome .ms-chat-messages {
+    align-items: flex-start;
+  }
+
+  .ms-welcome {
+    gap: 14px;
+  }
+
+  .ms-agent-card h1 {
+    font-size: 22px;
+  }
+
+  .ms-starter-desc {
+    display: none;
+  }
+
+  .ms-settings-layout {
+    min-height: 0;
+    max-height: calc(100dvh - 32px);
+  }
+
+  .ms-settings-content {
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .ms-starter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ms-model-pill {
+    display: none;
+  }
+
+  .ms-setting-row {
+    grid-template-columns: 1fr;
+    padding: 12px 0;
+    gap: 8px;
+  }
+
+  .ms-setting-value {
+    text-align: left;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ms-shell *,
+  .ms-settings-modal * {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}
+

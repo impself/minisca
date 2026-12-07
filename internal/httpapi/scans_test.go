@@ -100,17 +100,6 @@ func writeSourceZip(t *testing.T, name, content string) string {
 	return path
 }
 
-// getJSON 执行请求并断言状态码，返回响应体。
-func getJSON(t *testing.T, r *gin.Engine, path string, wantStatus int) string {
-	t.Helper()
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-	if w.Code != wantStatus {
-		t.Fatalf("GET %s status = %d, want %d, body = %s", path, w.Code, wantStatus, w.Body.String())
-	}
-	return w.Body.String()
-}
-
 func TestListScansEmpty(t *testing.T) {
 	r, _ := newTestRouter(t)
 	body := getJSON(t, r, "/api/scans", http.StatusOK)

@@ -76,22 +76,20 @@ while True:
 func probeConfig(t *testing.T, mode string) Config {
 	t.Helper()
 	pythonPath := os.Getenv("MINISCA_TEST_PYTHON")
-	workDir := os.Getenv("MINISCA_TEST_WORKDIR")
-	if pythonPath == "" || workDir == "" {
+	if pythonPath == "" {
 		root, err := filepath.Abs("../..")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pythonPath == "" {
-			if runtime.GOOS == "windows" {
-				pythonPath = filepath.Join(root, "agent", ".venv", "Scripts", "python.exe")
-			} else {
-				pythonPath = filepath.Join(root, "agent", ".venv", "bin", "python")
-			}
+		if runtime.GOOS == "windows" {
+			pythonPath = filepath.Join(root, "agent", ".venv", "Scripts", "python.exe")
+		} else {
+			pythonPath = filepath.Join(root, "agent", ".venv", "bin", "python")
 		}
-		if workDir == "" {
-			workDir = filepath.Join(root, "data", "agent-work")
-		}
+	}
+	workDir := os.Getenv("MINISCA_TEST_WORKDIR")
+	if workDir == "" {
+		workDir = t.TempDir()
 	}
 	return Config{
 		PythonPath:     pythonPath,

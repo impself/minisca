@@ -11,10 +11,13 @@ body,
 
 body {
   overflow: hidden;
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: var(--ant-color-text);
+  font-family: var(--ms-font-sans);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  color: var(--ms-text);
   background: var(--ms-app-bg);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
 button,
@@ -23,9 +26,22 @@ textarea {
   font: inherit;
 }
 
+/* 数据、编号、路径与时间统一等宽，数字对齐到等宽列。 */
 .ms-mono {
   font-family: var(--ms-code-font);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* 微标签：分组名、字段名与读数单位。用等宽大写拉开与正文的层级。 */
+.ms-label {
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.09em;
+  line-height: 1.4;
+  text-transform: uppercase;
+  color: var(--ms-text-3);
 }
 
 .ms-sr-only {
@@ -37,20 +53,50 @@ textarea {
   white-space: nowrap;
 }
 
+/* 四角定位标记：只画左上与右下两角，暗示「取证取景框」。 */
+.ms-frame {
+  position: relative;
+}
+
+.ms-frame::before,
+.ms-frame::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  width: 9px;
+  height: 9px;
+  border: 0 solid var(--ms-text-4);
+  pointer-events: none;
+}
+
+.ms-frame::before {
+  top: -1px;
+  left: -1px;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.ms-frame::after {
+  right: -1px;
+  bottom: -1px;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
+}
+
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 10px;
+  height: 10px;
 }
 
 ::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 8px;
+  border: 3px solid transparent;
+  border-radius: 10px;
   background: var(--ms-border-strong);
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--ant-color-text-tertiary);
+  background: var(--ms-text-4);
   background-clip: content-box;
 }
 
@@ -59,7 +105,7 @@ html {
   scrollbar-color: var(--ms-border-strong) transparent;
 }
 
-/* 输入插入符与选区同属品牌表面，从强调色出。 */
+/* 输入插入符与选区同属信号色：选中的文字像被取证笔划过。 */
 input,
 textarea,
 [contenteditable='true'] {
@@ -68,9 +114,10 @@ textarea,
 
 ::selection {
   background: var(--ms-selection-bg);
+  color: var(--ms-selection-text);
 }
 
-/* 深色代码块在浅/深主题下均保持深底浅字，需独立高对比度选区色，避免浅色全局选区吞没代码文字。 */
+/* 代码区在两种主题下恒为深底，单独给高对比选区，避免全局信号色吞没代码文字。 */
 .ms-evidence-code::selection,
 .ms-evidence-code ::selection,
 .ms-code-block::selection,
@@ -78,6 +125,20 @@ textarea,
 .ms-code-body::selection,
 .ms-code-body ::selection {
   background: var(--ms-code-selection-bg);
-  color: #FFFFFF;
+  color: #F4FFD0;
 }
 
+kbd {
+  display: inline-flex;
+  align-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--ms-border-strong);
+  border-radius: 4px;
+  background: var(--ms-surface-2);
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
+  line-height: 1;
+}

@@ -1,4 +1,4 @@
-/* ── 流式输出、可折叠思考过程（LoopForge Thinking Accordion）与侧边栏优化 ── */
+/* ── 流式输出、可折叠思考过程与侧栏精修 ── */
 
 .ms-agent-msg-stack {
   display: flex;
@@ -22,6 +22,7 @@
 .ms-agent-markdown :where(h1, h2, h3, h4, h5, h6) {
   margin: 0 0 8px;
   font-size: 1.15em;
+  font-weight: 600;
   line-height: 1.45;
 }
 
@@ -32,6 +33,7 @@
 .ms-agent-markdown a {
   color: var(--ms-accent);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .ms-agent-markdown code {
@@ -40,14 +42,16 @@
 }
 
 .ms-agent-markdown :not(pre) > code {
-  padding: 2px 4px;
+  padding: 1px 4px;
+  border: 1px solid var(--ms-border);
   border-radius: 4px;
-  background: var(--ms-surface-muted);
+  background: var(--ms-surface-2);
 }
 
 .ms-agent-markdown pre {
   padding: 10px 12px;
-  border-radius: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
   overflow-x: auto;
   color: var(--ms-code-text);
   background: var(--ms-code-body-bg);
@@ -57,7 +61,7 @@
 .ms-agent-markdown blockquote {
   padding-inline-start: 12px;
   border-inline-start: 2px solid var(--ms-border-strong);
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
 }
 
 .ms-agent-markdown-table {
@@ -75,41 +79,107 @@
 }
 
 .ms-agent-markdown-table th {
-  background: var(--ms-surface-muted);
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
+  font-weight: 500;
 }
 
+/* 思考过程：左侧一条细轨，实时态换成信号色，像仪器在记录。 */
 .ms-reasoning {
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
-  background: var(--ms-surface-muted);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
   overflow: hidden;
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 
 .ms-reasoning--live {
-  border-color: color-mix(in srgb, var(--ms-accent) 45%, var(--ms-border));
-  background: color-mix(in srgb, var(--ms-accent) 4%, var(--ms-surface));
+  border-color: color-mix(in srgb, var(--ms-signal) 38%, var(--ms-border));
+  box-shadow: inset 2px 0 0 var(--ms-signal);
 }
 
 .ms-stream-live-thinking {
   margin-top: 8px;
 }
 
+.ms-reasoning-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 6px 10px;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--ms-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ms-reasoning-head:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ms-text);
+}
+
+.ms-reasoning-caret {
+  flex: none;
+  font-size: 9px;
+  color: var(--ms-text-4);
+  transition: transform 150ms var(--ms-ease);
+}
+
+.ms-reasoning-caret--open {
+  transform: rotate(90deg);
+}
+
+.ms-reasoning-icon {
+  flex: none;
+  color: var(--ms-accent);
+  font-size: 13px;
+}
+
+.ms-reasoning-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-reasoning-body {
+  padding: 2px 12px 10px 16px;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-reasoning-text {
+  padding-left: 10px;
+  border-left: 1px solid var(--ms-border-strong);
+  color: var(--ms-text-2);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
 /* 运行中停止按钮与待发送消息队列 */
-.ms-composer-stop {
+.ms-composer-stop,
+.ms-composer-pause {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 28px;
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--ms-error-text) 40%, var(--ms-border));
-  border-radius: 999px;
+  border-radius: var(--ms-radius-sm);
   background: color-mix(in srgb, var(--ms-error-text) 8%, var(--ms-surface));
   color: var(--ms-error-text);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 150ms ease, border-color 150ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .ms-composer-stop:hover:not(:disabled) {
@@ -123,9 +193,9 @@
 }
 
 .ms-composer-stop-sq {
-  width: 8px;
-  height: 8px;
-  border-radius: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 1px;
   background: currentColor;
 }
 
@@ -144,9 +214,10 @@
 .ms-queue-bar {
   margin-bottom: 8px;
   padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--ms-accent) 35%, var(--ms-border));
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--ms-accent) 4%, var(--ms-surface));
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  box-shadow: inset 2px 0 0 var(--ms-warning-text);
 }
 
 .ms-queue-head {
@@ -154,7 +225,7 @@
   align-items: center;
   justify-content: space-between;
   margin-bottom: 6px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -163,7 +234,7 @@
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   font-size: 11.5px;
   cursor: pointer;
 }
@@ -186,7 +257,7 @@
   flex-direction: column;
   gap: 4px;
   padding: 5px 8px;
-  border-radius: 6px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   border: 1px solid var(--ms-border);
   font-size: 12px;
@@ -207,9 +278,9 @@
 .ms-queue-action {
   flex: none;
   padding: 1px 6px;
-  border: 1px solid var(--ms-border);
-  border-radius: 5px;
-  background: var(--ms-surface-muted);
+  border: 1px solid var(--ms-border-strong);
+  border-radius: 4px;
+  background: var(--ms-surface-2);
   color: var(--ms-active-text);
   font-size: 11px;
   cursor: pointer;
@@ -238,7 +309,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
 }
 
 .ms-queue-remove {
@@ -248,7 +319,7 @@
   padding: 2px;
   border: 0;
   background: transparent;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   cursor: pointer;
 }
 
@@ -256,69 +327,7 @@
   color: var(--ms-error-text);
 }
 
-.ms-reasoning-head {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  padding: 6px 10px;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 150ms ease, color 150ms ease;
-}
-
-.ms-reasoning-head:hover {
-  background: var(--ms-hover-bg);
-  color: var(--ant-color-text);
-}
-
-.ms-reasoning-caret {
-  flex: none;
-  font-size: 10px;
-  color: var(--ant-color-text-tertiary);
-  transition: transform 150ms ease;
-}
-
-.ms-reasoning-caret--open {
-  transform: rotate(90deg);
-}
-
-.ms-reasoning-icon {
-  flex: none;
-  color: var(--ms-accent);
-  font-size: 13px;
-}
-
-.ms-reasoning-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ms-reasoning-body {
-  padding: 2px 12px 10px 16px;
-  border-top: 1px solid var(--ms-border);
-}
-
-.ms-reasoning-text {
-  padding-left: 10px;
-  border-left: 2px solid color-mix(in srgb, var(--ms-accent) 40%, var(--ms-border));
-  color: var(--ant-color-text-secondary);
-  font-size: 12.5px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 320px;
-  overflow-y: auto;
-}
-
-/* 流式输出光标与实时轮次卡 */
+/* 流式输出光标：方块光标，与终端一致。 */
 @keyframes ms-cursor-blink {
   0%, 49% {
     opacity: 1;
@@ -331,21 +340,28 @@
 
 .ms-stream-cursor {
   display: inline-block;
-  width: 2px;
+  width: 6px;
   height: 1em;
-  margin-left: 2px;
+  margin-left: 3px;
   vertical-align: -2px;
-  background: var(--ms-accent);
+  background: var(--ms-signal);
   animation: ms-cursor-blink 1s steps(1) infinite;
 }
 
-/* ── LoopForge 风格侧边栏精修 ─────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .ms-stream-cursor {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+/* ── 导航栏品牌与会话行 ─────────────────── */
 
 .ms-rail-top {
   display: flex;
   justify-content: center;
   width: 100%;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--ms-border);
 }
@@ -360,29 +376,30 @@
   gap: 10px;
   padding: 2px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: transparent;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   cursor: pointer;
   text-align: left;
-  transition: background-color 150ms ease;
+  transition: background-color 120ms ease;
 }
 
 .ms-rail-brand:hover {
   background: var(--ms-hover-bg);
 }
 
+/* 品牌牌：信号色实底 + 墨色图标，是全站唯一常亮的信号块。 */
 .ms-rail-brand-mark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--ms-accent-solid);
-  color: var(--ant-color-text-light-solid);
-  font-size: 16px;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--ms-signal);
+  color: var(--ms-on-solid);
+  font-size: 15px;
 }
 
 .ms-rail-brand-text {
@@ -392,13 +409,16 @@
 }
 
 .ms-rail-brand-text strong {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .ms-rail-brand-text small {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
 }
 
 .ms-sidebar-filter {
@@ -406,18 +426,14 @@
 }
 
 .ms-sidebar-filter .ant-segmented {
-  background: var(--ms-surface-muted);
+  background: var(--ms-surface-2);
   font-size: 11.5px;
 }
 
 .ms-scope-icon {
   flex: none;
-  color: var(--ant-color-text-tertiary);
-  font-size: 12px;
-}
-
-.ms-history-item--selected {
-  box-shadow: inset 3px 0 0 var(--ms-accent), inset 0 0 0 1px var(--ms-border);
+  color: var(--ms-text-4);
+  font-size: 11px;
 }
 
 .ms-history-kind-badge {
@@ -425,28 +441,34 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 7px;
-  font-size: 13px;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 12px;
 }
 
 .ms-history-kind-badge--scan {
-  background: var(--ms-accent-tint);
-  color: var(--ms-on-tint);
+  background: var(--ms-surface-3);
+  color: var(--ms-text-2);
 }
 
 .ms-history-kind-badge--agent {
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text-secondary);
+  border: 1px solid var(--ms-border);
+  color: var(--ms-text-3);
+}
+
+/* 选中会话的类型牌转信号色：当前对象一眼可辨。 */
+.ms-history-item--selected .ms-history-kind-badge--scan {
+  background: var(--ms-signal);
+  color: var(--ms-on-solid);
 }
 
 .ms-history-meta-sep {
-  color: var(--ant-color-text-quaternary);
+  color: var(--ms-text-4);
 }
 
 .ms-history-time-inline {
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   font-family: var(--ms-code-font);
   font-size: 10.5px;
 }
@@ -456,15 +478,15 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 150ms ease, background-color 150ms ease, color 150ms ease;
+  transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 .ms-history-item:hover .ms-history-more,
@@ -474,15 +496,8 @@
 }
 
 .ms-history-more:hover {
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ms-stream-cursor {
-    animation: none;
-    opacity: 0.7;
-  }
+  background: var(--ms-surface-3);
+  color: var(--ms-text);
 }
 
 /* ── 侧栏会话置顶与状态快捷筛选 ─────────────────── */
@@ -500,18 +515,18 @@
   justify-content: space-between;
   padding: 4px 8px;
   border: 1px solid var(--ms-border);
-  border-radius: 7px;
-  background: var(--ms-surface);
-  color: var(--ant-color-text-secondary);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
   font-size: 11px;
   line-height: 1.3;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
 .ms-status-filter-pill:hover {
   background: var(--ms-hover-bg);
-  color: var(--ant-color-text);
+  color: var(--ms-text);
 }
 
 .ms-status-filter-pill.is-active {
@@ -536,16 +551,15 @@
 .ms-history-pin-icon {
   flex: none;
   color: var(--ms-accent);
-  font-size: 11px;
+  font-size: 10px;
 }
 
 .ms-history-pending-badge {
   padding: 0 5px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: color-mix(in srgb, var(--ms-warning-text) 14%, var(--ms-surface));
   color: var(--ms-warning-text);
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
 }
-

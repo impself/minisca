@@ -11,7 +11,8 @@ function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
 export function usePreferences() {
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
-    return saved === 'light' || saved === 'dark' ? saved : 'system';
+    // 设计方向是暗色取证台：未保存偏好时默认深色，仍可在设置里改为浅色或跟随系统。
+    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'dark';
   });
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,

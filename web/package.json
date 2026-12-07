@@ -12,6 +12,8 @@
     "@ant-design/icons": "^6.1.0",
     "@ant-design/v5-patch-for-react-19": "1.0.3",
     "@ant-design/x": "^1.6.1",
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
     "antd": "^5.28.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

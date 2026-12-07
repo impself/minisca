@@ -1,8 +1,8 @@
-/* ── 源碼審查雙欄工作台（Split-Canvas Workbench）────────────────── */
+/* ── 源码审查双栏工作台（Split-Canvas Workbench）────────────────── */
 
 .ms-model-pill--btn {
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .ms-model-pill--btn:hover {
@@ -19,7 +19,7 @@
   flex: none;
 }
 
-/* Composer 技能膠囊與範圍模板彈層 */
+/* Composer 技能胶囊与范围模板弹层 */
 .ms-composer-skills {
   display: flex;
   flex-wrap: wrap;
@@ -33,8 +33,8 @@
   gap: 6px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid color-mix(in srgb, var(--ms-accent) 28%, var(--ms-border));
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ms-signal) 34%, var(--ms-border));
+  border-radius: 4px;
   background: var(--ms-accent-tint);
   color: var(--ms-on-tint);
   font-size: 12px;
@@ -50,7 +50,7 @@
   color: inherit;
   cursor: pointer;
   font-size: 10px;
-  opacity: 0.75;
+  opacity: 0.7;
 }
 
 .ms-composer-skill-pill button:hover {
@@ -64,7 +64,7 @@
 .ms-scope-field-label {
   display: block;
   margin-bottom: 4px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
@@ -77,7 +77,8 @@
   white-space: nowrap;
 }
 
-/* 雙欄協同主容器 */
+/* ── 双栏协同主容器 ─────────────────────────── */
+
 .ms-workbench {
   display: flex;
   flex: 1;
@@ -91,7 +92,7 @@
 
 .ms-compact-bar {
   flex: none;
-  padding: 8px 16px;
+  padding: 6px 16px;
   border-bottom: 1px solid var(--ms-border);
   background: var(--ms-surface);
 }
@@ -117,18 +118,38 @@
   flex: 0 0 auto;
 }
 
+/* 分隔线：平时只是一条发丝线，悬停或聚焦时露出信号色握把。 */
 .ms-workbench-resizer {
+  position: relative;
   flex: 0 0 5px;
   cursor: col-resize;
   background: transparent;
   border-left: 1px solid var(--ms-border);
-  transition: background-color 150ms ease;
+  transition: background-color 120ms ease;
+}
+
+.ms-workbench-resizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 2px;
+  height: 28px;
+  margin-top: -14px;
+  border-radius: 1px;
+  background: var(--ms-text-4);
+  transition: background-color 120ms ease;
 }
 
 .ms-workbench-resizer:hover,
 .ms-workbench-resizer:focus-visible {
-  background: color-mix(in srgb, var(--ms-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--ms-signal) 10%, transparent);
   outline: none;
+}
+
+.ms-workbench-resizer:hover::after,
+.ms-workbench-resizer:focus-visible::after {
+  background: var(--ms-signal);
 }
 
 .ms-workbench-right {
@@ -137,19 +158,20 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 12px 16px;
+  padding: 12px 16px 12px 12px;
   overflow: hidden;
   background: var(--ms-app-bg);
 }
 
-/* 緊湊基準欄 */
+/* ── 紧凑基准栏 ─────────────────────────────── */
+
 .ms-baseline-strip {
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 7px 16px;
   border-bottom: 1px solid var(--ms-border);
   background: var(--ms-surface);
   font-size: 12px;
@@ -164,7 +186,7 @@
 }
 
 .ms-baseline-sep {
-  color: var(--ant-color-text-quaternary);
+  color: var(--ms-text-4);
 }
 
 .ms-baseline-meta,
@@ -172,7 +194,8 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
   font-size: 11px;
 }
 
@@ -186,7 +209,8 @@
   padding: 8px 16px 0;
 }
 
-/* 左欄調查流 */
+/* ── 左栏调查流 ─────────────────────────────── */
+
 .ms-stream-scroll {
   position: relative;
   flex: 1;
@@ -216,8 +240,8 @@
   gap: 8px;
   padding: 12px 14px;
   border: 1px dashed var(--ms-border-strong);
-  border-radius: 10px;
-  color: var(--ant-color-text-secondary);
+  border-radius: var(--ms-radius-sm);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -227,6 +251,7 @@
   gap: 10px;
 }
 
+/* 第 N 次审查产物卡：左缘可挂信号色定位线，标明右栏当前聚焦的运行。 */
 .ms-run-artifact {
   display: flex;
   flex-direction: column;
@@ -234,22 +259,22 @@
   padding: 10px 12px;
   gap: 6px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   text-align: left;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .ms-run-artifact:hover {
-  border-color: var(--ms-accent);
-  background: var(--ms-hover-bg);
+  border-color: var(--ms-border-strong);
+  background: var(--ms-surface-2);
 }
 
 .ms-run-artifact--active {
-  border-color: var(--ms-accent);
-  box-shadow: inset 3px 0 0 var(--ms-accent);
+  border-color: color-mix(in srgb, var(--ms-signal) 45%, var(--ms-border));
+  box-shadow: inset 2px 0 0 var(--ms-signal);
 }
 
 .ms-run-artifact-head {
@@ -258,19 +283,18 @@
   gap: 8px;
 }
 
-/* 覆盖侧边历史列表的 20px 序号宽度，避免“第 N 次审查”折行成竖排。 */
 .ms-run-artifact-head .ms-run-index {
   width: auto;
   white-space: nowrap;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-size: 13px;
   font-weight: 600;
 }
 
 .ms-run-artifact-head time {
   margin-left: auto;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-size: 10.5px;
 }
 
 .ms-stream-import-events {
@@ -279,29 +303,30 @@
   gap: 6px;
 }
 
+/* 运行内事件：挂在一条细轨上，像记录纸带。 */
 .ms-run-events-block {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-left: 10px;
-  border-left: 2px solid var(--ms-border);
+  padding-left: 12px;
+  border-left: 1px solid var(--ms-border-strong);
 }
 
 .ms-run-events-toggle {
   align-self: flex-start;
   padding: 2px 8px;
   border: 1px solid var(--ms-border);
-  border-radius: 6px;
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text-secondary);
+  border-radius: 4px;
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
   font-size: 11.5px;
   cursor: pointer;
-  transition: border-color 150ms ease, color 150ms ease;
+  transition: border-color 120ms ease, color 120ms ease;
 }
 
 .ms-run-events-toggle:hover {
   border-color: var(--ms-accent);
-  color: var(--ant-color-text);
+  color: var(--ms-text);
 }
 
 .ms-run-artifact-sub {
@@ -309,7 +334,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -327,11 +352,12 @@
   font-weight: 500;
 }
 
-/* 结构化取证推理流 */
+/* ── 结构化取证推理流 ───────────────────────── */
+
 .ms-round-stream {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -342,15 +368,15 @@
   align-items: center;
   gap: 6px;
   padding: 4px 8px;
-  border-radius: 8px;
-  background: var(--ms-surface-muted);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
   font-size: 12px;
 }
 
 .ms-milestone-event time {
   margin-left: auto;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-size: 10.5px;
 }
 
 .ms-round-card {
@@ -359,13 +385,14 @@
   gap: 6px;
   padding: 10px 12px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   font-size: 12px;
 }
 
 .ms-round-card--warn {
   border-color: color-mix(in srgb, var(--ms-warning-text) 40%, var(--ms-border));
+  box-shadow: inset 2px 0 0 var(--ms-warning-text);
 }
 
 .ms-round-card-head {
@@ -376,32 +403,35 @@
 
 .ms-round-badge {
   padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--ms-accent-tint);
-  color: var(--ms-on-tint);
-  font-size: 11px;
-  font-weight: 600;
+  border-radius: 3px;
+  background: var(--ms-surface-3);
+  color: var(--ms-text-2);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
 }
 
 .ms-round-status {
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-weight: 500;
 }
 
 .ms-round-tok {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
 }
 
 .ms-round-card-head time {
   margin-left: auto;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-size: 10.5px;
 }
 
 .ms-round-note {
   margin: 0;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   line-height: 1.6;
 }
 
@@ -417,24 +447,26 @@
   gap: 6px;
 }
 
+/* 工具动作胶囊：等宽字体，像终端里的命令记录。 */
 .ms-action-chip {
   display: inline-flex;
   align-items: center;
   max-width: 100%;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border: 1px solid var(--ms-border);
-  border-radius: 6px;
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text-secondary);
-  font-size: 11px;
+  border-radius: 4px;
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
   overflow-wrap: anywhere;
 }
 
 .ms-action-chip--clickable {
   color: var(--ms-active-text);
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .ms-action-chip--clickable:hover {
@@ -448,9 +480,9 @@
   gap: 8px;
   margin-top: 10px;
   padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text-secondary);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -463,10 +495,10 @@
   align-items: center;
   gap: 6px;
   padding: 4px 12px;
-  border: 1px solid var(--ms-accent);
-  border-radius: 16px;
-  background: var(--ms-surface);
-  color: var(--ms-active-text);
+  border: 1px solid var(--ms-border-strong);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-3);
+  color: var(--ms-text);
   box-shadow: var(--ms-panel-shadow);
   cursor: pointer;
   font-size: 12px;
@@ -479,7 +511,8 @@
   background: var(--ms-app-bg);
 }
 
-/* 右欄多模態審查畫布 */
+/* ── 右栏多模态审查画布 ─────────────────────── */
+
 .ms-audit-canvas {
   display: flex;
   flex: 1;
@@ -496,7 +529,7 @@
   justify-content: center;
   padding: 24px;
   border: 1px solid var(--ms-border);
-  border-radius: 12px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
 }
 
@@ -513,7 +546,32 @@
 
 .ms-canvas-tabs > .ant-tabs-nav {
   flex: none;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+}
+
+.ms-canvas-tabs > .ant-tabs-nav::before {
+  border-bottom-color: var(--ms-border);
+}
+
+/* 页签：文字为主，选中项下方 2px 墨线（浅色）或信号线（深色）。 */
+.ms-canvas-tabs > .ant-tabs-nav .ant-tabs-tab {
+  padding: 6px 0;
+  margin: 0 22px 0 0;
+  color: var(--ms-text-3);
+  font-size: 13px;
+}
+
+.ms-canvas-tabs > .ant-tabs-nav .ant-tabs-tab:hover {
+  color: var(--ms-text);
+}
+
+.ms-canvas-tabs > .ant-tabs-nav .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--ms-text);
+  font-weight: 600;
+}
+
+.ms-canvas-tabs > .ant-tabs-nav .ant-tabs-ink-bar {
+  height: 2px;
 }
 
 .ms-canvas-tabs > .ant-tabs-content-holder {
@@ -547,11 +605,12 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
-/* 分診清單 + 內嵌源碼對照分屏 */
+/* ── 分诊清单 + 内嵌源码对照分屏 ─────────────── */
+
 .ms-triage-split {
   display: flex;
   flex: 1;
@@ -594,14 +653,14 @@
   }
 }
 
-/* 分診過濾欄 */
+/* 分诊过滤栏 */
 .ms-triage-bar {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
 }
 
@@ -622,7 +681,7 @@
 }
 
 .ms-triage-kbd-hint {
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -636,13 +695,13 @@
   width: 100%;
   padding: 6px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--ms-radius-sm);
   background: transparent;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   text-align: left;
   overflow-wrap: anywhere;
   cursor: pointer;
-  transition: background-color 150ms ease;
+  transition: background-color 120ms ease;
 }
 
 .ms-prompt-template-option:hover {
@@ -652,35 +711,40 @@
 .ms-triage-empty {
   padding: 24px 0;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
 }
 
-/* 升級候選卡片與五字段結構 */
+/* ── 候选卡片与五字段结构 ───────────────────── */
+
 .ms-candidate {
-  transition: border-color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
+/* 键盘焦点项：左缘信号色定位线，不整圈描边，避免与卡片内的信号色角标抢注意力。 */
 .ms-candidate--focused {
-  border-color: var(--ms-accent);
+  border-color: var(--ms-border-strong);
+  box-shadow: inset 2px 0 0 var(--ms-signal);
 }
 
+/* 已确认漏洞：左缘危险色定位线；误报：整体退到次要层。 */
 .ms-candidate--confirmed {
   box-shadow: inset 3px 0 0 var(--ms-error-text);
 }
 
 .ms-candidate--fp {
-  opacity: 0.78;
+  opacity: 0.62;
 }
 
 .ms-cand-code {
   flex: none;
   padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text-secondary);
+  border: 1px solid var(--ms-border-strong);
+  border-radius: 3px;
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .ms-cand-icon {
@@ -697,7 +761,7 @@
 
 .ms-anno-note-btn {
   font-size: 11px;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
 }
 
 .ms-evidence-meta {
@@ -706,7 +770,7 @@
   align-items: center;
   gap: 6px;
   margin-top: 8px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -724,7 +788,7 @@
 .ms-review-fold {
   margin-top: 10px;
   padding-top: 8px;
-  border-top: 1px dashed var(--ms-border);
+  border-top: 1px dashed var(--ms-border-strong);
 }
 
 .ms-review-fold > summary {
@@ -744,7 +808,7 @@
   content: '▸';
   display: inline-block;
   margin-right: 6px;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-4);
 }
 
 .ms-review-fold[open] > summary::before {
@@ -757,8 +821,8 @@
   gap: 6px;
   margin-top: 8px;
   padding-left: 12px;
-  border-left: 1px solid var(--ms-border);
-  color: var(--ant-color-text-secondary);
+  border-left: 1px solid var(--ms-border-strong);
+  color: var(--ms-text-2);
   font-size: 12.5px;
   line-height: 1.6;
 }
@@ -766,13 +830,13 @@
 .ms-review-dispute {
   margin-top: 10px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--ms-warning-text) 28%, var(--ms-border));
-  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ms-warning-text) 30%, var(--ms-border));
+  border-radius: var(--ms-radius-sm);
   background: color-mix(in srgb, var(--ms-warning-text) 6%, var(--ms-surface));
 }
 
 .ms-triad-note {
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
   font-size: 11px;
   max-width: 320px;
   overflow: hidden;
@@ -791,7 +855,7 @@
 .ms-business-rules {
   padding: 10px 12px;
   border: 1px solid var(--ms-border);
-  border-radius: var(--ant-border-radius);
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
 }
 
@@ -822,7 +886,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -847,13 +911,13 @@
 
 .ms-trace-step {
   margin-right: 8px;
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-4);
   font-size: 11px;
 }
 
 .ms-ref-link--unverified {
   border-style: dashed;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
 }
 
 .ms-ref-link--active {
@@ -865,7 +929,7 @@
 .ms-excluded-panel {
   padding: 12px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
 }
 
@@ -878,7 +942,7 @@
 
 .ms-excluded-reason {
   margin-top: 4px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
   line-height: 1.65;
 }
@@ -886,7 +950,7 @@
 .ms-open-section {
   padding: 12px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
 }
 
@@ -906,25 +970,55 @@
   gap: 8px;
   padding: 8px 10px;
   border: 1px solid var(--ms-border);
-  border-radius: 8px;
-  background: var(--ms-surface-muted);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
 }
 
 .ms-open-card-main {
   min-width: 0;
 }
 
-/* 內嵌源碼對照檢視器 */
+/* ── 内嵌源码对照检视器：取证取景框，四角定位标记 ─────────── */
+
 .ms-inline-inspector {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border: 1px solid var(--ms-border-strong);
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   overflow: hidden;
-  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-inline-inspector::before,
+.ms-inline-inspector::after,
+.ms-snapshot-code-pane::before,
+.ms-snapshot-code-pane::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  width: 9px;
+  height: 9px;
+  border: 0 solid var(--ms-signal);
+  pointer-events: none;
+}
+
+.ms-inline-inspector::before,
+.ms-snapshot-code-pane::before {
+  top: -1px;
+  left: -1px;
+  border-top-width: 1px;
+  border-left-width: 1px;
+}
+
+.ms-inline-inspector::after,
+.ms-snapshot-code-pane::after {
+  right: -1px;
+  bottom: -1px;
+  border-right-width: 1px;
+  border-bottom-width: 1px;
 }
 
 .ms-inspector-bar {
@@ -936,7 +1030,7 @@
   gap: 8px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--ms-border);
-  background: var(--ms-surface-muted);
+  background: var(--ms-surface-2);
 }
 
 .ms-inspector-title {
@@ -952,14 +1046,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
+  font-family: var(--ms-code-font);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .ms-inspector-read-hint {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
   white-space: nowrap;
 }
 
@@ -975,18 +1071,23 @@
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  padding: 8px;
+  padding: 0;
   overflow: hidden;
 }
 
 .ms-inspector-body .ms-evidence-code {
   flex: 1;
   max-height: none;
+  border: 0;
+  border-radius: 0;
 }
 
-/* 完整快照代碼閱讀器（獨立行號槽 + 已讀區間標記） */
+/* 完整快照代码阅读器（独立行号槽 + 已读区间标记） */
 .ms-snapshot-code {
   padding: 8px 0;
+  font-family: var(--ms-code-font);
+  font-size: 12.5px;
+  line-height: 1.7;
 }
 
 .ms-snapshot-line {
@@ -999,16 +1100,18 @@
 
 .ms-snapshot-gutter {
   flex: none;
-  width: 52px;
+  width: 56px;
   padding: 0 10px 0 8px;
+  border-left: 2px solid transparent;
   color: var(--ms-code-bar-text);
+  font-size: 11px;
   text-align: right;
   user-select: none;
-  border-left: 2px solid transparent;
 }
 
+/* 已读区间：行号槽左缘的信号色边线。 */
 .ms-snapshot-line--read .ms-snapshot-gutter {
-  border-left-color: var(--ms-accent);
+  border-left-color: var(--ms-signal);
   color: var(--ms-code-text);
 }
 
@@ -1016,7 +1119,8 @@
   white-space: pre;
 }
 
-/* 畫布內嵌快照文件與覆蓋瀏覽器 */
+/* ── 画布内嵌快照文件与覆盖浏览器 ───────────── */
+
 .ms-canvas-code-tab {
   display: flex;
   flex: 1;
@@ -1040,7 +1144,7 @@
   padding: 8px;
   gap: 8px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
 }
 
@@ -1051,13 +1155,14 @@
 }
 
 .ms-snapshot-code-pane {
+  position: relative;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border: 1px solid var(--ms-border-strong);
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   overflow: hidden;
 }
@@ -1065,6 +1170,7 @@
 .ms-snapshot-code-pane .ms-evidence-code {
   flex: 1;
   max-height: none;
+  border: 0;
   border-radius: 0;
 }
 
@@ -1083,13 +1189,14 @@
 
 .ms-snapshot-ranges {
   color: var(--ms-code-bar-text);
-  font-size: 11px;
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
 }
 
 .ms-canvas-coverage-drawer {
   flex: none;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   padding: 6px 12px;
 }
@@ -1098,7 +1205,7 @@
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
 }
 
 .ms-coverage-details[open] .ms-detail-panel {
@@ -1150,7 +1257,7 @@
 }
 
 .ms-entrypoint-label {
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -1168,7 +1275,7 @@
   overflow-wrap: anywhere;
 }
 
-/* 圖譜節點鍵盤焦點 */
+/* 图谱节点键盘焦点 */
 .ms-gc-node:focus-visible rect:first-child {
   stroke: var(--ms-focus-ring);
   stroke-width: 2;
@@ -1180,5 +1287,3 @@
     grid-template-rows: 200px minmax(0, 1fr);
   }
 }
-
-

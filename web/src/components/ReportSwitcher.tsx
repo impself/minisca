@@ -410,7 +410,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
           items={[
             {
               key: 'calls',
-              label: workItems.length > 0 ? `执行明细 (${workItems.length} 项)` : '执行明细',
+              label: 'Agent 分工',
               children: (
                 <div className="ms-canvas-scroll">
                   {run.probe_report ? (
@@ -645,21 +645,20 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     }] : []),
     {
       key: 'calls',
-      label: '执行明细',
+      label: 'Agent 分工',
       children: (
         <div className="ms-canvas-scroll">
-          <RunPanel report={report} runs={runs} />
-          <CallsPanel report={report} />
           <Collapse
+            key={runId}
             size="small"
             className="ms-detail-collapse"
-            defaultActiveKey={workItems.length > 0 ? ['timeline'] : undefined}
+            defaultActiveKey={['timeline']}
             items={[
               {
                 key: 'timeline',
                 label: workItems.length > 0
-                  ? `执行时间线（${workItems.length} 项 · ${events.length} 条事件）`
-                  : `执行时间线（${events.length} 条）`,
+                  ? `分工详情（${workItems.length} 项）`
+                  : '分工详情',
                 children: (
                   <ExecutionTimeline
                     events={events}
@@ -670,6 +669,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
                     runId={runId}
                     generation={run.generation}
                     controlState={run.control_state}
+                    report={rep}
                     onInspectTarget={(next) => {
                       setTarget(next);
                       setTab('list');
@@ -692,6 +692,8 @@ export const ReportSwitcher = memo(function ReportSwitcher({
               },
             ]}
           />
+          <RunPanel report={report} runs={runs} />
+          <CallsPanel report={report} />
         </div>
       ),
     },

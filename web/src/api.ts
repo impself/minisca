@@ -20,6 +20,7 @@ export interface SnapshotDiffSummary {
   modified: string[];
   deleted: string[];
   affected_entrypoints?: AffectedEntrypoint[];
+  affected_entrypoints_status?: 'complete' | 'incomplete' | 'truncated';
 }
 
 export interface ScanItem {
@@ -93,10 +94,28 @@ export interface WorkItemCall {
   created_at: string;
 }
 
+export interface AgentAssignment {
+  work_id: string;
+  open_question: string;
+}
+
+export interface WorkItemActivity {
+  open_question?: string;
+  target_location?: AttackSurfaceLocation;
+  assignments: AgentAssignment[];
+  findings?: {
+    candidates: Array<{ title: string; location?: AttackSurfaceLocation }>;
+    excluded_count: number;
+    open_count: number;
+  };
+  verdict?: { decision: string; reason: string };
+}
+
 export interface WorkItemDetail {
   work_item: WorkItem;
   evidence: WorkItemEvidence[];
   model_calls: WorkItemCall[];
+  activity: WorkItemActivity;
 }
 
 export interface StageTiming {
@@ -346,6 +365,60 @@ function parseWorkItemCall(data: unknown): WorkItemCall {
   };
 }
 
+function parseAgentAssignments(data: unknown): AgentAssignment[] {
+  if (!Array.isArray(data)) throw new ApiError('invalid_response', 'Agent 分工响应无效', 0);
+  return data.map((item) => {
+    if (!isObject(item)) throw new ApiError('invalid_response', 'Agent 分工条目无效', 0);
+    return {
+      work_id: requireString(item, 'work_id'),
+      open_question: requireString(item, 'open_question'),
+    };
+  });
+}
+
+function parseWorkItemActivity(data: unknown): WorkItemActivity {
+  if (data === undefined) return { assignments: [] };
+  const invalid = 'Agent 工作项结果响应无效';
+  if (!isObject(data)) throw new ApiError('invalid_response', invalid, 0);
+  const summary = data.findings;
+  let findings: WorkItemActivity['findings'];
+  if (summary !== undefined) {
+    if (!isObject(summary) || !Array.isArray(summary.candidates)
+      || typeof summary.excluded_count !== 'number' || typeof summary.open_count !== 'number') {
+      throw new ApiError('invalid_response', invalid, 0);
+    }
+    findings = {
+      candidates: summary.candidates.map((candidate) => {
+        if (!isObject(candidate)) throw new ApiError('invalid_response', invalid, 0);
+        return {
+          title: requireString(candidate, 'title', invalid),
+          location: isSourceLocation(candidate.location) ? candidate.location : undefined,
+        };
+      }),
+      excluded_count: summary.excluded_count,
+      open_count: summary.open_count,
+    };
+  }
+  return {
+    open_question: optionalString(data, 'open_question'),
+    target_location: isSourceLocation(data.target_location) ? data.target_location : undefined,
+    assignments: data.assignments === undefined ? [] : parseAgentAssignments(data.assignments),
+    findings,
+    verdict: isObject(data.verdict) ? {
+      decision: requireString(data.verdict, 'decision', invalid),
+      reason: requireString(data.verdict, 'reason', invalid),
+    } : undefined,
+  };
+}
+
+export function getAgentPlan(scanId: string, runId: string): Promise<AgentAssignment[]> {
+  const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/agent-plan`;
+  return getJSON(path, (data) => {
+    if (!isObject(data)) throw new ApiError('invalid_response', 'Agent 分工响应无效', 0);
+    return parseAgentAssignments(data.assignments);
+  });
+}
+
 export function getWorkItemDetail(scanId: string, runId: string, workId: string): Promise<WorkItemDetail> {
   const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/work-items/${encodeURIComponent(workId)}`;
   return getJSON(path, (data) => {
@@ -356,6 +429,7 @@ export function getWorkItemDetail(scanId: string, runId: string, workId: string)
       work_item: parseWorkItem(data.work_item, '工作项详情响应无效'),
       evidence: data.evidence.map(parseWorkItemEvidence),
       model_calls: data.model_calls.map(parseWorkItemCall),
+      activity: parseWorkItemActivity(data.activity),
     };
   });
 }
@@ -412,6 +486,10 @@ function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
 function parseDiffSummary(data: unknown): SnapshotDiffSummary | undefined {
   if (data == null) return undefined;
   if (!isObject(data)) throw new ApiError('invalid_response', '增量差异摘要无效', 0);
+  const status = data.affected_entrypoints_status;
+  if (status !== undefined && status !== 'complete' && status !== 'incomplete' && status !== 'truncated') {
+    throw new ApiError('invalid_response', '受影响入口清单状态无效', 0);
+  }
   const parseList = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   const affected: AffectedEntrypoint[] = Array.isArray(data.affected_entrypoints)
     ? data.affected_entrypoints.filter(isObject).map((ep) => ({
@@ -433,6 +511,7 @@ function parseDiffSummary(data: unknown): SnapshotDiffSummary | undefined {
     modified: parseList(data.modified),
     deleted: parseList(data.deleted),
     affected_entrypoints: affected.length > 0 ? affected : undefined,
+    affected_entrypoints_status: status,
   };
 }
 
@@ -672,6 +751,7 @@ export interface VerificationReview {
   status: 'confirmed_both' | 'disputed' | 'unverified';
   worker_verdict?: string;
   verifier_verdict?: string;
+  work_id?: string;
   reason?: string;
   verifier_refs?: ReportRef[];
 }

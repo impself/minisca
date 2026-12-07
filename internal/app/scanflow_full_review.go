@@ -110,8 +110,20 @@ func (g *workStageGateway) authorize(ctx context.Context, scanID, runID, reqID, 
 		AND work_key = $2 ORDER BY generation LIMIT 1`, runID, g.lease.WorkKey).Scan(&originalWorkID); err != nil {
 		return modelgate.Decision{}, err
 	}
-	logicalReqID := store.ScanFlowWorkRequestPrefix + originalWorkID + "/" + reqID
-	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, logicalReqID, purpose, inputTokens, modelName, profileID)
+	requestPrefix := store.ScanFlowWorkRequestPrefix + originalWorkID + "/"
+	// 阶段重试会产生新的通信编号，仍需核对同一工作项尚未确认结果的调用。
+	var pendingCallID string
+	err = tx.QueryRow(ctx, `SELECT call_id::text FROM model_calls
+		WHERE run_id = $1::uuid AND starts_with(request_id, $2)
+		  AND status IN ('authorized', 'sent', 'unknown')
+		ORDER BY created_at, call_id LIMIT 1`, runID, requestPrefix).Scan(&pendingCallID)
+	if err == nil {
+		return modelgate.Decision{CallID: pendingCallID}, fmt.Errorf("模型调用 %s 结果未确认，禁止重发", pendingCallID)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return modelgate.Decision{}, fmt.Errorf("query unsettled model call: %w", err)
+	}
+	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, requestPrefix+reqID, purpose, inputTokens, modelName, profileID)
 	if err != nil {
 		return decision, err
 	}

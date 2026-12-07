@@ -243,6 +243,7 @@ type ScanInput struct {
 	GitURL     string
 	GitRef     string
 	GitCommit  string
+	ProjectID  string
 	BaseTaskID string
 	SkillIDs   []string
 	Scope      tools.Scope
@@ -253,6 +254,20 @@ var ErrIdempotencyConflict = errors.New("idempotency key conflict")
 
 // ImportTask 保存用户原文供展示，自动执行时将所选技能指令并入 Agent 目标。
 func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInput) (ImportResult, error) {
+	if input.Key == "" {
+		return s.importTask(ctx, zipPath, input, "")
+	}
+	digest, err := contentDigest(zipPath, input)
+	if err != nil {
+		return ImportResult{}, err
+	}
+	if result, err := s.reuseImport(ctx, input.Key, digest); !errors.Is(err, store.ErrTaskNotFound) {
+		return result, err
+	}
+	return s.importTask(ctx, zipPath, input, digest)
+}
+
+func (s *Service) importTask(ctx context.Context, zipPath string, input ScanInput, digest string) (ImportResult, error) {
 	taskInput := store.TaskInput{
 		Goal:          input.Goal,
 		SourceKind:    input.SourceKind,
@@ -269,23 +284,15 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 	if input.GitCommit != "" {
 		taskInput.GitCommit = new(input.GitCommit)
 	}
+	if input.ProjectID != "" {
+		taskInput.ProjectID = new(input.ProjectID)
+	}
 	if input.BaseTaskID != "" {
 		taskInput.BaseTaskID = new(input.BaseTaskID)
 	}
 	if input.Key != "" {
-		digest, err := contentDigest(zipPath, input)
-		if err != nil {
-			return ImportResult{}, err
-		}
 		taskInput.IdempotencyKey = &input.Key
 		taskInput.ContentDigest = &digest
-		existing, err := s.Store.GetTaskByIdempotencyKey(ctx, input.Key)
-		if err == nil {
-			return reusedImport(existing, digest)
-		}
-		if !errors.Is(err, store.ErrTaskNotFound) {
-			return ImportResult{}, err
-		}
 	}
 	var baseDetails TaskDetails
 	if input.BaseTaskID != "" {
@@ -309,11 +316,7 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 	}
 	task, err := s.Store.CreateTask(ctx, taskInput)
 	if errors.Is(err, store.ErrDuplicateTaskKey) {
-		existing, gerr := s.Store.GetTaskByIdempotencyKey(ctx, input.Key)
-		if gerr != nil {
-			return ImportResult{}, gerr
-		}
-		return reusedImport(existing, *taskInput.ContentDigest)
+		return s.reuseImport(ctx, input.Key, digest)
 	}
 	if err != nil {
 		return ImportResult{}, err
@@ -364,7 +367,11 @@ func (s *Service) ImportTask(ctx context.Context, zipPath string, input ScanInpu
 	return ImportResult{Task: task, FileCount: len(snap.Files)}, nil
 }
 
-func reusedImport(task store.Task, digest string) (ImportResult, error) {
+func (s *Service) reuseImport(ctx context.Context, key, digest string) (ImportResult, error) {
+	task, err := s.Store.GetTaskByIdempotencyKey(ctx, key)
+	if err != nil {
+		return ImportResult{}, err
+	}
 	result := ImportResult{Task: task}
 	if task.ContentDigest == nil || *task.ContentDigest != digest {
 		return result, ErrIdempotencyConflict

@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,9 +11,18 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/impself/minisca/internal/store"
 )
 
-func setupLocalBareGitHTTP(t *testing.T, commits []map[string]string) (repoURL string, shas []string) {
+type localBareGitHTTP struct {
+	url       string
+	commits   []string
+	setBranch func(string, string)
+	stop      func()
+}
+
+func setupLocalBareGitHTTP(t *testing.T, commits []map[string]string) localBareGitHTTP {
 	t.Helper()
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
@@ -38,6 +49,7 @@ func setupLocalBareGitHTTP(t *testing.T, commits []map[string]string) (repoURL s
 		t.Fatal(err)
 	}
 	mustGit(workDir, "init", "-b", "main")
+	var shas []string
 	for i, files := range commits {
 		for name, content := range files {
 			full := filepath.Join(workDir, filepath.FromSlash(name))
@@ -58,16 +70,25 @@ func setupLocalBareGitHTTP(t *testing.T, commits []map[string]string) (repoURL s
 	mustGit(bareDir, "update-server-info")
 	srv := httptest.NewServer(http.FileServer(http.Dir(base)))
 	t.Cleanup(srv.Close)
-	return srv.URL + "/repo.git", shas
+	return localBareGitHTTP{
+		url:     srv.URL + "/repo.git",
+		commits: shas,
+		setBranch: func(branch, commit string) {
+			mustGit(bareDir, "update-ref", "refs/heads/"+branch, commit)
+			mustGit(bareDir, "update-server-info")
+		},
+		stop: srv.Close,
+	}
 }
 
 func TestCreateGitScanHTTP(t *testing.T) {
 	r, svc := newTestRouter(t)
-	repoURL, shas := setupLocalBareGitHTTP(t, []map[string]string{
+	repo := setupLocalBareGitHTTP(t, []map[string]string{
 		{
 			"main.go": "package main\nimport \"net/http\"\nfunc main() { http.HandleFunc(\"/health\", nil) }\n",
 		},
 	})
+	repoURL, shas := repo.url, repo.commits
 
 	// 1. 拒绝非法协议、云元数据与非法引用。
 	postJSON(t, r, "/api/scans/git", `{"git_url":"file:///etc/passwd","prompt":"test"}`, http.StatusBadRequest)
@@ -153,4 +174,84 @@ func TestCreateGitScanHTTP(t *testing.T) {
 			t.Fatalf("snapshot must not contain .git files: %s", f.Path)
 		}
 	}
+}
+
+func TestGitScanReplayPreservesSnapshot(t *testing.T) {
+	r, svc := newTestRouter(t)
+	t.Setenv("MINISCA_ALLOW_PRIVATE_GIT", "1")
+	repo := setupLocalBareGitHTTP(t, []map[string]string{
+		{"main.go": "package main\nconst Revision = 1\n"},
+		{"main.go": "package main\nconst Revision = 2\n"},
+	})
+	project, err := svc.Store.CreateProject(t.Context(), store.ProjectInput{Name: "Git 审查"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(body gitScanBody, key string, status int) gitCreateBody {
+		t.Helper()
+		payload, err := jsonv2.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/scans/git", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("POST /api/scans/git = %d, want %d: %s", rec.Code, status, rec.Body.String())
+		}
+		var result gitCreateBody
+		if status == http.StatusAccepted {
+			if err := jsonv2.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+	input := gitScanBody{GitURL: repo.url, Ref: "review", Prompt: "核查 Git 快照", ProjectID: project.ID}
+	repo.setBranch(input.Ref, repo.commits[0])
+	created := post(input, "git-replay", http.StatusAccepted)
+	if created.ScanID == "" || created.ImportStatus != "ready" || created.GitCommit == nil || *created.GitCommit != repo.commits[0] {
+		t.Fatalf("unexpected initial import: %+v", created)
+	}
+	task, err := svc.Store.GetTask(t.Context(), created.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ProjectID == nil || *task.ProjectID != project.ID {
+		t.Fatalf("initial import has project %v, want %s", task.ProjectID, project.ID)
+	}
+
+	repo.setBranch(input.Ref, repo.commits[1])
+	assertReplay := func(replay gitCreateBody) {
+		t.Helper()
+		if replay.ScanID != created.ScanID || replay.GitCommit == nil || *replay.GitCommit != repo.commits[0] {
+			t.Fatalf("unexpected replay: %+v, want %s at %s", replay, created.ScanID, repo.commits[0])
+		}
+	}
+	assertReplay(post(input, "git-replay", http.StatusAccepted))
+	fresh := post(input, "git-fresh", http.StatusAccepted)
+	if fresh.ScanID == created.ScanID || fresh.GitCommit == nil || *fresh.GitCommit != repo.commits[1] {
+		t.Fatalf("new submission did not use the current branch: %+v", fresh)
+	}
+
+	if err := svc.Store.SetTaskProject(t.Context(), created.ScanID, nil); err != nil {
+		t.Fatal(err)
+	}
+	repo.stop()
+	assertReplay(post(input, "git-replay", http.StatusAccepted))
+	task, err = svc.Store.GetTask(t.Context(), created.ScanID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.ProjectID != nil {
+		t.Fatalf("replay changed the current project: %s", *task.ProjectID)
+	}
+	changed := input
+	changed.Prompt = "核查其他问题"
+	post(changed, "git-replay", http.StatusConflict)
+	changed = input
+	changed.ProjectID = ""
+	post(changed, "git-replay", http.StatusConflict)
 }

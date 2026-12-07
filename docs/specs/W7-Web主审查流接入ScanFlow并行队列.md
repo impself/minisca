@@ -37,6 +37,7 @@ W7 将 Web 主审查流与 V3 ScanFlow 并行队列全面打通：
 - `internal/store/scanflow_inspection.go`：新增 `ScanFlowWorkRequestPrefix = "scanflow-work/"`，使 `plan`/`investigate`/`verify` 全部模型调用与凭证统一按 `work_id` 归属并可在前端 `WorkItemInspector` 检视。
 - `internal/store/reviews.go`：抽取 `StartReviewTx(ctx, tx, input)`，使 `StartScanFlowReview` 可在单事务内原子创建 `review_runs`、写入 `plan` 工作项与 Outbox 事件。
 - `internal/scanflow/lease.go`：将 `LockVerificationClaim` 泛化为按 `lease.Kind` 校验的 `LockWorkClaim`，覆盖所有阶段工作项的 `fencing_token`/租约/代次守卫。
+- Go 在同一准入事务内核对工作项的账本。存在 `authorized`、`sent` 或 `unknown` 调用时，保留原调用编号并拒绝新发送。阶段重试更换 Python 通信编号不改变这项约束。
 - `cmd/minisca/worker.go`：将常驻 Worker 执行入口切换至 `svc.ExecuteScanFlowWork`。
 
 ### 2.3 Web `serve --scanflow` 接线与续审打通

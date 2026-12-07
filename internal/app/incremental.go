@@ -80,39 +80,48 @@ func buildIncrementalDiff(
 		diff.BaseCommit = *baseTask.GitCommit
 	}
 
-	// 仅在可读且变更的文件上提取受影响入口，尊重用户 deny_read_paths。
-	if root, rerr := os.OpenRoot(filepath.Join(headTaskDir, "source")); rerr == nil {
-		if svc, nerr := tools.NewService(root, headSnap.Files, tools.Scope{
-			Analyze:  changed,
-			DenyRead: denyRead,
-		}, ""); nerr == nil {
-			defer svc.Close()
-			if surface, serr := svc.AttackSurface(ctx, tools.AttackSurfaceQuery{Limit: tools.MaxAttackSurfaceLimit}); serr == nil {
-				changedSet := make(map[string]struct{}, len(changed))
-				for _, p := range changed {
-					changedSet[p] = struct{}{}
-				}
-				for _, ep := range surface.Entrypoints {
-					if _, hit := changedSet[ep.Path]; !hit {
-						continue
-					}
-					diff.AffectedEntrypoints = append(diff.AffectedEntrypoints, store.AffectedEntrypoint{
-						ID:            ep.ID,
-						Kind:          ep.Kind,
-						Method:        ep.Method,
-						Route:         ep.Route,
-						HandlerSymbol: ep.HandlerSymbol,
-						Path:          ep.Path,
-						Start:         ep.Start,
-						End:           ep.End,
-					})
-				}
-			}
-		} else {
-			_ = root.Close()
-		}
-	}
+	diff.AffectedEntrypoints, diff.AffectedEntrypointsStatus = affectedEntrypoints(ctx, filepath.Join(headTaskDir, "source"), headSnap.Files, changed, denyRead)
 	return diff, slices.Clone(changed), nil
+}
+
+// affectedEntrypoints 在可读的变更文件上识别入口，尊重 deny_read_paths。
+// 截断优先于不完整；任一步失败时不给出入口和状态，页面据此显示完整性未知。
+func affectedEntrypoints(ctx context.Context, sourceDir string, files []workspace.FileEntry, changed, denyRead []string) ([]store.AffectedEntrypoint, string) {
+	root, err := os.OpenRoot(sourceDir)
+	if err != nil {
+		return nil, ""
+	}
+	svc, err := tools.NewService(root, files, tools.Scope{Analyze: changed, DenyRead: denyRead}, "")
+	if err != nil {
+		_ = root.Close()
+		return nil, ""
+	}
+	defer svc.Close()
+	surface, err := svc.AttackSurface(ctx, tools.AttackSurfaceQuery{Limit: tools.MaxAttackSurfaceLimit, AnalyzeOnly: true})
+	if err != nil {
+		return nil, ""
+	}
+	status := "incomplete"
+	switch {
+	case surface.Truncated:
+		status = "truncated"
+	case surface.Complete:
+		status = "complete"
+	}
+	var entrypoints []store.AffectedEntrypoint
+	for _, ep := range surface.Entrypoints {
+		entrypoints = append(entrypoints, store.AffectedEntrypoint{
+			ID:            ep.ID,
+			Kind:          ep.Kind,
+			Method:        ep.Method,
+			Route:         ep.Route,
+			HandlerSymbol: ep.HandlerSymbol,
+			Path:          ep.Path,
+			Start:         ep.Start,
+			End:           ep.End,
+		})
+	}
+	return entrypoints, status
 }
 
 func formatIncrementalGoalHint(diff *store.SnapshotDiffSummary) string {

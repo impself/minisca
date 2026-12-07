@@ -43,6 +43,42 @@ type WorkItemInspection struct {
 	WorkItem   WorkItem           `json:"work_item"`
 	Evidence   []WorkItemEvidence `json:"evidence"`
 	ModelCalls []WorkItemCall     `json:"model_calls"`
+	Activity   WorkItemActivity   `json:"activity"`
+}
+
+type AgentAssignment struct {
+	WorkID       string `json:"work_id"`
+	OpenQuestion string `json:"open_question"`
+}
+
+type WorkItemLocation struct {
+	Path  string `json:"path"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+}
+
+type WorkItemCandidate struct {
+	Title    string           `json:"title"`
+	Location WorkItemLocation `json:"location"`
+}
+
+type WorkItemFindings struct {
+	Candidates    []WorkItemCandidate `json:"candidates"`
+	ExcludedCount int                 `json:"excluded_count"`
+	OpenCount     int                 `json:"open_count"`
+}
+
+type WorkItemVerdict struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+type WorkItemActivity struct {
+	OpenQuestion string            `json:"open_question,omitempty"`
+	Target       *WorkItemLocation `json:"target_location,omitempty"`
+	Assignments  []AgentAssignment `json:"assignments,omitempty"`
+	Findings     *WorkItemFindings `json:"findings,omitempty"`
+	Verdict      *WorkItemVerdict  `json:"verdict,omitempty"`
 }
 
 // 已读取证据按 run_id 与 work_key 归属；模型幂等编号绑定该逻辑工作项最早的编号。
@@ -84,7 +120,7 @@ const workItemDocument = `jsonb_build_object(
 var ErrWorkItemNotFound = errors.New("work item not found in current generation")
 
 func (s *Store) InspectWorkItem(ctx context.Context, scanID, runID, workID string) (WorkItemInspection, error) {
-	var raw []byte
+	var raw, payload, result []byte
 	err := s.pool.QueryRow(ctx, `SELECT jsonb_build_object(
 		'work_item', `+workItemDocument+`,
 		'evidence', COALESCE((SELECT jsonb_agg(jsonb_build_object(
@@ -95,9 +131,10 @@ func (s *Store) InspectWorkItem(ctx context.Context, scanID, runID, workID strin
 			'call_id', m.call_id, 'purpose', m.purpose, 'status', m.status, 'model_name', m.model_name,
 			'prompt_tokens', m.prompt_tokens, 'completion_tokens', m.completion_tokens, 'created_at', m.created_at
 		) ORDER BY m.created_at, m.call_id) `+workItemCallsFrom+`), '[]'::jsonb)
-	) FROM review_runs r JOIN work_items w ON w.run_id = r.id AND w.scan_id = r.task_id AND w.generation = r.generation
+	), w.payload, w.result FROM review_runs r
+	JOIN work_items w ON w.run_id = r.id AND w.scan_id = r.task_id AND w.generation = r.generation
 	`+workItemStats+`
-	WHERE r.task_id = $1::uuid AND r.id = $2::uuid AND w.id = $3::uuid`, scanID, runID, workID).Scan(&raw)
+	WHERE r.task_id = $1::uuid AND r.id = $2::uuid AND w.id = $3::uuid`, scanID, runID, workID).Scan(&raw, &payload, &result)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return WorkItemInspection{}, ErrWorkItemNotFound
 	}
@@ -108,5 +145,76 @@ func (s *Store) InspectWorkItem(ctx context.Context, scanID, runID, workID strin
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return WorkItemInspection{}, fmt.Errorf("decode work item %s: %w", workID, err)
 	}
+	out.Activity = workItemActivity(out.WorkItem.Kind, payload, result)
 	return out, nil
+}
+
+// workItemActivity 取出界面展示的分工与结论。payload 与 result 的形状随运行
+// 类型变化：读取诊断与源码复核保存的是读取清单，只有全流程审查保存了这些
+// 字段。形状不符时对应字段保持为空，不影响工作项的其余详情。
+func workItemActivity(kind string, payload, result []byte) WorkItemActivity {
+	var activity WorkItemActivity
+	switch kind {
+	case "investigate":
+		var input AgentAssignment
+		if json.Unmarshal(payload, &input) == nil {
+			activity.OpenQuestion = input.OpenQuestion
+		}
+	case "verify":
+		var input struct {
+			Target *WorkItemLocation `json:"target_location"`
+		}
+		if json.Unmarshal(payload, &input) == nil {
+			activity.Target = input.Target
+		}
+	}
+	if len(result) == 0 {
+		return activity
+	}
+
+	// 只返回界面使用的交接与结论字段。
+	var saved struct {
+		Handoffs   []AgentAssignment   `json:"handoffs"`
+		Candidates []WorkItemCandidate `json:"candidates"`
+		Excluded   []struct{}          `json:"excluded"`
+		OpenItems  []struct{}          `json:"open_items"`
+		Verdict    *WorkItemVerdict    `json:"verdict"`
+	}
+	if json.Unmarshal(result, &saved) != nil {
+		return activity
+	}
+	switch kind {
+	case "plan":
+		activity.Assignments = saved.Handoffs
+	case "investigate", "finalize":
+		if saved.Candidates != nil {
+			activity.Findings = &WorkItemFindings{Candidates: saved.Candidates, ExcludedCount: len(saved.Excluded), OpenCount: len(saved.OpenItems)}
+		}
+	case "verify":
+		activity.Verdict = saved.Verdict
+	}
+	return activity
+}
+
+// AgentPlan 读取单进程运行最新检查点里的规划分工。handoffs 由 Python 流水线保存
+// 检查点时写入；并行运行的分工保存在 plan 工作项结果里，见 InspectWorkItem。
+func (s *Store) AgentPlan(ctx context.Context, scanID, runID string) ([]AgentAssignment, error) {
+	var raw []byte
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(NULLIF((
+		SELECT c.state->'handoffs' FROM checkpoints c
+		WHERE c.scan_id = r.task_id AND c.run_id = r.id
+		ORDER BY c.created_at DESC, c.id DESC LIMIT 1
+	), 'null'::jsonb), '[]'::jsonb)
+	FROM review_runs r WHERE r.task_id = $1::uuid AND r.id = $2::uuid`, scanID, runID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrRunNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read agent plan %s: %w", runID, err)
+	}
+	var assignments []AgentAssignment
+	if err := json.Unmarshal(raw, &assignments); err != nil {
+		return nil, fmt.Errorf("decode agent plan %s: %w", runID, err)
+	}
+	return assignments, nil
 }

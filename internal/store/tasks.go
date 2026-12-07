@@ -37,13 +37,14 @@ type AffectedEntrypoint struct {
 
 // SnapshotDiffSummary 记录相对于基线任务的确定性文件变更与受影响入口。
 type SnapshotDiffSummary struct {
-	BaseTaskID          string               `json:"base_task_id"`
-	BaseCommit          string               `json:"base_commit,omitempty"`
-	HeadCommit          string               `json:"head_commit,omitempty"`
-	Added               []string             `json:"added"`
-	Modified            []string             `json:"modified"`
-	Deleted             []string             `json:"deleted"`
-	AffectedEntrypoints []AffectedEntrypoint `json:"affected_entrypoints,omitempty"`
+	BaseTaskID                string               `json:"base_task_id"`
+	BaseCommit                string               `json:"base_commit,omitempty"`
+	HeadCommit                string               `json:"head_commit,omitempty"`
+	Added                     []string             `json:"added"`
+	Modified                  []string             `json:"modified"`
+	Deleted                   []string             `json:"deleted"`
+	AffectedEntrypoints       []AffectedEntrypoint `json:"affected_entrypoints,omitempty"`
+	AffectedEntrypointsStatus string               `json:"affected_entrypoints_status,omitempty"`
 }
 
 // Task 对应 tasks 表。ID 为 uuid 字符串（服务端 uuidv7()
@@ -79,6 +80,7 @@ type TaskInput struct {
 	GitURL         *string
 	GitRef         *string
 	GitCommit      *string
+	ProjectID      *string
 	BaseTaskID     *string
 	IdempotencyKey *string
 	ContentDigest  *string
@@ -109,11 +111,11 @@ func (s *Store) CreateTask(ctx context.Context, input TaskInput) (Task, error) {
 	}
 	row := tx.QueryRow(ctx,
 		`INSERT INTO tasks (goal, import_status, source_kind, git_url, git_ref, git_commit, base_task_id,
-		                    idempotency_key, content_digest, analyze_paths, deny_read_paths, start_pending)
-		 VALUES ($1, 'importing', $2, $3, $4, $5, $6::uuid, $7, $8, COALESCE($9::text[], '{}'), COALESCE($10::text[], '{}'), $11)
+		                    idempotency_key, content_digest, analyze_paths, deny_read_paths, start_pending, project_id)
+		 VALUES ($1, 'importing', $2, $3, $4, $5, $6::uuid, $7, $8, COALESCE($9::text[], '{}'), COALESCE($10::text[], '{}'), $11, $12::uuid)
 		 RETURNING `+taskColumns,
 		input.Goal, sourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID,
-		input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending,
+		input.IdempotencyKey, input.ContentDigest, input.AnalyzePaths, input.DenyReadPaths, input.StartPending, input.ProjectID,
 	)
 	task, err := scanTask(row)
 	var pgErr *pgconn.PgError

@@ -80,6 +80,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.POST("/api/scans/:id/runs/:run_id/findings/:index/skill-draft", limitSmallBody(), a.createFindingSkillDraft)
 	r.GET("/api/scans/:id/runs/:run_id/evidence/:evidence_id", a.scanEvidence)
 	r.GET("/api/scans/:id/runs/:run_id/work-items/:work_id", a.workItemDetails)
+	r.GET("/api/scans/:id/runs/:run_id/agent-plan", a.agentPlan)
 	r.POST("/api/agent/sessions", limitAgentBody(), a.createAgentSession)
 	r.GET("/api/agent/sessions", a.listAgentSessions)
 	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
@@ -419,7 +420,25 @@ func (a api) workItemDetails(c *gin.Context) {
 	}
 	respondJSON(c, http.StatusOK, gin.H{
 		"work_item": workItemViewOf(detail.WorkItem), "evidence": detail.Evidence, "model_calls": detail.ModelCalls,
+		"activity": detail.Activity,
 	})
+}
+
+func (a api) agentPlan(c *gin.Context) {
+	scanID, runID := c.Param("id"), c.Param("run_id")
+	if !validUUID(scanID) || !validUUID(runID) {
+		respondError(c, http.StatusBadRequest, "invalid_run_identity", "会话和运行编号须为 UUID")
+		return
+	}
+	assignments, err := a.svc.Store.AgentPlan(c.Request.Context(), scanID, runID)
+	switch {
+	case errors.Is(err, store.ErrRunNotFound):
+		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
+	case err != nil:
+		respondInternal(c, err)
+	default:
+		respondJSON(c, http.StatusOK, gin.H{"assignments": assignments})
+	}
 }
 
 // startScanRun 处理 POST /api/scans/:id/runs：在既有快照上按用户补充的

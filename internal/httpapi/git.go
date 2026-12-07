@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workspace"
 )
@@ -46,17 +47,10 @@ func (a api) createGitScan(c *gin.Context) {
 		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
 		return
 	}
-	var projectID *string
-	if id := strings.TrimSpace(body.ProjectID); id != "" {
-		if !validUUID(id) {
-			respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
-			return
-		}
-		if _, err := a.svc.Store.GetProject(c.Request.Context(), id); err != nil {
-			respondError(c, http.StatusBadRequest, "project_not_found", "项目不存在或已删除")
-			return
-		}
-		projectID = &id
+	projectID := strings.TrimSpace(body.ProjectID)
+	if projectID != "" && !validUUID(projectID) {
+		respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
+		return
 	}
 	baseTaskID := strings.TrimSpace(body.BaseTaskID)
 	if baseTaskID != "" && !validUUID(baseTaskID) {
@@ -84,18 +78,13 @@ func (a api) createGitScan(c *gin.Context) {
 		GitRef:     body.Ref,
 		Goal:       body.Prompt,
 		Key:        idemKey,
+		ProjectID:  projectID,
 		BaseTaskID: baseTaskID,
 		SkillIDs:   skillIDs,
 		Scope:      tools.Scope{Analyze: body.AnalyzePaths, DenyRead: body.DenyReadPaths},
 	})
 	switch {
 	case err == nil:
-		if projectID != nil {
-			if err := a.svc.Store.SetTaskProject(c.Request.Context(), result.Task.ID, projectID); err != nil {
-				respondInternal(c, err)
-				return
-			}
-		}
 		respondJSON(c, http.StatusAccepted, gitCreateBody{
 			ScanID:       result.Task.ID,
 			ImportStatus: result.Task.ImportStatus,
@@ -109,6 +98,8 @@ func (a api) createGitScan(c *gin.Context) {
 		respondError(c, http.StatusBadGateway, "git_fetch_failed", err.Error())
 	case errors.Is(err, app.ErrIdempotencyConflict):
 		respondError(c, http.StatusConflict, "idempotency_conflict", "相同提交键已用于不同内容")
+	case errors.Is(err, store.ErrProjectNotFound):
+		respondError(c, http.StatusBadRequest, "project_not_found", "项目不存在或已删除")
 	case errors.Is(err, app.ErrBaseTaskNotReady):
 		respondError(c, http.StatusBadRequest, "invalid_base_task", "增量基线会话不存在或快照尚未就绪")
 	case errors.Is(err, app.ErrNoChangedFiles):

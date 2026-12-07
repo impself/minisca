@@ -100,6 +100,32 @@
   font-weight: 600;
 }
 
+.ms-agent-work-text,
+.ms-agent-work-list {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.ms-agent-work-text {
+  margin: 4px 0 8px;
+}
+
+.ms-agent-work-list {
+  margin: 6px 0 8px;
+  padding-inline-start: 1.4em;
+}
+
+.ms-agent-work-list li + li {
+  margin-top: 6px;
+}
+
+.ms-agent-work-location {
+  display: block;
+  color: var(--ant-color-text-secondary);
+}
+
 .ms-timeline-stage-count {
   color: var(--ant-color-text-tertiary);
   font-size: 11px;

@@ -907,6 +907,8 @@ export function ChatWorkspace({
 
   // ── 会话态：双栏协同审查工作台 ──────────────────
   const goalText = detail.goal.trim() ? detail.goal : '全面安全审查（默认全量）';
+  const diffSummary = detail.diff_summary;
+  const affectedEntrypointsStatus = diffSummary?.affected_entrypoints_status;
   const selectedRun = detail.runs.find((run) => run.id === selectedRunId) ?? detail.runs[0];
   const hasTechnicalReport = detail.runs.some((run) => run.status === 'completed' && !run.business_context);
   const businessReviewBlocked = runInProgress || Boolean(pausedRun) || Boolean(dispatchingQueueId);
@@ -1137,16 +1139,19 @@ export function ChatWorkspace({
                             : <><FileZipOutlined /> ZIP 源码快照</>}
                         </div>
                         <div className="ms-message-text">{goalText}</div>
-                        {detail.diff_summary && (
+                        {diffSummary && (
                           <div className="ms-diff-summary-box" role="region" aria-label="增量变更摘要">
                             <span className="ms-diff-summary-head">
-                              <DiffOutlined /> 增量复审（相对 #{detail.diff_summary.base_task_id.slice(0, 8)}）
+                              <DiffOutlined /> 增量复审（相对 #{diffSummary.base_task_id.slice(0, 8)}）
                             </span>
                             <span className="ms-mono ms-diff-summary-counts">
-                              +{detail.diff_summary.added.length} 新增 · ~{detail.diff_summary.modified.length} 修改 · -{detail.diff_summary.deleted.length} 删除
-                              {detail.diff_summary.affected_entrypoints && detail.diff_summary.affected_entrypoints.length > 0
-                                ? ` · ${detail.diff_summary.affected_entrypoints.length} 处受影响入口`
+                              +{diffSummary.added.length} 新增 · ~{diffSummary.modified.length} 修改 · -{diffSummary.deleted.length} 删除
+                              {affectedEntrypointsStatus !== undefined || diffSummary.affected_entrypoints?.length
+                                ? ` · 已识别 ${diffSummary.affected_entrypoints?.length ?? 0} 处受影响入口`
                                 : ''}
+                              {affectedEntrypointsStatus === 'truncated' && ' · 入口清单已截断'}
+                              {affectedEntrypointsStatus === 'incomplete' && ' · 入口清单不完整'}
+                              {affectedEntrypointsStatus === undefined && ' · 入口清单完整性未知'}
                             </span>
                           </div>
                         )}
@@ -1597,8 +1602,8 @@ function LiveAuditCanvas({
   }, [events]);
   const workDone = workItems.filter((item) => item.status === 'succeeded').length;
   const timelineLabel = workItems.length > 0
-    ? `执行时间线 (${workDone}/${workItems.length} 项)`
-    : `执行记录 (${events.length})`;
+    ? `Agent 分工 (${workDone}/${workItems.length} 项)`
+    : 'Agent 分工';
 
   return (
     <div className="ms-audit-canvas">

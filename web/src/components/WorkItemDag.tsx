@@ -21,6 +21,7 @@ import {
   type StatusView,
 } from '../status';
 import { CopyButton } from './CopyButton';
+import { AgentWorkResult } from './AgentWorkResults';
 import type { CodeInspectionTarget } from './ReportView';
 import { StatusChip } from './StatusChip';
 import './WorkItemDag.css';
@@ -697,6 +698,7 @@ export function WorkItemInspector({
 
       {detail && (
         <div className="ms-dag-inspector-sections">
+          <AgentWorkResult activity={detail.activity} kind={current.kind} />
           <div className="ms-dag-inspector-block">
             <div className="ms-dag-inspector-subhead">
               <span>读取证据</span>

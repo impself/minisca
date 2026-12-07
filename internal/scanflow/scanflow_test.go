@@ -36,7 +36,7 @@ func newFlow(t *testing.T) fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = admin.Close(ctx) })
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
 
 	var seed [4]byte
 	if _, err := rand.Read(seed[:]); err != nil {
@@ -46,7 +46,8 @@ func newFlow(t *testing.T) fixture {
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE") })
+	// t.Context() 在 Cleanup 运行前已被取消，用它执行 DROP 会让测试 schema 留在测试库里。
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") })
 
 	// 与应用同一套迁移建表，避免 schema 漂移。
 	st, err := store.Connect(ctx, dsn+" search_path="+schema)

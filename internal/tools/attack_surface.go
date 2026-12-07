@@ -22,6 +22,9 @@ const (
 type AttackSurfaceQuery struct {
 	Path  string `json:"path"`
 	Limit int    `json:"limit"`
+	// AnalyzeOnly 只分析 Scope.Analyze 内的文件。请求体同时来自 Python 的工具参数，
+	// 这个开关决定读取范围，不能由模型设置。
+	AnalyzeOnly bool `json:"-"`
 }
 
 type AttackSurfaceEntry struct {
@@ -82,6 +85,9 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return AttackSurfaceResult{}, err
+		}
+		if q.AnalyzeOnly && len(s.scope.Analyze) > 0 && !matches(file.Path, s.scope.Analyze) {
+			continue
 		}
 		allowed, role := s.scope.ReadAccess(file.Path)
 		if !allowed {

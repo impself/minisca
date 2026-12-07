@@ -11,8 +11,8 @@ function resolveTheme(pref: ThemePref, systemDark: boolean): ThemeMode {
 export function usePreferences() {
   const [themePref, setThemePref] = useState<ThemePref>(() => {
     const saved = localStorage.getItem('ms-theme');
-    // 设计方向是暗色取证台：未保存偏好时默认深色，仍可在设置里改为浅色或跟随系统。
-    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'dark';
+    // 设计方向是纸墨取证：未保存偏好时默认浅色纸面，仍可在设置里改为深色或跟随系统。
+    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'light';
   });
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia('(prefers-color-scheme: dark)').matches,

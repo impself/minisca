@@ -65,7 +65,7 @@ textarea {
   z-index: 2;
   width: 9px;
   height: 9px;
-  border: 0 solid var(--ms-text-4);
+  border: 0 solid var(--ms-signal);
   pointer-events: none;
 }
 
@@ -125,7 +125,7 @@ textarea,
 .ms-code-body::selection,
 .ms-code-body ::selection {
   background: var(--ms-code-selection-bg);
-  color: #F4FFD0;
+  color: #F7E3DC;
 }
 
 kbd {

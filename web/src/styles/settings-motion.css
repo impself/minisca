@@ -416,7 +416,7 @@
   position: relative;
 }
 
-/* 品牌牌上的墨色方弧：先画一圈，再收拢成图标。 */
+/* 品牌牌上的纸色方弧（深色主题下为墨色）：先画一圈，再收拢成图标。 */
 .ms-intro-ring {
   position: absolute;
   inset: -5px;

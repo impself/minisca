@@ -51,7 +51,7 @@ jobs:
 
       - name: Run Go tests with race detector
         env:
-          MINISCA_TEST_PG_DSN: "postgres://minisca:ci_test_password@127.0.0.1:5432/minisca_test?sslmode=disable"
+          MINISCA_TEST_PG_DSN: "host=127.0.0.1 port=5432 user=minisca password=ci_test_password dbname=minisca_test sslmode=disable"
           MINISCA_TEST_REDIS_ADDR: "127.0.0.1:6379"
         # Web 队列和 CLI 重投递测试共用 Redis 逻辑库 0，按包顺序执行。
         run: go test -race -p 1 ./cmd/... ./internal/...

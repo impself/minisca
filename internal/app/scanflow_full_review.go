@@ -20,7 +20,7 @@ import (
 )
 
 // ExecuteScanFlowWork 是常驻 Worker 的统一执行入口：
-// 诊断探针与区间复核走既有 ExecuteSourceCheck；完整审查运行按
+// 诊断探针与区间复核走既有 executeSourceCheck；完整审查运行按
 // plan → investigate → verify → finalize 四阶段并行执行并汇总报告。
 func (s *Service) ExecuteScanFlowWork(ctx context.Context, lease scanflow.Lease, config workerhost.Config) (scanflow.Execution, error) {
 	run, err := s.Store.GetRun(ctx, lease.Run.ScanID, lease.Run.RunID)
@@ -28,7 +28,7 @@ func (s *Service) ExecuteScanFlowWork(ctx context.Context, lease scanflow.Lease,
 		return scanflow.Execution{}, err
 	}
 	if run.Model == probeModel || run.Model == sourceReviewModel {
-		return s.ExecuteSourceCheck(ctx, lease, config)
+		return s.executeSourceCheck(ctx, lease, config, run)
 	}
 	if s.ForceGatewayLLM && s.LLM == nil {
 		return scanflow.Execution{Failure: errors.New("worker is running in isolated no-llm mode and rejects model review runs")}, nil
@@ -105,13 +105,24 @@ func (g *workStageGateway) authorize(ctx context.Context, scanID, runID, reqID, 
 	if err := scanflow.LockWorkClaim(ctx, tx, g.lease); err != nil {
 		return modelgate.Decision{}, err
 	}
-	var originalWorkID string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM work_items WHERE run_id = $1::uuid
-		AND work_key = $2 ORDER BY generation LIMIT 1`, runID, g.lease.WorkKey).Scan(&originalWorkID); err != nil {
+	originalWorkID, err := store.OriginalWorkID(ctx, tx, runID, g.lease.WorkKey)
+	if err != nil {
 		return modelgate.Decision{}, err
 	}
-	logicalReqID := store.ScanFlowWorkRequestPrefix + originalWorkID + "/" + reqID
-	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, logicalReqID, purpose, inputTokens, modelName, profileID)
+	requestPrefix := store.ScanFlowWorkRequestPrefix + originalWorkID + "/"
+	// 阶段重试会产生新的通信编号，仍需核对同一工作项尚未确认结果的调用。
+	var pendingCallID string
+	err = tx.QueryRow(ctx, `SELECT call_id::text FROM model_calls
+		WHERE run_id = $1::uuid AND starts_with(request_id, $2)
+		  AND status IN ('authorized', 'sent', 'unknown')
+		ORDER BY created_at, call_id LIMIT 1`, runID, requestPrefix).Scan(&pendingCallID)
+	if err == nil {
+		return modelgate.Decision{CallID: pendingCallID}, fmt.Errorf("模型调用 %s 结果未确认，禁止重发", pendingCallID)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return modelgate.Decision{}, fmt.Errorf("query unsettled model call: %w", err)
+	}
+	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, requestPrefix+reqID, purpose, inputTokens, modelName, profileID)
 	if err != nil {
 		return decision, err
 	}
@@ -415,6 +426,14 @@ func (s *Service) executeScanFlowVerify(
 	}, nil
 }
 
+// finishRunCompleted 以 completed 终态保存报告，供 finalize 阶段的 Next 闭包使用。
+func finishRunCompleted(runID string, result []byte) func(context.Context, pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.FinishRunReportTx(ctx, tx, runID, "completed", result, nil)
+		return err
+	}
+}
+
 func (s *Service) finalizeScanFlowReview(
 	ctx context.Context,
 	lease scanflow.Lease,
@@ -422,14 +441,10 @@ func (s *Service) finalizeScanFlowReview(
 	run store.Run,
 	effScope tools.Scope,
 ) (scanflow.Execution, error) {
-	rows, err := s.Store.Pool().Query(ctx,
-		`SELECT w.kind, w.work_key, w.result
-		 FROM work_deps d JOIN work_items w ON w.id = d.upstream_id
-		 WHERE d.downstream_id = $1::uuid ORDER BY w.kind, w.work_key`, lease.WorkID)
+	upstream, err := s.Store.UpstreamResults(ctx, lease.WorkID)
 	if err != nil {
 		return scanflow.Execution{}, err
 	}
-	defer rows.Close()
 
 	type invDoc struct {
 		workKey string
@@ -437,30 +452,23 @@ func (s *Service) finalizeScanFlowReview(
 	}
 	var investigates []invDoc
 	verdicts := make(map[string]scanFlowVerifyResult)
-	for rows.Next() {
-		var kind, key string
-		var data []byte
-		if err := rows.Scan(&kind, &key, &data); err != nil {
-			return scanflow.Execution{}, err
-		}
-		switch kind {
+	for _, row := range upstream {
+		switch row.Kind {
 		case "investigate":
-			investigates = append(investigates, invDoc{workKey: key, raw: append([]byte(nil), data...)})
+			investigates = append(investigates, invDoc{workKey: row.Key, raw: row.Data})
 		case "verify":
 			var vr scanFlowVerifyResult
-			if err := json.Unmarshal(data, &vr); err != nil {
-				return scanflow.Execution{Failure: fmt.Errorf("decode verify %s: %w", key, err)}, nil
+			if err := json.Unmarshal(row.Data, &vr); err != nil {
+				return scanflow.Execution{Failure: fmt.Errorf("decode verify %s: %w", row.Key, err)}, nil
 			}
 			verdicts[fmt.Sprintf("%s#%d", vr.InvestigateKey, vr.CandidateIndex)] = vr
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return scanflow.Execution{}, err
 	}
 
 	candidates := make([]map[string]any, 0)
 	excluded := make([]map[string]any, 0)
 	openItems := make([]map[string]any, 0)
+	omittedRefs := make([]map[string]any, 0)
 	var notes []string
 	seenCand := make(map[string]struct{})
 	seenExcl := make(map[string]struct{})
@@ -468,10 +476,11 @@ func (s *Service) finalizeScanFlowReview(
 
 	for _, inv := range investigates {
 		var partial struct {
-			Candidates []map[string]any `json:"candidates"`
-			Excluded   []map[string]any `json:"excluded"`
-			OpenItems  []map[string]any `json:"open_items"`
-			Coverage   struct {
+			Candidates  []map[string]any `json:"candidates"`
+			Excluded    []map[string]any `json:"excluded"`
+			OpenItems   []map[string]any `json:"open_items"`
+			OmittedRefs []map[string]any `json:"omitted_refs"`
+			Coverage    struct {
 				Note string `json:"note"`
 			} `json:"coverage"`
 		}
@@ -480,6 +489,10 @@ func (s *Service) finalizeScanFlowReview(
 		}
 		if n := strings.TrimSpace(partial.Coverage.Note); n != "" {
 			notes = append(notes, fmt.Sprintf("[%s] %s", inv.workKey, n))
+		}
+		for _, ref := range partial.OmittedRefs {
+			ref["work_id"] = inv.workKey
+			omittedRefs = append(omittedRefs, ref)
 		}
 		for idx, c := range partial.Candidates {
 			vr, hasV := verdicts[fmt.Sprintf("%s#%d", inv.workKey, idx)]
@@ -515,7 +528,7 @@ func (s *Service) finalizeScanFlowReview(
 		"candidates":     candidates,
 		"excluded":       excluded,
 		"open_items":     openItems,
-		"omitted_refs":   []any{},
+		"omitted_refs":   omittedRefs,
 		"coverage": map[string]any{
 			"note": strings.Join(notes, "；"),
 		},
@@ -575,10 +588,7 @@ func (s *Service) finalizeScanFlowReview(
 	}
 	return scanflow.Execution{
 		Result: finalRaw,
-		Next: func(ctx context.Context, tx pgx.Tx) error {
-			_, err := store.FinishRunReportTx(ctx, tx, lease.Run.RunID, "completed", finalRaw, nil)
-			return err
-		},
+		Next:   finishRunCompleted(lease.Run.RunID, finalRaw),
 	}, nil
 }
 
@@ -623,6 +633,11 @@ func buildVerificationReview(has bool, vr scanFlowVerifyResult) map[string]any {
 
 func findingDedupKey(item map[string]any) string {
 	loc, _ := item["location"].(map[string]any)
+	if loc == nil {
+		if refs, ok := item["refs"].([]any); ok && len(refs) > 0 {
+			loc, _ = refs[0].(map[string]any)
+		}
+	}
 	return fmt.Sprintf("%v|%v|%v|%v", loc["path"], loc["start"], loc["end"], item["title"])
 }
 
@@ -652,7 +667,7 @@ func (s *Service) StartScanFlowReview(ctx context.Context, input store.ReviewRun
 
 // StartScanFlowDispatcher 在 serve 启用 ScanFlow 模式时负责即时排空 Outbox 到 Redis，
 // 使网页提交的新运行与恢复代次无需等待 Worker 5 秒补偿周期。
-func StartScanFlowDispatcher(ctx context.Context, s *Service, d *scanflow.Dispatcher) {
+func StartScanFlowDispatcher(ctx context.Context, d *scanflow.Dispatcher) {
 	go func() {
 		_ = d.Run(ctx, 250*time.Millisecond)
 	}()

@@ -92,9 +92,9 @@ func (s *Store) ControlScanFlow(ctx context.Context, scanID, runID, action strin
 
 	_, err = tx.Exec(ctx, `UPDATE review_runs
 		SET generation = $2, status = $3, control_state = $4, pause_reason = $5,
-		    failure = CASE WHEN $4 = 'cancelled' THEN '用户手动中止审查' ELSE NULL END,
+		    failure = CASE WHEN $4 = 'cancelled' THEN $6 ELSE NULL END,
 		    finished_at = CASE WHEN $4 = 'cancelled' THEN now() END
-		WHERE id = $1::uuid`, runID, state.Generation, state.Status, state.ControlState, reason)
+		WHERE id = $1::uuid`, runID, state.Generation, state.Status, state.ControlState, reason, manualCancelFailure)
 	if err != nil {
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.ConstraintName == "review_runs_one_running_idx" {
 			return ScanFlowControl{}, ErrRunAlreadyRunning

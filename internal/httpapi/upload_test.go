@@ -14,39 +14,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// postUpload 构造 multipart 请求并执行，返回状态码与响应体。
-func postUpload(t *testing.T, r *gin.Engine, archiveName string, archive []byte, prompt string, hasPrompt bool) (int, string) {
-	t.Helper()
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	if archiveName != "" {
-		part, err := writer.CreateFormFile("archive", archiveName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := part.Write(archive); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if hasPrompt {
-		if err := writer.WriteField("prompt", prompt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	return w.Code, w.Body.String()
-}
-
 func TestCreateScanSuccess(t *testing.T) {
 	r, _ := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "重点检查身份认证", true)
+	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "重点检查身份认证", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("status = %d, body = %s", code, body)
 	}
@@ -76,7 +47,7 @@ func totalOf(t *testing.T, r *gin.Engine) int {
 func TestCreateScanEmptyPrompt(t *testing.T) {
 	r, _ := newTestRouter(t)
 	archive := readFile(t, writeSourceZip(t, "main.go", "package main\n"))
-	code, body := postUpload(t, r, "sample.zip", archive, "", false)
+	code, body := postUpload(t, r, "sample.zip", archive, "", false, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("空需求应可发送: %d %s", code, body)
 	}
@@ -158,7 +129,7 @@ func TestCreateScanStorageFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := readFile(t, writeSourceZip(t, "main.go", "package main\n"))
-	code, body := postUpload(t, r, "sample.zip", archive, "", false)
+	code, body := postUpload(t, r, "sample.zip", archive, "", false, "")
 	if code != http.StatusInternalServerError || !strings.Contains(body, `"code":"internal_error"`) {
 		t.Fatalf("存储错误应返回 500: %d %s", code, body)
 	}
@@ -187,7 +158,7 @@ func TestCreateScanInvalidInputs(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			code, body := postUpload(t, r, tc.archiveName, tc.archive, tc.prompt, tc.hasPrompt)
+			code, body := postUpload(t, r, tc.archiveName, tc.archive, tc.prompt, tc.hasPrompt, "")
 			if code != tc.wantCode || !strings.Contains(body, `"code":"`+tc.wantErrCode+`"`) {
 				t.Fatalf("status = %d, want %d(%s), body = %s", code, tc.wantCode, tc.wantErrCode, body)
 			}
@@ -198,7 +169,7 @@ func TestCreateScanInvalidInputs(t *testing.T) {
 func TestCreateScanInvalidZipKeepsFailedRecord(t *testing.T) {
 	r, _ := newTestRouter(t)
 	before := totalOf(t, r)
-	code, body := postUpload(t, r, "bad.zip", []byte("invalid"), "", false)
+	code, body := postUpload(t, r, "bad.zip", []byte("invalid"), "", false, "")
 	if code != http.StatusBadRequest {
 		t.Fatalf("无效 ZIP 应返回 400: %d %s", code, body)
 	}
@@ -226,42 +197,14 @@ func TestCreateScanContentLengthTooLarge(t *testing.T) {
 	}
 }
 
-// postUploadWithKey 携带 Idempotency-Key 的上传请求。
-func postUploadWithKey(t *testing.T, r *gin.Engine, key, archivePath string, prompt string, hasPrompt bool) (int, string) {
-	t.Helper()
-	body := &bytes.Buffer{}
-	writer := multipart.NewWriter(body)
-	part, err := writer.CreateFormFile("archive", filepath.Base(archivePath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := part.Write(readFile(t, archivePath)); err != nil {
-		t.Fatal(err)
-	}
-	if hasPrompt {
-		if err := writer.WriteField("prompt", prompt); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/scans", body)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Header.Set("Idempotency-Key", key)
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	return w.Code, w.Body.String()
-}
-
 func TestIdempotentCreateSameContent(t *testing.T) {
 	r, _ := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, first := postUploadWithKey(t, r, "key-1", archive, "同一需求", true)
+	code, first := postUpload(t, r, filepath.Base(archive), readFile(t, archive), "同一需求", true, "key-1")
 	if code != http.StatusAccepted {
 		t.Fatalf("首次提交: %d %s", code, first)
 	}
-	code, second := postUploadWithKey(t, r, "key-1", archive, "同一需求", true)
+	code, second := postUpload(t, r, filepath.Base(archive), readFile(t, archive), "同一需求", true, "key-1")
 	if code != http.StatusAccepted {
 		t.Fatalf("重复提交应返回原任务: %d %s", code, second)
 	}
@@ -277,14 +220,14 @@ func TestIdempotencyConflict(t *testing.T) {
 	r, _ := newTestRouter(t)
 	firstZip := writeSourceZip(t, "main.go", "package main\n")
 	otherZip := writeSourceZip(t, "other.go", "package other\n")
-	if code, _ := postUploadWithKey(t, r, "key-2", firstZip, "", false); code != http.StatusAccepted {
+	if code, _ := postUpload(t, r, filepath.Base(firstZip), readFile(t, firstZip), "", false, "key-2"); code != http.StatusAccepted {
 		t.Fatal("首次提交失败")
 	}
-	code, body := postUploadWithKey(t, r, "key-2", otherZip, "", false)
+	code, body := postUpload(t, r, filepath.Base(otherZip), readFile(t, otherZip), "", false, "key-2")
 	if code != http.StatusConflict || !strings.Contains(body, `"code":"idempotency_conflict"`) {
 		t.Fatalf("相同键不同压缩包应返回 409: %d %s", code, body)
 	}
-	code, body = postUploadWithKey(t, r, "key-2", firstZip, "换一个需求", true)
+	code, body = postUpload(t, r, filepath.Base(firstZip), readFile(t, firstZip), "换一个需求", true, "key-2")
 	if code != http.StatusConflict {
 		t.Fatalf("相同键不同需求也应返回 409: %d %s", code, body)
 	}
@@ -300,7 +243,7 @@ func TestConcurrentIdempotentCreate(t *testing.T) {
 	results := make(chan string, n)
 	for range n {
 		go func() {
-			code, body := postUploadWithKey(t, r, "key-race", archive, "", false)
+			code, body := postUpload(t, r, filepath.Base(archive), readFile(t, archive), "", false, "key-race")
 			if code != http.StatusAccepted {
 				results <- "ERR:" + body
 				return
@@ -322,11 +265,11 @@ func TestConcurrentIdempotentCreate(t *testing.T) {
 func TestCreateWithoutKeyAlwaysNew(t *testing.T) {
 	r, _ := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, _ := postUpload(t, r, "sample.zip", readFile(t, archive), "", false)
+	code, _ := postUpload(t, r, "sample.zip", readFile(t, archive), "", false, "")
 	if code != http.StatusAccepted {
 		t.Fatal("首次无键提交失败")
 	}
-	postUpload(t, r, "sample.zip", readFile(t, archive), "", false)
+	postUpload(t, r, "sample.zip", readFile(t, archive), "", false, "")
 	if total := totalOf(t, r); total != 2 {
 		t.Fatalf("无提交键的两次请求应创建两个任务: total=%d", total)
 	}

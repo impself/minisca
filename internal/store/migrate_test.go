@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,6 +53,28 @@ func TestLoadMigrations(t *testing.T) {
 			t.Error("want naming error for zero_x.sql, got nil")
 		}
 	})
+}
+
+func TestEmbeddedMigrationChecksums(t *testing.T) {
+	migrations, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		version  int64
+		checksum string
+	}{
+		{15, "6ae93b8b5b27aba195b70ae7229e1f649d53839ce2d9b6f6970e52bc4d50c734"},
+		{16, "96bc3d1c4c9b3aa1f11b804bea22a7280f7992323ad639543426b485278f6b3c"},
+	} {
+		i := slices.IndexFunc(migrations, func(m migration) bool { return m.Version == tc.version })
+		if i < 0 {
+			t.Fatalf("embedded migration %03d is missing", tc.version)
+		}
+		if got := migrations[i].Checksum; got != tc.checksum {
+			t.Errorf("embedded migration %03d checksum = %s, want %s", tc.version, got, tc.checksum)
+		}
+	}
 }
 
 func writeMigrations(t *testing.T, files map[string]string) fs.FS {

@@ -53,11 +53,16 @@ func EstimateTokens(s string) int {
 // Authorize 登记一次模型请求并返回唯一 call_id。runID 为空表示诊断模式等无
 // 运行绑定的请求（run_id 落 NULL）。同一 (scan, request_id) 幂等返回原 call_id；
 // 唯一索引兜底并发插入。
+//
+// 契约：重复请求时返回值同时携带非零 Decision.CallID 与 ErrDuplicateRequest，
+// 调用方在出错分支也必须读取 CallID——协议要求同一请求编号始终映射同一 call_id，
+// 记账与取消都依赖它。
 func (s *Service) Authorize(ctx context.Context, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
 	return s.authorize(ctx, s.pool, scanID, runID, requestID, purpose, inputTokens, modelName, modelProfileID)
 }
 
-// AuthorizeTx 将调用登记放在已经锁定执行资格的事务内。
+// AuthorizeTx 将调用登记放在已经锁定执行资格的事务内。重复请求时与 Authorize
+// 相同：Decision.CallID 与 ErrDuplicateRequest 同时返回，出错分支仍须读取 CallID。
 func (s *Service) AuthorizeTx(ctx context.Context, tx pgx.Tx, scanID, runID, requestID, purpose string, inputTokens int, modelName, modelProfileID string) (Decision, error) {
 	return s.authorize(ctx, tx, scanID, runID, requestID, purpose, inputTokens, modelName, modelProfileID)
 }

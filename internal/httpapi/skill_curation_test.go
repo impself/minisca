@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,18 +38,6 @@ func writeMultiFileZip(t *testing.T, files map[string]string) string {
 		t.Fatal(err)
 	}
 	return p
-}
-
-func postJSON(t *testing.T, r http.Handler, path, body string, want int) string {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != want {
-		t.Fatalf("POST %s 返回 %d，期望 %d：%s", path, rec.Code, want, rec.Body.String())
-	}
-	return rec.Body.String()
 }
 
 func TestSkillDraftAndRecommendation(t *testing.T) {

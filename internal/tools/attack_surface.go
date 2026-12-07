@@ -14,14 +14,18 @@ import (
 )
 
 const (
-	AttackSurfaceVersion  = "attack_surface@1"
-	MaxAttackSurfaceLimit = 100
-	maxAttackSurfaceHints = 8
+	AttackSurfaceVersion      = "attack_surface@1"
+	DefaultAttackSurfaceLimit = 50
+	MaxAttackSurfaceLimit     = 100
+	maxAttackSurfaceHints     = 8
 )
 
 type AttackSurfaceQuery struct {
 	Path  string `json:"path"`
 	Limit int    `json:"limit"`
+	// AnalyzeOnly 只分析 Scope.Analyze 内的文件。请求体同时来自 Python 的工具参数，
+	// 这个开关决定读取范围，不能由模型设置。
+	AnalyzeOnly bool `json:"-"`
 }
 
 type AttackSurfaceEntry struct {
@@ -60,7 +64,7 @@ type AttackSurfaceResult struct {
 func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (AttackSurfaceResult, error) {
 	limit := q.Limit
 	if limit == 0 {
-		limit = 50
+		limit = DefaultAttackSurfaceLimit
 	}
 	if limit < 1 || limit > MaxAttackSurfaceLimit {
 		return AttackSurfaceResult{}, fmt.Errorf("attack_surface: limit=%d out of [1,%d]", limit, MaxAttackSurfaceLimit)
@@ -82,6 +86,9 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return AttackSurfaceResult{}, err
+		}
+		if q.AnalyzeOnly && len(s.scope.Analyze) > 0 && !matches(file.Path, s.scope.Analyze) {
+			continue
 		}
 		allowed, role := s.scope.ReadAccess(file.Path)
 		if !allowed {
@@ -264,6 +271,17 @@ func (s *surfaceSource) literal(n *sitter.Node) (string, bool) {
 	return "", false
 }
 
+// literalOrNote 解析字面量；失败时按给定原因记录 dynamic note 并返回 false，
+// 调用方据此停止当前候选的处理。
+func (s *surfaceSource) literalOrNote(n *sitter.Node, reason string) (string, bool) {
+	value, ok := s.literal(n)
+	if !ok {
+		s.note(n, reason)
+		return "", false
+	}
+	return value, true
+}
+
 func (s *surfaceSource) handler(n *sitter.Node) string {
 	if n == nil {
 		return ""
@@ -293,19 +311,24 @@ func (s *surfaceSource) handlers(args []*sitter.Node) []string {
 	return hints
 }
 
+// surfaceChildren 返回节点的全部具名子节点，过滤各语言形态的注释节点。
+func surfaceChildren(n *sitter.Node) []*sitter.Node {
+	var out []*sitter.Node
+	for i := range n.NamedChildCount() {
+		child := n.NamedChild(i)
+		if child.Kind() != "comment" && child.Kind() != "line_comment" && child.Kind() != "block_comment" {
+			out = append(out, child)
+		}
+	}
+	return out
+}
+
 func surfaceArguments(n *sitter.Node) []*sitter.Node {
 	args := n.ChildByFieldName("arguments")
 	if args == nil {
 		return nil
 	}
-	var out []*sitter.Node
-	for i := range args.NamedChildCount() {
-		arg := args.NamedChild(i)
-		if arg.Kind() != "comment" && arg.Kind() != "line_comment" && arg.Kind() != "block_comment" {
-			out = append(out, arg)
-		}
-	}
-	return out
+	return surfaceChildren(args)
 }
 
 func surfaceHTTPMethod(name string) string {

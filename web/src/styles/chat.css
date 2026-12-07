@@ -1,0 +1,907 @@
+/* ── 主聊天区 ─────────────────────────────────── */
+
+.ms-shell .ms-content {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+.ms-chat {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ms-chat-column {
+  width: 100%;
+  max-width: calc(var(--ms-content-width) + 2 * var(--ms-content-padding));
+  margin: 0 auto;
+  padding: 0 var(--ms-content-padding);
+}
+
+.ms-chat-messages {
+  flex: 1;
+  min-height: 0;
+  padding: 24px 0 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ms-agent-chat-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 44px;
+  padding: 0 var(--ms-content-padding);
+  gap: 12px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-agent-chat-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-agent-chat-usage {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-agent-chat-selects {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ms-agent-chat-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-agent-chat-field .ant-select {
+  width: 148px;
+  max-width: 20vw;
+}
+
+.ms-agent-chat-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ms-accent);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-agent-composer .ms-composer-toolbar {
+  justify-content: space-between;
+}
+
+.ms-chat--welcome .ms-chat-messages {
+  display: flex;
+  align-items: center;
+  /* 欢迎态的品牌材质：极淡点阵纹理，随主题取色；工作态保持干净底色 */
+  background-image: radial-gradient(var(--ms-dot-grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: center;
+}
+
+/* 空状态：Agent 卡片 + 2×2 快捷卡片 */
+.ms-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  max-width: 768px;
+  margin: 0 auto;
+  gap: 20px;
+}
+
+.ms-agent-card {
+  width: 100%;
+  text-align: left;
+}
+
+.ms-agent-card-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid color-mix(in srgb, var(--ms-accent) 24%, var(--ms-border));
+  border-radius: 14px;
+  color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 10%, var(--ms-surface));
+  font-size: 21px;
+}
+
+.ms-agent-card h1 {
+  margin: 14px 0 0;
+  color: var(--ant-color-text);
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.25;
+}
+
+.ms-agent-card p {
+  margin: 8px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 14px;
+}
+
+/* 范围选择器 */
+.ms-scope-selector {
+  width: 100%;
+  max-width: 320px;
+}
+
+.ms-scope-selector .ant-select-selector {
+  border-radius: 14px !important;
+  border-color: var(--ms-border) !important;
+  background: var(--ms-surface) !important;
+  transition: all 150ms ease;
+}
+
+.ms-scope-selector .ant-select-selector:hover {
+  border-color: var(--ms-accent) !important;
+}
+
+.ms-scope-selector.ant-select-focused .ant-select-selector {
+  border-color: var(--ms-accent) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ms-accent) 12%, transparent) !important;
+}
+
+.ms-scope-selector-popup .ant-select-dropdown {
+  border-radius: 14px !important;
+  border: 1px solid var(--ms-border) !important;
+  background: var(--ms-surface) !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12) !important;
+}
+
+.ms-scope-selector-popup .ant-select-item {
+  border-radius: 8px !important;
+  transition: all 150ms ease;
+}
+
+.ms-scope-selector-popup .ant-select-item-option-selected {
+  background: color-mix(in srgb, var(--ms-accent) 12%, var(--ms-surface)) !important;
+  color: var(--ms-accent) !important;
+}
+
+.ms-scope-selector-popup .ant-select-item-option-active {
+  background: color-mix(in srgb, var(--ms-accent) 8%, var(--ms-surface)) !important;
+}
+
+.ms-starter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  gap: 8px;
+}
+
+.ms-starter {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 86px;
+  padding: 14px 16px;
+  gap: 5px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  color: var(--ant-color-text);
+  background: var(--ms-surface);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-starter:hover {
+  border-color: var(--ms-border-strong);
+  background: var(--ms-hover-bg);
+}
+
+.ms-starter-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-starter-title .anticon {
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-starter-desc {
+  overflow: hidden;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── 内置样例一键体验 ────────────────────────── */
+
+.ms-sample-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ms-sample-label {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-sample-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  color: var(--ant-color-text);
+  background: var(--ms-surface);
+  cursor: pointer;
+  font-size: 12px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-sample-chip:hover:not(:disabled) {
+  border-color: var(--ms-accent);
+}
+
+.ms-sample-chip:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.ms-sample-lang {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-sample-error {
+  color: var(--ms-error-text);
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+/* ── 消息 ─────────────────────────────────────── */
+
+/* 消息入场：短促上浮淡入（一条 160ms，一次性；reduced-motion 全局关闭） */
+@keyframes ms-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ms-message {
+  display: flex;
+  min-width: 0;
+  margin-bottom: 20px;
+  animation: ms-rise-in 160ms ease-out;
+}
+
+.ms-message-user {
+  justify-content: flex-end;
+}
+
+.ms-message-user > div {
+  max-width: 85%;
+}
+
+.ms-message-agent > div {
+  width: 100%;
+}
+
+.ms-message-agent .ant-bubble-content-wrapper {
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-message-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-message-head strong {
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-user-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--ant-color-text-secondary);
+  background: var(--ms-surface-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-user-bubble {
+  padding: 12px 16px !important;
+  border-radius: 12px !important;
+  color: var(--ms-user-bubble-text) !important;
+  background: var(--ms-user-bubble-bg) !important;
+  box-shadow: none !important;
+}
+
+.ms-user-bubble .ms-message-file {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+  background: transparent;
+  color: inherit;
+}
+
+.ms-message-file {
+  display: inline-flex;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 2px 8px;
+  gap: 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  color: var(--ant-color-text-secondary);
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-message-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: var(--ms-chat-font-size);
+  line-height: 1.75;
+}
+
+.ms-message-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-height: 24px;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.ms-message:hover .ms-message-actions,
+.ms-message:focus-within .ms-message-actions {
+  opacity: 1;
+}
+
+.ms-message-actions .ant-btn {
+  min-width: 24px;
+  height: 24px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-agent-bubble {
+  width: 100%;
+  padding: 2px 0 0 !important;
+  color: var(--ant-color-text);
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: var(--ms-chat-font-size);
+  line-height: 1.75;
+}
+
+/* 代码块：深色语言栏 + 复制 */
+.ms-code-block {
+  margin: 8px 0 12px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--ms-code-body-bg);
+}
+
+.ms-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 8px 0 12px;
+  color: var(--ms-code-bar-text);
+  background: var(--ms-code-bar-bg);
+  font-size: 12px;
+}
+
+.ms-code-bar .ant-btn {
+  height: 24px;
+  color: var(--ms-code-text);
+  font-size: 12px;
+}
+
+.ms-code-bar .ant-btn:hover {
+  color: #fff !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+.ms-code-block pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  color: var(--ms-code-text);
+  font-size: 13px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ms-chat-meta {
+  color: var(--ant-color-text-tertiary) !important;
+  font-size: 12px;
+}
+
+.ms-run-index {
+  flex: none;
+  width: 20px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-run-status {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  color: var(--ant-color-text-secondary);
+  background: var(--ms-surface-muted);
+  font-size: 11px;
+}
+
+.ms-run-status--running,
+.ms-run-status--paused {
+  color: var(--ms-warning-text);
+  background: color-mix(in srgb, var(--ms-warning-text) 10%, transparent);
+}
+
+.ms-run-status--cancelled {
+  color: var(--ant-color-text-secondary);
+  background: var(--ms-surface-muted);
+}
+
+.ms-run-status--completed {
+  color: var(--ms-success-text);
+  background: color-mix(in srgb, var(--ms-success-text) 10%, transparent);
+}
+
+.ms-run-status--failed {
+  color: var(--ms-error-text);
+  background: color-mix(in srgb, var(--ms-error-text) 10%, transparent);
+}
+
+.ms-run-gen {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-events {
+  margin-top: 16px;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-events-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.ms-conn i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ant-color-text-quaternary);
+}
+
+.ms-conn--on {
+  color: var(--ms-success-text);
+}
+
+/* 实时连接点的活性指示：仅透明度呼吸（live 元素），不动布局 */
+.ms-conn--on i {
+  background: var(--ms-success-text);
+  animation: ms-live-pulse 2s ease-in-out infinite;
+}
+
+@keyframes ms-live-pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.ms-events-empty {
+  margin: 2px 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-event-seq {
+  margin-right: 8px;
+  color: var(--ant-color-text-tertiary);
+}
+
+/* ── 输入区 ───────────────────────────────────── */
+
+.ms-chat-input-area {
+  flex: none;
+  padding-bottom: 12px;
+  background: var(--ms-app-bg);
+}
+
+
+/* ── 输入区（依 LoopForge composer 体例）────────────
+   一体化 18px 圆角容器；textarea 裸写无边框；工具栏透明
+   胶囊按钮 hover 才有底；发送钮 32px 圆角 10；hint 移容器外。 */
+.ms-composer {
+  position: relative;
+  /* 作为容器查询的参照：工具栏按钮按输入区自身宽度（而非视口）收紧 */
+  container: ms-composer / inline-size;
+  width: 100%;
+  border: 1px solid var(--ms-border);
+  border-radius: 18px;
+  background: var(--ms-composer-bg);
+  box-shadow: var(--ms-shadow-sm), var(--ms-panel-shadow);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.ms-composer:focus-within {
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 3px var(--ms-ring-soft), var(--ms-shadow-sm);
+}
+
+.ms-composer--dragging {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 5%, var(--ms-composer-bg));
+}
+
+.ms-composer-area {
+  display: block;
+  padding: 13px 14px 6px !important;
+  color: var(--ant-color-text);
+  font-size: var(--ms-chat-font-size) !important;
+  line-height: 1.65 !important;
+  resize: none;
+  background: transparent !important;
+}
+
+.ms-composer-area::placeholder {
+  color: var(--ant-color-text-tertiary);
+}
+
+/* ZIP 附件卡片 */
+.ms-composer-file {
+  display: flex;
+  align-items: center;
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  gap: 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface-muted);
+}
+
+.ms-composer-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 10%, transparent);
+  font-size: 15px;
+}
+
+.ms-composer-file-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.ms-composer-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-composer-file-meta {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-composer-file-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  margin-left: auto;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  cursor: pointer;
+  font-size: 12px;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.ms-composer-file-remove:hover {
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+/* 工具栏：透明胶囊，hover 才有底（LoopForge toolbar 体例） */
+.ms-composer-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px 9px;
+  gap: 2px;
+}
+
+.ms-composer-spacer {
+  flex: 1;
+}
+
+.ms-tool-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 32px;
+  width: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 15px;
+  white-space: nowrap;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+.ms-tool-pill--text {
+  width: auto;
+  padding: 0 9px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ms-tool-pill:hover:not(:disabled),
+.ms-tool-pill:active {
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+.ms-tool-pill:disabled {
+  color: var(--ant-color-text-quaternary);
+  cursor: not-allowed;
+}
+
+.ms-tool-pill .anticon {
+  flex: none;
+  font-size: 14px;
+}
+
+/* 按钮文字可截断：左栏较窄时优先保证右侧的发送与运行控制完整可见 */
+.ms-tool-pill-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 生效模型名称过长时截断，避免挤占输入区工具栏 */
+.ms-model-switch-name {
+  max-width: 150px;
+}
+
+/* 范围弹层里的开关已开启（如带入上一轮发现）时，在按钮上给出提示点 */
+.ms-tool-pill-flag {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: var(--ms-accent);
+}
+
+/* 输入区放不下全部按钮文字时，范围与技能只留图标，名称让给生效模型：
+  审查进行中右侧多出暂停与停止；左栏拖到最窄时任何状态都放不下。
+   图标与无障碍名称仍说明各自用途。 */
+@container ms-composer (max-width: 560px) {
+  .ms-composer--busy .ms-tool-pill-label:not(.ms-model-switch-name) {
+    display: none;
+  }
+}
+
+@container ms-composer (max-width: 360px) {
+  .ms-tool-pill-label:not(.ms-model-switch-name) {
+    display: none;
+  }
+}
+
+/* 发送按钮：32px、圆角 10、实心紫；禁用为中性底（非表单灰蓝） */
+.ms-composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-left: 8px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ms-accent-solid);
+  color: #fff;
+  cursor: pointer;
+  font-size: 15px;
+  transition: background-color 150ms ease;
+}
+
+.ms-composer-send:hover:not(:disabled) {
+  background: var(--ms-accent-solid-hover);
+}
+
+.ms-composer-send:disabled {
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-tertiary);
+  cursor: not-allowed;
+}
+
+.ms-composer-send-loading {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: ms-ld-rotate 0.8s linear infinite;
+}
+
+/* 技能选择弹层 */
+.ms-skill-pop {
+  width: 280px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.ms-skill-pop-title {
+  margin: 2px 0 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-skill-pop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+}
+
+.ms-skill-pop-item {
+  display: flex;
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  transition: background-color 150ms ease;
+}
+
+.ms-skill-pop-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-skill-pop-item .ant-checkbox {
+  margin-top: 3px;
+}
+
+.ms-skill-pop-name {
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-skill-pop-desc {
+  display: block;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ms-char-count {
+  flex: none;
+  margin-right: 2px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-composer-bottom {
+  padding-top: 9px;
+  color: var(--ant-color-text-quaternary);
+  text-align: center;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.ms-composer-error {
+  display: block;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.ms-chat-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 560px);
+  margin: auto;
+  gap: 16px;
+  color: var(--ant-color-text-secondary);
+  text-align: center;
+}
+
+.ms-chat-state .ant-alert {
+  width: 100%;
+  text-align: left;
+}
+

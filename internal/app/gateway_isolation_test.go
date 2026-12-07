@@ -129,7 +129,9 @@ func TestWorkerIsolationModesAndDBRoleGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = resolvedClient.Review(ctx, "instruction", "materials", 16)
+	_, err = resolvedClient.ChatTurns(ctx, []llm.Turn{
+		{Role: "system", Content: "instruction"}, {Role: "user", Content: "materials"},
+	}, 0)
 	var apiErr *llm.APIError
 	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
 		t.Fatalf("同编号配置内容更新后，旧绑定客户端必须被网关 409 停止转发，实际 err=%v", err)

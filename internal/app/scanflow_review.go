@@ -141,10 +141,8 @@ func (g *sourceReviewGateway) authorize(ctx context.Context, scanID, runID, _ st
 	if err := scanflow.LockWorkClaim(ctx, tx, g.lease); err != nil {
 		return modelgate.Decision{}, err
 	}
-	// 恢复会创建新的工作项编号，模型请求仍使用该逻辑工作项最早的编号。
-	var originalWorkID string
-	if err := tx.QueryRow(ctx, `SELECT id::text FROM work_items WHERE run_id = $1::uuid
-		AND work_key = $2 ORDER BY generation LIMIT 1`, runID, g.lease.WorkKey).Scan(&originalWorkID); err != nil {
+	originalWorkID, err := store.OriginalWorkID(ctx, tx, runID, g.lease.WorkKey)
+	if err != nil {
 		return modelgate.Decision{}, err
 	}
 	decision, err := g.gate.AuthorizeTx(ctx, tx, scanID, runID, store.ScanFlowVerifyRequestPrefix+originalWorkID, purpose, inputTokens, modelName, profileID)

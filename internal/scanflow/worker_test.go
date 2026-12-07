@@ -14,20 +14,26 @@ import (
 	"github.com/impself/minisca/internal/workerhost"
 )
 
+// workerhostCfg 返回使用真实 Python 解释器、临时工作目录的 workerhost 配置。
+func workerhostCfg(t *testing.T) workerhost.Config {
+	t.Helper()
+	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return workerhost.Config{
+		PythonPath: python, WorkDir: t.TempDir(),
+		StartTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
+	}
+}
+
 func TestWorkersConsumeAndRenew(t *testing.T) {
 	f := newFlow(t)
 	opt := redisOpt(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := workerhost.Config{
-		PythonPath: python, WorkDir: t.TempDir(),
-		StartTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
-	}
+	cfg := workerhostCfg(t)
 	release := make(chan struct{})
 	started := make(chan scanflow.Lease, 2)
 	stopped := make(chan string, 2)
@@ -143,14 +149,7 @@ func assertWorkerShutdown(t *testing.T, finishWork bool) {
 	opt := redisOpt(t)
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
-	python, err := filepath.Abs("../../agent/.venv/Scripts/python.exe")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := workerhost.Config{
-		PythonPath: python, WorkDir: t.TempDir(),
-		StartTimeout: 10 * time.Second, RequestTimeout: 10 * time.Second,
-	}
+	cfg := workerhostCfg(t)
 	run := f.startRun(t)
 	workID := f.outbox(t, run)[0].workID
 	release := make(chan struct{})

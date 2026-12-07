@@ -101,37 +101,7 @@ func TestFaultS13LeaseExpiredSplitBrain(t *testing.T) {
 		ctx := t.Context()
 
 		// 1. 准备到 finalize 就绪，模拟 Worker A 领取 finalize(fencing=1) 后挂起直至租约过期。
-		run := f.startRun(t)
-		planWorkID := f.outbox(t, run)[0].workID
-		planLease, err := f.svc.Claim(ctx, planWorkID, run.Generation, "setup", time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := f.svc.CommitEffect(ctx, planLease, "work:"+planWorkID, []byte(`{"investigations":1}`),
-			func(ctx context.Context, tx pgx.Tx) error {
-				return scanflow.ExpandPlan(ctx, tx, run, []scanflow.Item{{Key: "I1", Payload: []byte(`{}`)}})
-			}); err != nil {
-			t.Fatal(err)
-		}
-		var invWorkID, finalizeWorkID string
-		if err := f.pool.QueryRow(ctx,
-			`SELECT id::text FROM work_items WHERE run_id = $1::uuid AND kind = 'investigate'`, run.RunID).Scan(&invWorkID); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.pool.QueryRow(ctx,
-			`SELECT id::text FROM work_items WHERE run_id = $1::uuid AND kind = 'finalize'`, run.RunID).Scan(&finalizeWorkID); err != nil {
-			t.Fatal(err)
-		}
-		invLease, err := f.svc.Claim(ctx, invWorkID, run.Generation, "setup", time.Minute)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := f.svc.CommitEffect(ctx, invLease, "work:"+invWorkID, []byte(`{"candidates":0}`),
-			func(ctx context.Context, tx pgx.Tx) error {
-				return scanflow.ReleaseFinalize(ctx, tx, run)
-			}); err != nil {
-			t.Fatal(err)
-		}
+		run, finalizeWorkID := advanceToFinalize(t, f)
 		d := scanflow.NewDispatcher(f.pool, opt)
 		t.Cleanup(func() { _ = d.Close() })
 		if _, err := d.DispatchOnce(ctx); err != nil {
@@ -214,17 +184,7 @@ func TestFaultS13LeaseExpiredSplitBrain(t *testing.T) {
 			t.Fatalf("运行报告应仅保留 Worker B 结果，实际 status=%s report=%s err=%v", runStatus, runReport, err)
 		}
 
-		var finishedTotal int
-		var finishedStatus string
-		if err := f.pool.QueryRow(ctx,
-			`SELECT count(*), COALESCE(min(payload->>'status'), '')
-			 FROM scan_events WHERE scan_id = $1::uuid AND type = 'run.finished' AND payload->>'run_id' = $2`,
-			run.ScanID, run.RunID).Scan(&finishedTotal, &finishedStatus); err != nil {
-			t.Fatal(err)
-		}
-		if finishedTotal != 1 || finishedStatus != "completed" {
-			t.Fatalf("终态事件应唯一且 completed，实际 total=%d status=%q", finishedTotal, finishedStatus)
-		}
+		assertRunFinishedOnce(t, f, run, "终态事件应唯一且 completed，实际 total=%d status=%q")
 
 		var reclaims, conflicts int64
 		if err := f.pool.QueryRow(ctx,

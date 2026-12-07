@@ -76,15 +76,16 @@ func (a api) listTools(c *gin.Context) {
 	respondJSON(c, http.StatusOK, gin.H{"tools": toolRegistry(c.Request.Context())})
 }
 
-func isNotFound(err error) bool {
+// isRowNotFound 匹配 store 的通用 not-found sentinel（ErrEvidenceNotFound）；
+// 证据、技能等各表共用这一个 sentinel，由调用点按自身语义转为各自的 404 文案。
+func isRowNotFound(err error) bool {
 	return errors.Is(err, store.ErrEvidenceNotFound)
 }
 
 // listSnapshotFiles 实现 GET /api/scans/:id/files：快照清单（浏览）。
 func (a api) listSnapshotFiles(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	files, err := a.svc.SnapshotFiles(c.Request.Context(), id)
@@ -98,9 +99,8 @@ func (a api) listSnapshotFiles(c *gin.Context) {
 // browseSnapshotFile 实现 GET /api/scans/:id/file?path=：只读浏览，
 // 不写入覆盖与证据。
 func (a api) browseSnapshotFile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	id, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
 	path := c.Query("path")
@@ -122,7 +122,7 @@ func (a api) browseSnapshotFile(c *gin.Context) {
 
 // respondScanOrInternal 把浏览层的任务级错误归一为 404，其余走内部错误。
 func respondScanOrInternal(c *gin.Context, err error) {
-	if isNotFound(err) || errors.Is(err, app.ErrTaskNotReady) {
+	if isRowNotFound(err) || errors.Is(err, app.ErrTaskNotReady) {
 		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在或源码未就绪")
 		return
 	}

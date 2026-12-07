@@ -5,6 +5,7 @@ import {
   type ReportCandidate,
   type ReportRef,
 } from './api';
+import { candidateRefs, locationText, verificationText } from './reportFields';
 
 // 已确认漏洞的批量导出与修复建议 Prompt：全部由已加载的报告、人工判定和
 // 取证片段生成，不调用模型。字段名与服务端 Markdown 报告保持一致。
@@ -21,10 +22,6 @@ export function isConfirmed(entry: {
   annotation?: CandidateAnnotation;
 }): entry is ConfirmedCandidate {
   return entry.annotation?.verdict === 'confirmed';
-}
-
-function locationOf(item: ReportCandidate): string {
-  return `${item.location.path}:${item.location.start}-${item.location.end}`;
 }
 
 function reviewLine(item: ReportCandidate): string {
@@ -47,12 +44,12 @@ export function buildConfirmedMarkdown(runId: string, confirmed: ConfirmedCandid
   ];
   confirmed.forEach(({ item, annotation }, i) => {
     lines.push(`### ${i + 1}. ${item.title}`, '');
-    lines.push(`- 位置：\`${locationOf(item)}\``);
+    lines.push(`- 位置：\`${locationText(item.location)}\``);
     const review = reviewLine(item);
     if (review) lines.push(`- 独立复核：${review}`);
     if (item.description) lines.push(`- 描述：${item.description}`);
     if (item.poc) lines.push(`- PoC／验证：${item.poc}`);
-    lines.push(`- 验证状态：${item.verification || '未运行验证'}`);
+    lines.push(`- 验证状态：${verificationText(item)}`);
     if (item.impact) lines.push(`- 影响范围：${item.impact}`);
     if (item.trace) lines.push(`- 链路 Trace：${item.trace}`);
     lines.push(`- 人工判定：确认漏洞${annotation.note ? `（${annotation.note}）` : ''}`, '');
@@ -95,9 +92,7 @@ export async function buildFixPrompt(
 ): Promise<string> {
   const cache = new Map<string, Promise<EvidenceDetail | null>>();
   const sections = await Promise.all(items.map(async ({ item, note }, i) => {
-    const refs: ReportRef[] = item.refs?.length
-      ? item.refs
-      : [{ path: item.location.path, start: item.location.start, end: item.location.end }];
+    const refs: ReportRef[] = candidateRefs(item);
     const snippets = await Promise.all(refs.map(async (ref) => ({
       ref,
       detail: await snippetOf(scanId, runId, ref, cache),
@@ -105,8 +100,8 @@ export async function buildFixPrompt(
     const lines = [
       `## 漏洞 ${i + 1}：${item.title}`,
       '',
-      `- 位置：\`${locationOf(item)}\``,
-      `- 验证状态：${item.verification || '未运行验证'}`,
+      `- 位置：\`${locationText(item.location)}\``,
+      `- 验证状态：${verificationText(item)}`,
     ];
     if (note) lines.push(`- 人工核查备注：${note}`);
     if (item.impact) lines.push(`- 影响范围：${item.impact}`);
@@ -115,7 +110,7 @@ export async function buildFixPrompt(
     if (item.trace) lines.push('', '### 链路 Trace', '', item.trace);
     lines.push('', '### 相关源码');
     for (const { ref, detail } of snippets) {
-      lines.push('', `\`${ref.path}:${ref.start}-${ref.end}\``);
+      lines.push('', `\`${locationText(ref)}\``);
       if (detail) {
         lines.push('```', detail.lines.join('\n'), '```');
       } else {

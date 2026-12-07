@@ -2,7 +2,7 @@ package app
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"fmt"
 	"strings"
 )
@@ -50,7 +50,7 @@ func priorFindingsBlock(report []byte) (string, error) {
 			Detail string `json:"detail"`
 		} `json:"open_items"`
 	}
-	if err := json.Unmarshal(report, &doc); err != nil {
+	if err := jsonv1.Unmarshal(report, &doc); err != nil {
 		return "", fmt.Errorf("parse prior report: %w", err)
 	}
 	// 运行中止的说明（预算、暂停等）不是待核查事项。

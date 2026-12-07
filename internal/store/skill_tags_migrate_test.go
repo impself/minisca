@@ -8,17 +8,8 @@ import (
 func TestSkillTagsAndSourceMigration(t *testing.T) {
 	pool := newSchemaPool(t)
 	ctx := t.Context()
-	migrations, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatal(err)
-	}
+	migrations := migrateUpTo(t, pool, 39)
 	index := slices.IndexFunc(migrations, func(m migration) bool { return m.Version == 39 })
-	if index < 0 {
-		t.Fatal("缺少迁移 039")
-	}
-	if _, err := migrate(ctx, pool, migrations[:index]); err != nil {
-		t.Fatal(err)
-	}
 	var legacyID string
 	if err := pool.QueryRow(ctx, `INSERT INTO skills (slug, title, description, instructions, skill_md, icon_key)
 		VALUES ('legacy-skill', '历史技能', '升级前已存在', '核查逻辑', '# 历史技能', 'audit')

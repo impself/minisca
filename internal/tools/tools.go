@@ -137,7 +137,7 @@ func (s *Service) Tree(prefix string, offset, limit int) (TreeResult, error) {
 	prefix = strings.TrimSuffix(prefix, "/")
 	var matched []workspace.FileEntry
 	for _, f := range s.files {
-		if prefix == "" || f.Path == prefix || strings.HasPrefix(f.Path, prefix+"/") {
+		if prefix == "" || isPrefixEntry(f.Path, prefix) {
 			matched = append(matched, f)
 		}
 	}
@@ -330,19 +330,6 @@ func (s *Service) LineCount(path string) (int, error) {
 		return 0, err
 	}
 	return len(lines), nil
-}
-
-// VerifyRef 校验引用可用：区间合法（行号从 1 起、start≤end）、文件当前
-// 在读取范围内、且区间整体位于已读依据之内。禁止读取或未读的文件，
-// 其历史读取不构成有效引用。
-func (s *Service) VerifyRef(path string, start, end int) bool {
-	if start < 1 || end < start {
-		return false
-	}
-	if allowed, _ := s.scope.ReadAccess(path); !allowed {
-		return false
-	}
-	return s.cov.Contains(path, start, end)
 }
 
 // isDirPrefix 判断路径是否应按"目录式引用"报错：自身是已知文件（如

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,4 +77,30 @@ func migrateForTest(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := migrate(context.Background(), pool, ms); err != nil {
 		t.Fatalf("apply migrations: %v", err)
 	}
+}
+
+// newTestStore 建独立 schema、应用全部迁移并返回 Store。
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	pool := newSchemaPool(t)
+	migrateForTest(t, pool)
+	return &Store{pool: pool}
+}
+
+// migrateUpTo 只应用编号小于 version 的迁移，供升级路径测试先构造旧版
+// schema 与数据；返回完整迁移列表，供测试继续应用后续版本。
+func migrateUpTo(t *testing.T, pool *pgxpool.Pool, version int64) []migration {
+	t.Helper()
+	ms, err := loadMigrations(migrationFS)
+	if err != nil {
+		t.Fatalf("load migrations: %v", err)
+	}
+	i := slices.IndexFunc(ms, func(m migration) bool { return m.Version == version })
+	if i < 0 {
+		t.Fatalf("migration %03d missing", version)
+	}
+	if _, err := migrate(context.Background(), pool, ms[:i]); err != nil {
+		t.Fatalf("apply migrations before %03d: %v", version, err)
+	}
+	return ms
 }

@@ -22,8 +22,6 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const s12CommittedSignal = "S12_COMMITTED_BEFORE_ACK"
-
 // TestFaultS12WorkerASubprocess 供 TestFaultS12CrashAfterCommitBeforeAck 以独立 OS 进程运行。
 // 在测试 Handler 中调用生产 Worker.ProcessTask 完成 Claim/execute/CommitEffect，
 // 成功后在 Handler 返回给 Asynq（发送 Done ACK）之前通知父进程并阻塞，等待父进程强杀。
@@ -88,37 +86,7 @@ func TestFaultS12CrashAfterCommitBeforeAck(t *testing.T) {
 	ctx := t.Context()
 
 	// 1. 先推进 DAG 至 finalize 进入 ready（仅剩 finalize 待派发消费）。
-	run := f.startRun(t)
-	planWorkID := f.outbox(t, run)[0].workID
-	planLease, err := f.svc.Claim(ctx, planWorkID, run.Generation, "setup", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.svc.CommitEffect(ctx, planLease, "work:"+planWorkID, []byte(`{"investigations":1}`),
-		func(ctx context.Context, tx pgx.Tx) error {
-			return scanflow.ExpandPlan(ctx, tx, run, []scanflow.Item{{Key: "I1", Payload: []byte(`{}`)}})
-		}); err != nil {
-		t.Fatal(err)
-	}
-	var invWorkID, finalizeWorkID string
-	if err := f.pool.QueryRow(ctx,
-		`SELECT id::text FROM work_items WHERE run_id = $1::uuid AND kind = 'investigate'`, run.RunID).Scan(&invWorkID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.pool.QueryRow(ctx,
-		`SELECT id::text FROM work_items WHERE run_id = $1::uuid AND kind = 'finalize'`, run.RunID).Scan(&finalizeWorkID); err != nil {
-		t.Fatal(err)
-	}
-	invLease, err := f.svc.Claim(ctx, invWorkID, run.Generation, "setup", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := f.svc.CommitEffect(ctx, invLease, "work:"+invWorkID, []byte(`{"candidates":0}`),
-		func(ctx context.Context, tx pgx.Tx) error {
-			return scanflow.ReleaseFinalize(ctx, tx, run)
-		}); err != nil {
-		t.Fatal(err)
-	}
+	run, finalizeWorkID := advanceToFinalize(t, f)
 	if _, err := f.pool.Exec(ctx,
 		`UPDATE outbox_events SET dispatched_at = now() WHERE run_id = $1::uuid AND work_id <> $2::uuid`,
 		run.RunID, finalizeWorkID); err != nil {
@@ -287,28 +255,8 @@ func TestFaultS12CrashAfterCommitBeforeAck(t *testing.T) {
 		t.Fatalf("重复生效结果应为 0（期望 3/3），实际 count=%d distinct=%d", effectCount, distinctEffects)
 	}
 
-	var finishedTotal int
-	var finishedStatus string
-	if err := f.pool.QueryRow(ctx,
-		`SELECT count(*), COALESCE(min(payload->>'status'), '')
-		 FROM scan_events WHERE scan_id = $1::uuid AND type = 'run.finished' AND payload->>'run_id' = $2`,
-		run.ScanID, run.RunID).Scan(&finishedTotal, &finishedStatus); err != nil {
-		t.Fatal(err)
-	}
-	if finishedTotal != 1 || finishedStatus != "completed" {
-		t.Fatalf("终态事件应唯一且 completed，实际 total=%d status=%q", finishedTotal, finishedStatus)
-	}
-
-	var conflicts, reclaims int64
-	if err := f.pool.QueryRow(ctx,
-		`SELECT COALESCE(sum(total) FILTER (WHERE name = 'effect_conflicts'), 0),
-		        COALESCE(sum(total) FILTER (WHERE name = 'lease_reclaims'), 0)
-		 FROM scanflow_work_counters`).Scan(&conflicts, &reclaims); err != nil {
-		t.Fatal(err)
-	}
-	if conflicts != 0 || reclaims != 0 {
-		t.Fatalf("期望 conflicts=0 reclaims=0，实际 conflicts=%d reclaims=%d", conflicts, reclaims)
-	}
+	assertRunFinishedOnce(t, f, run, "终态事件应唯一且 completed，实际 total=%d status=%q")
+	assertWorkCountersZero(t, f)
 
 	t.Logf("S12 redelivery confirmed: task_id=%s recovery=%s worker_b_exec=0",
 		originalTaskID, time.Since(recoverStart).Round(time.Millisecond))

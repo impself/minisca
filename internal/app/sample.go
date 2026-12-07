@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -91,10 +91,7 @@ func zipDir(dir, dstPath string) error {
 	return err
 }
 
-// ContentDigest 以压缩包字节、需求原文、选用技能、读取范围与预算上限
-// 计算提交内容摘要（上传与样例导入共用同一口径）。goal 采用 8 字节
-// 大端长度前缀、预算采用 16 字节大端数值，保证不同组合不会拼出相同
-// 序列。
+// contentDigest 以压缩包字节、需求原文、选用技能、读取范围和基线计算提交摘要。
 func contentDigest(zipPath string, input ScanInput) (string, error) {
 	f, err := os.Open(zipPath)
 	if err != nil {
@@ -110,12 +107,12 @@ func contentDigest(zipPath string, input ScanInput) (string, error) {
 	h.Write(size[:])
 	h.Write([]byte(input.Goal))
 	if len(input.SkillIDs)+len(input.Scope.Analyze)+len(input.Scope.DenyRead) > 0 {
-		if err := json.NewEncoder(h).Encode([][]string{input.SkillIDs, input.Scope.Analyze, input.Scope.DenyRead}); err != nil {
+		if err := jsonv1.NewEncoder(h).Encode([][]string{input.SkillIDs, input.Scope.Analyze, input.Scope.DenyRead}); err != nil {
 			return "", err
 		}
 	}
-	if input.SourceKind == "git" || input.BaseTaskID != "" {
-		if err := json.NewEncoder(h).Encode([]string{input.SourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID}); err != nil {
+	if input.BaseTaskID != "" {
+		if err := jsonv1.NewEncoder(h).Encode([]string{input.SourceKind, input.GitURL, input.GitRef, input.GitCommit, input.BaseTaskID}); err != nil {
 			return "", err
 		}
 	}

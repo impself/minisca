@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -23,11 +24,21 @@ const (
 	agentCallLimit       = 100
 )
 
-func limitAgentBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAgentBodyBytes)
-		c.Next()
+// agentErrorMeta 把发送消息的四类业务错误映射为错误码、文案与 HTTP 状态，
+// 供 JSON 与 SSE 两条响应路径共用；ok 为 false 表示不在映射内，
+// 由调用方按各自的默认分支处理。
+func agentErrorMeta(err error) (code, msg string, status int, ok bool) {
+	switch {
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		return "session_not_found", "会话不存在", http.StatusNotFound, true
+	case errors.Is(err, store.ErrDuplicateAgentRequest):
+		return "duplicate_request", "提交键已关联其他请求", http.StatusConflict, true
+	case errors.Is(err, app.ErrAgentRequestPending):
+		return "request_pending", "同一请求仍在处理，稍后重试", http.StatusConflict, true
+	case errors.Is(err, store.ErrAgentSessionGenerating):
+		return "session_generating", "该会话正在生成回复，请等待完成后再发送", http.StatusConflict, true
 	}
+	return "", "", 0, false
 }
 
 // createAgentSession 新建一条不依赖源码快照的通用会话。
@@ -84,9 +95,8 @@ func (a api) listAgentSessions(c *gin.Context) {
 
 // agentSessionDetail 返回会话的已保存消息与模型调用账本，读取不触发模型。
 func (a api) agentSessionDetail(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+	id, ok := sessionIDParam(c)
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -122,9 +132,8 @@ func (a api) agentSessionDetail(c *gin.Context) {
 }
 
 func (a api) deleteAgentSession(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+	id, ok := sessionIDParam(c)
+	if !ok {
 		return
 	}
 	err := a.svc.Store.DeleteAgentSession(c.Request.Context(), id)
@@ -143,9 +152,8 @@ func (a api) deleteAgentSession(c *gin.Context) {
 // sendAgentMessage 处理 POST /api/agent/sessions/:id/messages：入口验证
 // 文本与提交键，真实模型请求由应用层执行并写入独立账本。
 func (a api) sendAgentMessage(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+	id, ok := sessionIDParam(c)
+	if !ok {
 		return
 	}
 	var body struct {
@@ -173,23 +181,14 @@ func (a api) sendAgentMessage(c *gin.Context) {
 		a.sendAgentMessageStream(c, id, strings.TrimSpace(body.Content), requestID)
 		return
 	}
-	result, err := a.svc.SendAgentMessage(c.Request.Context(), id, strings.TrimSpace(body.Content), requestID)
-	switch {
-	case err == nil:
-	case errors.Is(err, store.ErrAgentSessionNotFound):
-		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
-		return
-	case errors.Is(err, store.ErrDuplicateAgentRequest):
-		respondError(c, http.StatusConflict, "duplicate_request", "提交键已关联其他请求")
-		return
-	case errors.Is(err, app.ErrAgentRequestPending):
-		respondError(c, http.StatusConflict, "request_pending", "同一请求仍在处理，稍后重试")
-		return
-	case errors.Is(err, store.ErrAgentSessionGenerating):
-		respondError(c, http.StatusConflict, "session_generating", "该会话正在生成回复，请等待完成后再发送")
-		return
-	default:
-		respondInternal(c, err)
+	result, err := a.svc.SendAgentMessageStream(c.Request.Context(), id, strings.TrimSpace(body.Content), requestID, nil)
+	if err != nil {
+		code, msg, status, ok := agentErrorMeta(err)
+		if !ok {
+			respondInternal(c, err)
+			return
+		}
+		respondError(c, status, code, msg)
 		return
 	}
 	respondJSON(c, http.StatusOK, result)
@@ -198,9 +197,8 @@ func (a api) sendAgentMessage(c *gin.Context) {
 // cancelAgentCall 处理 POST /api/agent/sessions/:id/cancel：手动停止在途的模型调用。
 // 已接收的部分回复照常保存，并经原来的流式响应返回给页面。
 func (a api) cancelAgentCall(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+	id, ok := sessionIDParam(c)
+	if !ok {
 		return
 	}
 	err := a.svc.CancelAgentCall(c.Request.Context(), id)
@@ -235,16 +233,9 @@ func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestI
 		writeEvent("delta", d)
 	})
 	if err != nil {
-		code, msg := "internal_error", "模型请求失败"
-		switch {
-		case errors.Is(err, store.ErrAgentSessionNotFound):
-			code, msg = "session_not_found", "会话不存在"
-		case errors.Is(err, store.ErrDuplicateAgentRequest):
-			code, msg = "duplicate_request", "提交键已关联其他请求"
-		case errors.Is(err, app.ErrAgentRequestPending):
-			code, msg = "request_pending", "同一请求仍在处理，稍后重试"
-		case errors.Is(err, store.ErrAgentSessionGenerating):
-			code, msg = "session_generating", "该会话正在生成回复，请等待完成后再发送"
+		code, msg, _, ok := agentErrorMeta(err)
+		if !ok {
+			code, msg = "internal_error", "模型请求失败"
 		}
 		writeEvent("error", map[string]string{"code": code, "message": msg})
 		return
@@ -255,9 +246,8 @@ func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestI
 // agentSessionEvents 只推送已保存的消息。浏览器重连由 Last-Event-ID
 // 续传；连接断开不影响模型请求与消息落库。
 func (a api) agentSessionEvents(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
+	id, ok := sessionIDParam(c)
+	if !ok {
 		return
 	}
 	after, ok := sseCursor(c)
@@ -310,4 +300,84 @@ func writeAgentSSE(c *gin.Context, sessionID string, message store.AgentMessage)
 	}
 	_, err = c.Writer.WriteString("data: " + string(data) + "\n\n")
 	return err
+}
+
+func (a api) setAgentSessionProject(c *gin.Context) {
+	a.setProjectRef(c, "id", "invalid_session_id", "会话编号须为 36 位 UUID",
+		a.svc.Store.SetAgentSessionProject, "session_not_found", "会话不存在")
+}
+
+func (a api) setTaskProject(c *gin.Context) {
+	a.setProjectRef(c, "id", "invalid_scan_id", "会话编号须为 36 位 UUID",
+		a.svc.Store.SetTaskProject, "scan_not_found", "会话不存在")
+}
+
+func (a api) setProjectRef(c *gin.Context, idParam, invalidCode, invalidMessage string,
+	set func(context.Context, string, *string) error, notFoundCode, notFoundMessage string) {
+	id := c.Param(idParam)
+	if !validUUID(id) {
+		respondError(c, http.StatusBadRequest, invalidCode, invalidMessage)
+		return
+	}
+	var body struct {
+		ProjectID *string `json:"project_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	var projectID *string
+	if body.ProjectID != nil {
+		var ok bool
+		projectID, ok = optionalRef(*body.ProjectID)
+		if !ok {
+			respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID 或空串")
+			return
+		}
+	}
+	err := set(c.Request.Context(), id, projectID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrProjectNotFound):
+		respondError(c, http.StatusNotFound, "project_not_found", "项目不存在")
+	case errors.Is(err, store.ErrAgentSessionNotFound), errors.Is(err, store.ErrTaskNotFound):
+		respondError(c, http.StatusNotFound, notFoundCode, notFoundMessage)
+	default:
+		respondInternal(c, err)
+	}
+}
+
+func (a api) setAgentSessionModel(c *gin.Context) {
+	id, ok := sessionIDParam(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		ProfileID *string `json:"profile_id"`
+	}
+	if err := c.ShouldBindJSON(&body); err != nil {
+		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
+		return
+	}
+	var profileID *string
+	if body.ProfileID != nil {
+		var ok bool
+		profileID, ok = optionalRef(*body.ProfileID)
+		if !ok {
+			respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID 或空串")
+			return
+		}
+	}
+	err := a.svc.Store.SetAgentSessionModel(c.Request.Context(), id, profileID)
+	switch {
+	case err == nil:
+		respondJSON(c, http.StatusOK, gin.H{"ok": true})
+	case errors.Is(err, store.ErrModelProfileNotFound):
+		respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
+	case errors.Is(err, store.ErrAgentSessionNotFound):
+		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
+	default:
+		respondInternal(c, err)
+	}
 }

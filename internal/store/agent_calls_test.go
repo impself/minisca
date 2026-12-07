@@ -10,9 +10,7 @@ import (
 // 不同请求在事务内拒绝，用户消息随之回滚；结算后可再次受理，同键重试
 // 不受影响（走既有幂等回读路径）。
 func TestStartAgentCallSingleFlight(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	s := &Store{pool: pool}
+	s := newTestStore(t)
 	ctx := context.Background()
 
 	session, err := s.CreateAgentSession(ctx, nil)

@@ -5,17 +5,10 @@ import (
 	"testing"
 )
 
-func newEventStore(t *testing.T) *Store {
-	t.Helper()
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	return &Store{pool: pool}
-}
-
 // TestImportEventsWithTransitions 验证三个导入事件与状态变更同事务写入：
 // 顺序 1→2、类型与 payload 正确；ListScanEvents 的 afterSeq 过滤生效。
 func TestImportEventsWithTransitions(t *testing.T) {
-	st := newEventStore(t)
+	st := newTestStore(t)
 	ctx := t.Context()
 
 	task, err := st.CreateTask(ctx, TaskInput{Goal: "事件顺序验证"})
@@ -56,7 +49,7 @@ func TestImportEventsWithTransitions(t *testing.T) {
 
 // TestImportFailedEvent 验证失败路径同事务写入 import.failed 与原因。
 func TestImportFailedEvent(t *testing.T) {
-	st := newEventStore(t)
+	st := newTestStore(t)
 	ctx := t.Context()
 
 	task, err := st.CreateTask(ctx, TaskInput{Goal: "失败事件"})
@@ -80,7 +73,7 @@ func TestImportFailedEvent(t *testing.T) {
 
 // TestEventSeqPerScanIsolation 验证多会话的 seq 互不干扰。
 func TestEventSeqPerScanIsolation(t *testing.T) {
-	st := newEventStore(t)
+	st := newTestStore(t)
 	ctx := t.Context()
 
 	first, err := st.CreateTask(ctx, TaskInput{Goal: "会话 A"})

@@ -12,9 +12,7 @@ import (
 // 与本运行归属的模型调用账本组装在同一 JSON 中（同任务其他运行的调用
 // 不混入），调用按 created_at 排序，空账本导出空数组而非 null。
 func TestReviewExportIntegration(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	st := &Store{pool: pool}
+	st := newTestStore(t)
 	ctx := context.Background()
 
 	task, err := st.CreateTask(ctx, TaskInput{Goal: "导出测试"})
@@ -42,7 +40,7 @@ func TestReviewExportIntegration(t *testing.T) {
 		{"req-3", now.Add(time.Second), ptrInt(22)},
 	}
 	for _, item := range inserts {
-		if _, err := pool.Exec(ctx,
+		if _, err := st.pool.Exec(ctx,
 			`INSERT INTO model_calls (scan_id, run_id, request_id, purpose, status, prompt_tokens, created_at)
 			 VALUES ($1::uuid, $2::uuid, $3, 'investigate', 'denied', $4, $5)`,
 			task.ID, runID, item.req, item.toks, item.at); err != nil {
@@ -120,7 +118,7 @@ func TestReviewExportIntegration(t *testing.T) {
 		// 同任务再次运行：导出只含归属本运行的调用，前次运行的调用
 		// 不混入（重复导出的调用数保持稳定）。前次运行先到终态，
 		// running 上的部分唯一索引不允许两条并存。
-		if _, err := pool.Exec(ctx,
+		if _, err := st.pool.Exec(ctx,
 			`UPDATE review_runs SET status='completed', finished_at=now() WHERE id=$1::uuid`, runID); err != nil {
 			t.Fatalf("finish first run: %v", err)
 		}
@@ -154,9 +152,7 @@ func TestReviewExportIntegration(t *testing.T) {
 // 持有同一快照摘要（同源码导入两次）时，同键同摘要的提交在各自任务内独立
 // 建运行，互不取回；同任务内同键重复提交才被唯一索引拒绝。
 func TestFollowUpKeyTaskScopedIntegration(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	st := &Store{pool: pool}
+	st := newTestStore(t)
 	ctx := context.Background()
 
 	mkTask := func(goal string) string {
@@ -196,7 +192,7 @@ func TestFollowUpKeyTaskScopedIntegration(t *testing.T) {
 	}
 	// 同任务内同键重复提交：唯一索引拒绝（先把 run1 置终态，避开
 	// one_running 索引先挡）。
-	if _, err := pool.Exec(ctx,
+	if _, err := st.pool.Exec(ctx,
 		`UPDATE review_runs SET status='failed', finished_at=now() WHERE id=$1::uuid`, run1); err != nil {
 		t.Fatal(err)
 	}

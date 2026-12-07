@@ -14,7 +14,7 @@ import (
 func TestRunDownloadIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "下载测试", true)
+	code, body := postUpload(t, r, "sample.zip", readFile(t, archive), "下载测试", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}

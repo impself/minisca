@@ -3,9 +3,7 @@ package store
 import "testing"
 
 func TestRecoverInterruptedScansAndChat(t *testing.T) {
-	pool := newSchemaPool(t)
-	migrateForTest(t, pool)
-	st := &Store{pool: pool}
+	st := newTestStore(t)
 	ctx := t.Context()
 	importing, err := st.CreateTask(ctx, TaskInput{StartPending: true})
 	if err != nil {

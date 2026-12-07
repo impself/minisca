@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Alert, App as AntApp, Button, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Tooltip,
 } from 'antd';
-import type { TableProps } from 'antd';
+import type { FormInstance, TableProps } from 'antd';
 import {
   ApiOutlined, CheckCircleOutlined, DeleteOutlined, EditOutlined, PlusOutlined, ReloadOutlined,
 } from '@ant-design/icons';
@@ -19,6 +19,7 @@ import {
   type TestModelConnectionResult,
 } from '../api';
 import { formatTime } from '../format';
+import { useMutation } from '../hooks/useMutation';
 import type { StatusView } from '../status';
 import { StatusChip } from './StatusChip';
 import { UsagePanel } from './UsagePanel';
@@ -39,6 +40,116 @@ const activeView: StatusView = { label: '当前生效', tone: 'ok' };
 const enabledView: StatusView = { label: '已启用', tone: 'info' };
 const disabledView: StatusView = { label: '已停用', tone: 'muted' };
 
+// profileColumns 输出模型配置表的列定义；操作回调由组件传入，
+// 行内的 loading 判断依赖 activatingId / testingRowId 的当前值。
+function profileColumns(handlers: {
+  activatingId: string | null;
+  testingRowId: string | null;
+  onActivate: (profile: ModelProfile) => void;
+  onTest: (profile: ModelProfile) => void;
+  onEdit: (profile: ModelProfile) => void;
+  onRemove: (profile: ModelProfile) => void;
+}): TableProps<ModelProfile>['columns'] {
+  return [
+    {
+      title: '名称',
+      dataIndex: 'name',
+      key: 'name',
+      width: 180,
+      render: (value: string, record) => (
+        <Space size={6}>
+          <span>{value}</span>
+          {record.is_active && <Tag color="green">生效中</Tag>}
+        </Space>
+      ),
+    },
+    { title: '供应商', dataIndex: 'provider', key: 'provider', width: 110 },
+    { title: '模型', dataIndex: 'model', key: 'model', ellipsis: true },
+    {
+      title: 'Base URL',
+      dataIndex: 'base_url',
+      key: 'base_url',
+      ellipsis: true,
+      render: (value: string) => value || '服务端默认',
+    },
+    {
+      title: 'API Key',
+      key: 'api_key',
+      width: 150,
+      render: (_, record) => (
+        <span className="ms-mono">
+          {record.has_api_key ? (record.api_key_masked || '已配置') : '服务端环境'}
+        </span>
+      ),
+    },
+    {
+      title: '状态',
+      key: 'status',
+      width: 100,
+      render: (_, record) => (
+        <StatusChip view={record.is_active ? activeView : (record.enabled ? enabledView : disabledView)} />
+      ),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'created_at',
+      key: 'created_at',
+      width: 165,
+      render: (value: string) => formatTime(value),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 230,
+      render: (_, record) => (
+        <Space size={4}>
+          {record.is_active ? (
+            <Button type="link" size="small" disabled icon={<CheckCircleOutlined />}>
+              已生效
+            </Button>
+          ) : (
+            <Button
+              type="link"
+              size="small"
+              loading={handlers.activatingId === record.id}
+              onClick={() => void handlers.onActivate(record)}
+            >
+              设为生效
+            </Button>
+          )}
+          <Tooltip title="测试模型连接">
+            <Button
+              type="text"
+              size="small"
+              icon={<ApiOutlined />}
+              loading={handlers.testingRowId === record.id}
+              aria-label={`测试连接 ${record.name}`}
+              onClick={() => void handlers.onTest(record)}
+            >
+              测试
+            </Button>
+          </Tooltip>
+          <Button
+            type="text"
+            size="small"
+            icon={<EditOutlined />}
+            aria-label={`编辑 ${record.name}`}
+            onClick={() => handlers.onEdit(record)}
+          />
+          <Popconfirm
+            title={`删除模型配置「${record.name}」？`}
+            okText="删除"
+            cancelText="取消"
+            onConfirm={() => void handlers.onRemove(record)}
+          >
+            <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`删除 ${record.name}`} />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+}
+
 // 模型与用量管理：支持维护多套模型 API 配置、切换生效配置与连通性测试；密钥仅服务端保存并脱敏展示。
 export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, runId?: string) => void } = {}) {
   const { message } = AntApp.useApp();
@@ -46,12 +157,13 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<ModelProfile | null>(null);
-  const [saving, setSaving] = useState(false);
   const [testingModal, setTestingModal] = useState(false);
   const [modalTestResult, setModalTestResult] = useState<TestModelConnectionResult | null>(null);
   const [testingRowId, setTestingRowId] = useState<string | null>(null);
-  const [activatingId, setActivatingId] = useState<string | null>(null);
   const [form] = Form.useForm<FormValues>();
+  const saveMutation = useMutation();
+  const saving = saveMutation.pendingKey !== null;
+  const activateMutation = useMutation();
 
   const reload = () => {
     listModelProfiles()
@@ -119,22 +231,15 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
     } else if (apiKey) {
       body.api_key = apiKey;
     }
-    setSaving(true);
-    try {
-      if (editing) {
-        await updateModelProfile(editing.id, body);
-        message.success('模型配置已更新');
-      } else {
-        await createModelProfile(body);
-        message.success('模型配置已创建');
-      }
-      setModalOpen(false);
-      reload();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '保存失败，请重试');
-    } finally {
-      setSaving(false);
-    }
+    await saveMutation.run({
+      action: () => (editing ? updateModelProfile(editing.id, body) : createModelProfile(body)),
+      success: editing ? '模型配置已更新' : '模型配置已创建',
+      failure: '保存失败，请重试',
+      onSuccess: () => {
+        setModalOpen(false);
+        void reload();
+      },
+    });
   };
 
   const testInModal = async () => {
@@ -178,18 +283,15 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
     }
   };
 
-  const activate = async (profile: ModelProfile) => {
-    setActivatingId(profile.id);
-    try {
-      await activateModelProfile(profile.id);
-      message.success(`已切换生效模型配置：${profile.name}`);
-      reload();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '切换生效失败');
-    } finally {
-      setActivatingId(null);
-    }
-  };
+  const activate = (profile: ModelProfile) => activateMutation.run({
+    key: profile.id,
+    action: () => activateModelProfile(profile.id),
+    success: `已切换生效模型配置：${profile.name}`,
+    failure: '切换生效失败',
+    onSuccess: () => {
+      void reload();
+    },
+  });
 
   const remove = async (profile: ModelProfile) => {
     try {
@@ -201,104 +303,14 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
     }
   };
 
-  const columns: TableProps<ModelProfile>['columns'] = [
-    {
-      title: '名称',
-      dataIndex: 'name',
-      key: 'name',
-      width: 180,
-      render: (value: string, record) => (
-        <Space size={6}>
-          <span>{value}</span>
-          {record.is_active && <Tag color="green">生效中</Tag>}
-        </Space>
-      ),
-    },
-    { title: '供应商', dataIndex: 'provider', key: 'provider', width: 110 },
-    { title: '模型', dataIndex: 'model', key: 'model', ellipsis: true },
-    {
-      title: 'Base URL',
-      dataIndex: 'base_url',
-      key: 'base_url',
-      ellipsis: true,
-      render: (value: string) => value || '服务端默认',
-    },
-    {
-      title: 'API Key',
-      key: 'api_key',
-      width: 150,
-      render: (_, record) => (
-        <span className="ms-mono">
-          {record.has_api_key ? (record.api_key_masked || '已配置') : '服务端环境'}
-        </span>
-      ),
-    },
-    {
-      title: '状态',
-      key: 'status',
-      width: 100,
-      render: (_, record) => (
-        <StatusChip view={record.is_active ? activeView : (record.enabled ? enabledView : disabledView)} />
-      ),
-    },
-    {
-      title: '创建时间',
-      dataIndex: 'created_at',
-      key: 'created_at',
-      width: 165,
-      render: (value: string) => formatTime(value),
-    },
-    {
-      title: '操作',
-      key: 'actions',
-      width: 230,
-      render: (_, record) => (
-        <Space size={4}>
-          {record.is_active ? (
-            <Button type="link" size="small" disabled icon={<CheckCircleOutlined />}>
-              已生效
-            </Button>
-          ) : (
-            <Button
-              type="link"
-              size="small"
-              loading={activatingId === record.id}
-              onClick={() => void activate(record)}
-            >
-              设为生效
-            </Button>
-          )}
-          <Tooltip title="测试模型连接">
-            <Button
-              type="text"
-              size="small"
-              icon={<ApiOutlined />}
-              loading={testingRowId === record.id}
-              aria-label={`测试连接 ${record.name}`}
-              onClick={() => void testRow(record)}
-            >
-              测试
-            </Button>
-          </Tooltip>
-          <Button
-            type="text"
-            size="small"
-            icon={<EditOutlined />}
-            aria-label={`编辑 ${record.name}`}
-            onClick={() => openEdit(record)}
-          />
-          <Popconfirm
-            title={`删除模型配置「${record.name}」？`}
-            okText="删除"
-            cancelText="取消"
-            onConfirm={() => void remove(record)}
-          >
-            <Button type="text" size="small" danger icon={<DeleteOutlined />} aria-label={`删除 ${record.name}`} />
-          </Popconfirm>
-        </Space>
-      ),
-    },
-  ];
+  const columns = profileColumns({
+    activatingId: activateMutation.pendingKey,
+    testingRowId,
+    onActivate: activate,
+    onTest: testRow,
+    onEdit: openEdit,
+    onRemove: remove,
+  });
 
   return (
     <div className="ms-workpage">
@@ -376,79 +388,97 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
           </Button>,
         ]}
       >
-        <Form form={form} layout="vertical" onFinish={() => void save()}>
-          <Form.Item
-            name="name"
-            label="名称"
-            rules={[{ required: true, message: '请输入配置名称' }, { max: 60, message: '名称不超过 60 字' }]}
-          >
-            <Input placeholder="如：DeepSeek 审查主力" maxLength={60} />
-          </Form.Item>
-          <Form.Item
-            name="provider"
-            label="供应商"
-            rules={[{ required: true, message: '请输入供应商标识' }, { max: 40, message: '不超过 40 字' }]}
-          >
-            <Input placeholder="如：openai / deepseek / qwen" maxLength={40} />
-          </Form.Item>
-          <Form.Item name="base_url" label="API Base URL（可选）">
-            <Input placeholder="如：https://api.openai.com/v1（留空使用服务端默认值）" maxLength={500} />
-          </Form.Item>
-          <Form.Item
-            name="model"
-            label="模型标识"
-            rules={[{ required: true, message: '请输入模型标识' }, { max: 100, message: '不超过 100 字' }]}
-          >
-            <Input placeholder="如：deepseek-reasoner / gpt-4o-mini" maxLength={100} />
-          </Form.Item>
-          <Form.Item
-            name="api_key"
-            label="API Key（可选）"
-            extra={editing?.has_api_key
-              ? `当前已保存密钥（${editing.api_key_masked || '已配置'}），留空则保持不变。`
-              : '仅保存在服务端数据库且不回传明文；留空则沿用服务端环境变量。'}
-          >
-            <Input.Password
-              placeholder={editing?.has_api_key ? '留空保持已保存的 API Key 不变' : 'sk-...（留空沿用服务端环境变量）'}
-              maxLength={512}
-              autoComplete="new-password"
-            />
-          </Form.Item>
-          {editing?.has_api_key && (
-            <Form.Item name="clear_api_key" valuePropName="checked" style={{ marginTop: -8 }}>
-              <Checkbox>清除已保存的 API Key（改用服务端环境变量）</Checkbox>
-            </Form.Item>
-          )}
-          <div className="ms-skill-form-row">
-            <Form.Item
-              name="timeout_seconds"
-              label="超时（秒，0 为不限）"
-              rules={[{ required: true, message: '请输入超时时间（0 表示不限）' }]}
-              className="ms-skill-form-icon"
-            >
-              <InputNumber min={0} max={600} style={{ width: '100%' }} />
-            </Form.Item>
-            <Form.Item name="enabled" label="启用" valuePropName="checked">
-              <Switch checkedChildren="启用" unCheckedChildren="停用" />
-            </Form.Item>
-            <Form.Item name="is_active" label="立即生效" valuePropName="checked">
-              <Switch checkedChildren="生效" unCheckedChildren="备用" />
-            </Form.Item>
-          </div>
-          {modalTestResult && (
-            <Alert
-              type={modalTestResult.ok ? 'success' : 'error'}
-              showIcon
-              message={modalTestResult.ok
-                ? `连接成功（${modalTestResult.latency_ms} ms · ${modalTestResult.model || '模型已响应'}）`
-                : `连接失败${modalTestResult.latency_ms > 0 ? `（${modalTestResult.latency_ms} ms）` : ''}`}
-              description={modalTestResult.ok
-                ? (modalTestResult.reply_preview ? `模型回复：${modalTestResult.reply_preview}` : '接口鉴权与对话响应均正常。')
-                : modalTestResult.error}
-            />
-          )}
-        </Form>
+        <ProfileForm
+          form={form}
+          editing={editing}
+          testResult={modalTestResult}
+          onFinish={() => void save()}
+        />
       </Modal>
     </div>
+  );
+}
+
+// ProfileForm 是模型配置弹窗里的表单本体；editing 决定密钥相关提示，
+// testResult 展示弹窗内连通性测试结果。
+function ProfileForm({ form, editing, testResult, onFinish }: {
+  form: FormInstance<FormValues>;
+  editing: ModelProfile | null;
+  testResult: TestModelConnectionResult | null;
+  onFinish: () => void;
+}) {
+  return (
+    <Form form={form} layout="vertical" onFinish={onFinish}>
+      <Form.Item
+        name="name"
+        label="名称"
+        rules={[{ required: true, message: '请输入配置名称' }, { max: 60, message: '名称不超过 60 字' }]}
+      >
+        <Input placeholder="如：DeepSeek 审查主力" maxLength={60} />
+      </Form.Item>
+      <Form.Item
+        name="provider"
+        label="供应商"
+        rules={[{ required: true, message: '请输入供应商标识' }, { max: 40, message: '不超过 40 字' }]}
+      >
+        <Input placeholder="如：openai / deepseek / qwen" maxLength={40} />
+      </Form.Item>
+      <Form.Item name="base_url" label="API Base URL（可选）">
+        <Input placeholder="如：https://api.openai.com/v1（留空使用服务端默认值）" maxLength={500} />
+      </Form.Item>
+      <Form.Item
+        name="model"
+        label="模型标识"
+        rules={[{ required: true, message: '请输入模型标识' }, { max: 100, message: '不超过 100 字' }]}
+      >
+        <Input placeholder="如：deepseek-reasoner / gpt-4o-mini" maxLength={100} />
+      </Form.Item>
+      <Form.Item
+        name="api_key"
+        label="API Key（可选）"
+        extra={editing?.has_api_key
+          ? `当前已保存密钥（${editing.api_key_masked || '已配置'}），留空则保持不变。`
+          : '仅保存在服务端数据库且不回传明文；留空则沿用服务端环境变量。'}
+      >
+        <Input.Password
+          placeholder={editing?.has_api_key ? '留空保持已保存的 API Key 不变' : 'sk-...（留空沿用服务端环境变量）'}
+          maxLength={512}
+          autoComplete="new-password"
+        />
+      </Form.Item>
+      {editing?.has_api_key && (
+        <Form.Item name="clear_api_key" valuePropName="checked" style={{ marginTop: -8 }}>
+          <Checkbox>清除已保存的 API Key（改用服务端环境变量）</Checkbox>
+        </Form.Item>
+      )}
+      <div className="ms-skill-form-row">
+        <Form.Item
+          name="timeout_seconds"
+          label="超时（秒，0 为不限）"
+          rules={[{ required: true, message: '请输入超时时间（0 表示不限）' }]}
+          className="ms-skill-form-icon"
+        >
+          <InputNumber min={0} max={600} style={{ width: '100%' }} />
+        </Form.Item>
+        <Form.Item name="enabled" label="启用" valuePropName="checked">
+          <Switch checkedChildren="启用" unCheckedChildren="停用" />
+        </Form.Item>
+        <Form.Item name="is_active" label="立即生效" valuePropName="checked">
+          <Switch checkedChildren="生效" unCheckedChildren="备用" />
+        </Form.Item>
+      </div>
+      {testResult && (
+        <Alert
+          type={testResult.ok ? 'success' : 'error'}
+          showIcon
+          message={testResult.ok
+            ? `连接成功（${testResult.latency_ms} ms · ${testResult.model || '模型已响应'}）`
+            : `连接失败${testResult.latency_ms > 0 ? `（${testResult.latency_ms} ms）` : ''}`}
+          description={testResult.ok
+            ? (testResult.reply_preview ? `模型回复：${testResult.reply_preview}` : '接口鉴权与对话响应均正常。')
+            : testResult.error}
+        />
+      )}
+    </Form>
   );
 }

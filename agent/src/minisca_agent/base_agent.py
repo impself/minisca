@@ -504,7 +504,7 @@ class BaseAgent:
         fields = {"rule_ids": rule_ids}
         steps = []
         for step in item.get("trace_steps", []):
-            ref = self._refs_for(step["path"], step["start"], step["end"])[0]
+            ref = self._refs_for(step["path"], step["start"], step["end"])
             if not ref.get("evidence_id"):
                 return {}, f"步骤 {ref['path']}:{ref['start']}-{ref['end']} 缺少已读源码凭证，待核查"
             steps.append({**ref, "description": step["description"]})
@@ -519,21 +519,21 @@ class BaseAgent:
                    for s in self._read_spans)
 
     def _finding_refs(self, item: dict, path: str, start: int, end: int) -> list[dict]:
-        refs = self._refs_for(path, start, end)
+        refs = [self._refs_for(path, start, end)]
         for location in item.get("refs", []):
-            for ref in self._refs_for(location["path"], location["start"], location["end"]):
-                if ref.get("evidence_id") and ref not in refs:
-                    refs.append(ref)
+            ref = self._refs_for(location["path"], location["start"], location["end"])
+            if ref.get("evidence_id") and ref not in refs:
+                refs.append(ref)
         return refs
 
-    def _refs_for(self, path: str, start: int, end: int) -> list[dict]:
+    def _refs_for(self, path: str, start: int, end: int) -> dict:
         """构造引用并附带读取凭证（evidence_id）：引用可回查的根据。"""
         ref = {"path": path, "start": start, "end": end}
         for s in self._read_spans:
             if s["path"] == path and s["start"] <= start and end <= s["end"] and s.get("evidence_id"):
                 ref["evidence_id"] = s["evidence_id"]
                 break
-        return [ref]
+        return ref
 
     def _coverage(self, note: str) -> dict:
         files = sorted({s["path"] for s in self._read_spans})

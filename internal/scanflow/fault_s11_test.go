@@ -19,22 +19,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// killAndWaitSubprocess 返回一个幂等的强杀并回收子进程函数，供成功路径与 t.Cleanup 共用，
-// 防止前置断言失败时只 Kill 未 Wait 留下孤儿/僵尸进程。
-func killAndWaitSubprocess(cmd *exec.Cmd) func() error {
-	var once sync.Once
-	var waitErr error
-	return func() error {
-		once.Do(func() {
-			if cmd != nil && cmd.Process != nil {
-				_ = cmd.Process.Kill()
-				waitErr = cmd.Wait()
-			}
-		})
-		return waitErr
-	}
-}
-
 // TestFaultS11DispatcherSubprocess 供 TestFaultS11CrashBeforeDispatch 以独立 OS 进程运行。
 // 直接执行生产 Dispatcher.DispatchOnce，使父进程可在其读库后、写入 Redis 前发起强杀。
 func TestFaultS11DispatcherSubprocess(t *testing.T) {
@@ -272,28 +256,8 @@ func TestFaultS11CrashBeforeDispatch(t *testing.T) {
 		t.Fatalf("恢复后不应残留未派发 outbox 事件，实际 %d", undispatchedOutbox)
 	}
 
-	var finishedTotal int
-	var finishedStatus string
-	if err := f.pool.QueryRow(ctx,
-		`SELECT count(*), COALESCE(min(payload->>'status'), '')
-		 FROM scan_events WHERE scan_id = $1::uuid AND type = 'run.finished' AND payload->>'run_id' = $2`,
-		run.ScanID, run.RunID).Scan(&finishedTotal, &finishedStatus); err != nil {
-		t.Fatal(err)
-	}
-	if finishedTotal != 1 || finishedStatus != "completed" {
-		t.Fatalf("期望唯一 run.finished(completed)，实际 total=%d status=%q", finishedTotal, finishedStatus)
-	}
-
-	var conflicts, reclaims int64
-	if err := f.pool.QueryRow(ctx,
-		`SELECT COALESCE(sum(total) FILTER (WHERE name = 'effect_conflicts'), 0),
-		        COALESCE(sum(total) FILTER (WHERE name = 'lease_reclaims'), 0)
-		 FROM scanflow_work_counters`).Scan(&conflicts, &reclaims); err != nil {
-		t.Fatal(err)
-	}
-	if conflicts != 0 || reclaims != 0 {
-		t.Fatalf("期望 conflicts=0 reclaims=0，实际 conflicts=%d reclaims=%d", conflicts, reclaims)
-	}
+	assertRunFinishedOnce(t, f, run, "期望唯一 run.finished(completed)，实际 total=%d status=%q")
+	assertWorkCountersZero(t, f)
 
 	t.Logf("S11 recovery: outbox_dispatched=%s run_completed=%s",
 		outboxRecoveredAt.Sub(recoverStart).Round(time.Millisecond),

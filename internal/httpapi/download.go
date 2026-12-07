@@ -15,14 +15,12 @@ import (
 // 记录，不触发模型调用。
 func (a api) runDownload(format string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		scanID := c.Param("id")
-		runID := c.Param("run_id")
-		if !validUUID(scanID) {
-			respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+		scanID, ok := scanIDParam(c)
+		if !ok {
 			return
 		}
-		if !validUUID(runID) {
-			respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+		runID, ok := runIDParam(c)
+		if !ok {
 			return
 		}
 		data, filename, contentType, err := a.svc.ReportDownload(c.Request.Context(), scanID, runID, format)

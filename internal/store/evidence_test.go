@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,19 +15,8 @@ import (
 // 无效编号、摘要不符与无运行编号的检查点不产生关联。
 func TestBackfillRunEvidenceUpgrade(t *testing.T) {
 	pool := newSchemaPool(t)
-	ms, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatalf("load migrations: %v", err)
-	}
-	idx22 := slices.IndexFunc(ms, func(m migration) bool { return m.Version == 22 })
-	if idx22 < 0 {
-		t.Fatal("migration 022 missing")
-	}
+	ms := migrateUpTo(t, pool, 22)
 	ctx := context.Background()
-	// 只应用 022 之前的迁移，构造升级前的数据形态。
-	if _, err := migrate(ctx, pool, ms[:idx22]); err != nil {
-		t.Fatalf("apply migrations before 022: %v", err)
-	}
 	st := &Store{pool: pool}
 
 	taskID := insertLegacyTask(t, pool, "回填测试")

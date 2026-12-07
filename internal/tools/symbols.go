@@ -177,10 +177,10 @@ func (s *Service) resolveTargetFiles(filterPath string) ([]workspace.FileEntry, 
 	if !s.isDirPrefix(filterPath) {
 		return nil, fmt.Errorf("%w: %s", ErrOutsideSnapshot, filterPath)
 	}
-	prefix := strings.TrimSuffix(filterPath, "/") + "/"
+	entry := strings.TrimSuffix(filterPath, "/")
 	var out []workspace.FileEntry
 	for _, f := range s.files {
-		if strings.HasPrefix(f.Path, prefix) {
+		if isPrefixEntry(f.Path, entry) {
 			out = append(out, f)
 		}
 	}

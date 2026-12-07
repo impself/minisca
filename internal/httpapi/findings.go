@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -51,22 +50,9 @@ func (a api) listFindings(c *gin.Context) {
 		return
 	}
 
-	var limit, offset int
-	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 500 {
-			respondError(c, http.StatusBadRequest, "invalid_limit", "limit 须为 1–500 之间的整数")
-			return
-		}
-		limit = n
-	}
-	if raw := strings.TrimSpace(c.Query("offset")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 0 {
-			respondError(c, http.StatusBadRequest, "invalid_offset", "offset 须为非负整数")
-			return
-		}
-		offset = n
+	limit, offset, ok := pageParamsLimit(c, 0, 500, "limit 须为 1–500 之间的整数", true)
+	if !ok {
+		return
 	}
 
 	result, err := a.svc.Store.ListFindings(c.Request.Context(), store.FindingsFilter{

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Button, Skeleton, Tabs } from 'antd';
 import { ApiError, getEvidence, type EvidenceDetail, type ReportCandidate, type ReportRef } from '../api';
 import { traceNodes } from '../format';
+import { candidateRefs, locationText, verificationText } from '../reportFields';
 import { EvidenceCode } from './EvidenceCode';
 import type { CodeInspectionTarget } from './ReportView';
 
@@ -64,11 +65,7 @@ export function GraphDetail({ scanId, runId, candidate, activeRef, onRefSelect, 
     if (candidate) setTab('detail');
   }, [candidate]);
 
-  const refs: ReportRef[] = candidate
-    ? (candidate.refs?.length
-      ? candidate.refs
-      : [{ path: candidate.location.path, start: candidate.location.start, end: candidate.location.end }])
-    : [];
+  const refs: ReportRef[] = candidate ? candidateRefs(candidate) : [];
 
   return (
     <Tabs
@@ -85,7 +82,7 @@ export function GraphDetail({ scanId, runId, candidate, activeRef, onRefSelect, 
               <p className="ms-gd-title">{candidate.title}</p>
               <p className="ms-gd-field">
                 <span className="ms-field-key">位置</span>
-                <span className="ms-mono">{candidate.location.path}:{candidate.location.start}-{candidate.location.end}</span>
+                <span className="ms-mono">{locationText(candidate.location)}</span>
               </p>
               {candidate.description && (
                 <p className="ms-gd-field"><span className="ms-field-key">描述</span>{candidate.description}</p>
@@ -93,7 +90,7 @@ export function GraphDetail({ scanId, runId, candidate, activeRef, onRefSelect, 
               {candidate.poc && (
                 <p className="ms-gd-field"><span className="ms-field-key">PoC／验证</span>{candidate.poc}</p>
               )}
-              <p className="ms-gd-field"><span className="ms-field-key">验证状态</span>{candidate.verification || '未运行验证'}</p>
+              <p className="ms-gd-field"><span className="ms-field-key">验证状态</span>{verificationText(candidate)}</p>
               {candidate.impact && (
                 <p className="ms-gd-field"><span className="ms-field-key">影响范围</span>{candidate.impact}</p>
               )}
@@ -102,10 +99,10 @@ export function GraphDetail({ scanId, runId, candidate, activeRef, onRefSelect, 
                 {refs.map((ref, i) => (
                   ref.evidence_id ? (
                     <button key={i} type="button" className="ms-ref-link ms-mono" onClick={() => onRefSelect(ref)}>
-                      {ref.path}:{ref.start}-{ref.end}
+                      {locationText(ref)}
                     </button>
                   ) : (
-                    <code key={i} className="ms-ref-plain ms-mono">{ref.path}:{ref.start}-{ref.end}</code>
+                    <code key={i} className="ms-ref-plain ms-mono">{locationText(ref)}</code>
                   )
                 ))}
               </div>

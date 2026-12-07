@@ -85,6 +85,8 @@ func (s *Service) startSourceCheck(ctx context.Context, taskID, kind, goal strin
 	return run.RunID, nil
 }
 
+// ExecuteSourceCheck 供包外测试直接调用；生产路径 ExecuteScanFlowWork
+// 已持有 run，走 executeSourceCheck 避免重复查询。
 func (s *Service) ExecuteSourceCheck(ctx context.Context, lease scanflow.Lease, config workerhost.Config) (scanflow.Execution, error) {
 	run, err := s.Store.GetRun(ctx, lease.Run.ScanID, lease.Run.RunID)
 	if err != nil {
@@ -93,6 +95,10 @@ func (s *Service) ExecuteSourceCheck(ctx context.Context, lease scanflow.Lease, 
 	if run.Model != probeModel && run.Model != sourceReviewModel {
 		return scanflow.Execution{Failure: errors.New("worker does not support this run type")}, nil
 	}
+	return s.executeSourceCheck(ctx, lease, config, run)
+}
+
+func (s *Service) executeSourceCheck(ctx context.Context, lease scanflow.Lease, config workerhost.Config, run store.Run) (scanflow.Execution, error) {
 	if run.Model == sourceReviewModel && s.ForceGatewayLLM && s.LLM == nil {
 		return scanflow.Execution{Failure: errors.New("worker is running in isolated no-llm mode and rejects model review runs")}, nil
 	}
@@ -261,54 +267,39 @@ func (s *Service) verifySourceProbe(ctx context.Context, lease scanflow.Lease, s
 }
 
 func (s *Service) finalizeSourceProbe(ctx context.Context, lease scanflow.Lease, kind string) (scanflow.Execution, error) {
-	rows, err := s.Store.Pool().Query(ctx,
-		`SELECT w.kind, w.work_key, w.result
-		 FROM work_deps d JOIN work_items w ON w.id = d.upstream_id
-		 WHERE d.downstream_id = $1::uuid ORDER BY w.kind, w.work_key`, lease.WorkID)
+	upstream, err := s.Store.UpstreamResults(ctx, lease.WorkID)
 	if err != nil {
 		return scanflow.Execution{}, err
 	}
-	defer rows.Close()
 	expected := make(map[string]probeRead)
 	report := probeReport{Kind: kind, SnapshotDigest: lease.SnapshotDigest, Checks: make([]probeCheck, 0, probeLimit)}
-	for rows.Next() {
-		var kind, key string
-		var data []byte
-		if err := rows.Scan(&kind, &key, &data); err != nil {
-			return scanflow.Execution{}, err
-		}
-		switch kind {
+	for _, row := range upstream {
+		switch row.Kind {
 		case "investigate":
 			var reads []probeRead
-			if err := json.Unmarshal(data, &reads); err != nil {
+			if err := json.Unmarshal(row.Data, &reads); err != nil {
 				return scanflow.Execution{Failure: err}, nil
 			}
 			for i, read := range reads {
-				expected[fmt.Sprintf("%s/V-C%d", key, i+1)] = read
+				expected[fmt.Sprintf("%s/V-C%d", row.Key, i+1)] = read
 			}
 		case "verify":
 			var read probeRead
-			if err := json.Unmarshal(data, &read); err != nil {
+			if err := json.Unmarshal(row.Data, &read); err != nil {
 				return scanflow.Execution{Failure: err}, nil
 			}
 			status := "source_changed"
-			if want := expected[key]; read.Path == want.Path && read.SHA256 == want.SHA256 {
+			if want := expected[row.Key]; read.Path == want.Path && read.SHA256 == want.SHA256 {
 				status = "source_read"
 			}
 			report.Checks = append(report.Checks, probeCheck{
-				Path: read.Path, VerificationReview: probeReview{Status: status, WorkID: key, EvidenceID: read.EvidenceID, Assessment: read.Assessment},
+				Path: read.Path, VerificationReview: probeReview{Status: status, WorkID: row.Key, EvidenceID: read.EvidenceID, Assessment: read.Assessment},
 			})
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return scanflow.Execution{}, err
 	}
 	result, err := json.Marshal(report)
 	if err != nil {
 		return scanflow.Execution{}, err
 	}
-	return scanflow.Execution{Result: result, Next: func(ctx context.Context, tx pgx.Tx) error {
-		_, err := store.FinishRunReportTx(ctx, tx, lease.Run.RunID, "completed", result, nil)
-		return err
-	}}, nil
+	return scanflow.Execution{Result: result, Next: finishRunCompleted(lease.Run.RunID, result)}, nil
 }

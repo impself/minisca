@@ -150,7 +150,7 @@ func TestWebScanFlowFullMultiRoleParallelPipeline(t *testing.T) {
 	defer cancel()
 	dispatcher := scanflow.NewDispatcher(svc.Store.Pool(), redisOpt)
 	defer func() { _ = dispatcher.Close() }()
-	app.StartScanFlowDispatcher(ctx, svc, dispatcher)
+	app.StartScanFlowDispatcher(ctx, dispatcher)
 
 	hostCfg := workerhost.Config{
 		PythonPath:   pyPath,

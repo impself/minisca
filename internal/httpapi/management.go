@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -25,128 +24,9 @@ const (
 	skillImportBytes    = 12 << 20
 )
 
-func limitSmallBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, smallJSONBodyBytes)
-		c.Next()
-	}
-}
-
-func limitJSONBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, jsonBodyBytes)
-		c.Next()
-	}
-}
-
-func limitSkillImportBody() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, skillImportBytes)
-		c.Next()
-	}
-}
-
 // validField 校验管理字段是 UTF-8 且不超过长度上限。
 func validField(s string, maxRunes int) bool {
 	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxRunes
-}
-
-// optionalRef 把请求体中的可空关联字段转成 store 参数；空串表示清空关联。
-func optionalRef(s string) (*string, bool) {
-	if s == "" {
-		return nil, true
-	}
-	if !validUUID(s) {
-		return nil, false
-	}
-	return &s, true
-}
-
-type projectBody struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-}
-
-func parseProjectBody(c *gin.Context) (store.ProjectInput, bool) {
-	var body projectBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
-		return store.ProjectInput{}, false
-	}
-	in := store.ProjectInput{
-		Name:        strings.TrimSpace(body.Name),
-		Description: strings.TrimSpace(body.Description),
-	}
-	if in.Name == "" || !validField(in.Name, maxProjectNameRunes) || !validField(in.Description, maxDescriptionRunes) {
-		respondError(c, http.StatusBadRequest, "invalid_project", "项目名称与描述须为合法 UTF-8 文本且不超过长度限制")
-		return store.ProjectInput{}, false
-	}
-	return in, true
-}
-
-func (a api) createProject(c *gin.Context) {
-	in, ok := parseProjectBody(c)
-	if !ok {
-		return
-	}
-	p, err := a.svc.Store.CreateProject(c.Request.Context(), in)
-	if err != nil {
-		respondInternal(c, err)
-		return
-	}
-	respondJSON(c, http.StatusCreated, p)
-}
-
-func (a api) listProjects(c *gin.Context) {
-	query := strings.TrimSpace(c.Query("q"))
-	if utf8.RuneCountInString(query) > 100 {
-		respondError(c, http.StatusBadRequest, "invalid_query", "搜索词超过长度限制")
-		return
-	}
-	projects, total, err := a.svc.Store.ListProjects(c.Request.Context(), 200, 0, query)
-	if err != nil {
-		respondInternal(c, err)
-		return
-	}
-	respondJSON(c, http.StatusOK, gin.H{"projects": projects, "total": total})
-}
-
-func (a api) updateProject(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
-		return
-	}
-	in, ok := parseProjectBody(c)
-	if !ok {
-		return
-	}
-	if _, err := a.svc.Store.UpdateProject(c.Request.Context(), id, in); err != nil {
-		if errors.Is(err, store.ErrProjectNotFound) {
-			respondError(c, http.StatusNotFound, "project_not_found", "项目不存在")
-			return
-		}
-		respondInternal(c, err)
-		return
-	}
-	respondJSON(c, http.StatusOK, gin.H{"ok": true})
-}
-
-func (a api) deleteProject(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID")
-		return
-	}
-	if err := a.svc.Store.DeleteProject(c.Request.Context(), id); err != nil {
-		if errors.Is(err, store.ErrProjectNotFound) {
-			respondError(c, http.StatusNotFound, "project_not_found", "项目不存在")
-			return
-		}
-		respondInternal(c, err)
-		return
-	}
-	respondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
 
 const maxAPIKeyRunes = 512
@@ -261,9 +141,8 @@ func (a api) listModelProfiles(c *gin.Context) {
 }
 
 func (a api) updateModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -325,9 +204,8 @@ func (a api) updateModelProfile(c *gin.Context) {
 }
 
 func (a api) activateModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	ctx := c.Request.Context()
@@ -401,9 +279,8 @@ func (a api) testModelConnection(c *gin.Context) {
 }
 
 func (a api) deleteModelProfile(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	id, ok := pathUUID(c, c.Param("id"), "invalid_profile_id", "模型配置编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
 	if err := a.svc.Store.DeleteModelProfile(c.Request.Context(), id); err != nil {
@@ -415,85 +292,4 @@ func (a api) deleteModelProfile(c *gin.Context) {
 		return
 	}
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
-}
-
-func (a api) setAgentSessionProject(c *gin.Context) {
-	a.setProjectRef(c, "id", "invalid_session_id", "会话编号须为 36 位 UUID",
-		a.svc.Store.SetAgentSessionProject, "session_not_found", "会话不存在")
-}
-
-func (a api) setTaskProject(c *gin.Context) {
-	a.setProjectRef(c, "id", "invalid_scan_id", "会话编号须为 36 位 UUID",
-		a.svc.Store.SetTaskProject, "scan_not_found", "会话不存在")
-}
-
-func (a api) setProjectRef(c *gin.Context, idParam, invalidCode, invalidMessage string,
-	set func(context.Context, string, *string) error, notFoundCode, notFoundMessage string) {
-	id := c.Param(idParam)
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, invalidCode, invalidMessage)
-		return
-	}
-	var body struct {
-		ProjectID *string `json:"project_id"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
-		return
-	}
-	var projectID *string
-	if body.ProjectID != nil {
-		var ok bool
-		projectID, ok = optionalRef(*body.ProjectID)
-		if !ok {
-			respondError(c, http.StatusBadRequest, "invalid_project_id", "项目编号须为 36 位 UUID 或空串")
-			return
-		}
-	}
-	err := set(c.Request.Context(), id, projectID)
-	switch {
-	case err == nil:
-		respondJSON(c, http.StatusOK, gin.H{"ok": true})
-	case errors.Is(err, store.ErrProjectNotFound):
-		respondError(c, http.StatusNotFound, "project_not_found", "项目不存在")
-	case errors.Is(err, store.ErrAgentSessionNotFound), errors.Is(err, store.ErrTaskNotFound):
-		respondError(c, http.StatusNotFound, notFoundCode, notFoundMessage)
-	default:
-		respondInternal(c, err)
-	}
-}
-
-func (a api) setAgentSessionModel(c *gin.Context) {
-	id := c.Param("id")
-	if !validUUID(id) {
-		respondError(c, http.StatusBadRequest, "invalid_session_id", "会话编号须为 36 位 UUID")
-		return
-	}
-	var body struct {
-		ProfileID *string `json:"profile_id"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil {
-		respondError(c, http.StatusBadRequest, "invalid_body", "请求体须为 JSON 对象")
-		return
-	}
-	var profileID *string
-	if body.ProfileID != nil {
-		var ok bool
-		profileID, ok = optionalRef(*body.ProfileID)
-		if !ok {
-			respondError(c, http.StatusBadRequest, "invalid_profile_id", "模型配置编号须为 36 位 UUID 或空串")
-			return
-		}
-	}
-	err := a.svc.Store.SetAgentSessionModel(c.Request.Context(), id, profileID)
-	switch {
-	case err == nil:
-		respondJSON(c, http.StatusOK, gin.H{"ok": true})
-	case errors.Is(err, store.ErrModelProfileNotFound):
-		respondError(c, http.StatusNotFound, "profile_not_found", "模型配置不存在")
-	case errors.Is(err, store.ErrAgentSessionNotFound):
-		respondError(c, http.StatusNotFound, "session_not_found", "会话不存在")
-	default:
-		respondInternal(c, err)
-	}
 }

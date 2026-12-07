@@ -1,0 +1,1201 @@
+/* ── 图谱工作台 ───────────────────────────────── */
+
+.ms-graph {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-graph-side {
+  flex: none;
+  width: 260px;
+  min-width: 0;
+  overflow: hidden;
+  border-right: 1px solid var(--ms-border);
+  transition: width 200ms ease;
+}
+
+.ms-graph-side--right {
+  width: 360px;
+  border-right: 0;
+  border-left: 1px solid var(--ms-border);
+}
+
+.ms-graph-side--closed {
+  width: 0;
+  border-right: 0;
+  border-left: 0;
+}
+
+.ms-graph-main {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+  container-name: ms-graph-canvas;
+}
+
+.ms-graph-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 8px;
+}
+
+.ms-graph-toggles {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+/* 文件面板 */
+.ms-ft {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.ms-ft-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--ms-border);
+}
+
+.ms-ft-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--ant-color-text-tertiary);
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.ms-ft-body {
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+}
+
+.ms-ft-row {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 4px;
+  gap: 6px;
+  border-radius: 6px;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ms-ft-row:hover {
+  background: var(--ms-hover-bg);
+}
+
+button.ms-ft-row--dir {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ant-color-text-tertiary);
+  text-align: left;
+}
+
+.ms-ft-row--active {
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+.ms-ft-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-ft-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ant-color-fill-quaternary);
+}
+
+.ms-ft-dot--full {
+  background: var(--ms-accent);
+}
+
+.ms-ft-dot--partial {
+  background: color-mix(in srgb, var(--ms-accent) 45%, transparent);
+}
+
+.ms-ft-dot--unread {
+  background: var(--ant-color-fill-tertiary);
+}
+
+.ms-ft-dot--denied {
+  background: transparent;
+  border: 1px solid var(--ant-color-text-quaternary);
+}
+
+.ms-ft-dot--unknown {
+  background: transparent;
+  border: 1px dashed var(--ant-color-text-quaternary);
+}
+
+.ms-ft-lines {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-ft-flag {
+  flex: none;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  color: #fff;
+  background: var(--ms-error-text);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.ms-ft-empty {
+  margin: 24px 8px;
+  color: var(--ant-color-text-tertiary);
+  text-align: center;
+  font-size: 12px;
+}
+
+/* 画布 */
+.ms-gc {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ms-gc-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.ms-gc-svg:active {
+  cursor: grabbing;
+}
+
+.ms-gc-bg {
+  fill: var(--ms-surface);
+}
+
+.ms-gc-node {
+  cursor: pointer;
+}
+
+.ms-gc-node rect {
+  fill: var(--ms-surface);
+  stroke: var(--ms-border);
+  stroke-width: 1;
+}
+
+.ms-gc-node:hover rect,
+.ms-gc-node--sel rect {
+  stroke: var(--ms-accent);
+}
+
+.ms-gc-node--sel rect {
+  stroke-width: 1.5;
+}
+
+.ms-gc-dim {
+  opacity: var(--ms-graph-dim);
+}
+
+.ms-gc-strip--full {
+  fill: var(--ms-accent);
+}
+
+.ms-gc-strip--partial {
+  fill: color-mix(in srgb, var(--ms-accent) 50%, transparent);
+}
+
+.ms-gc-strip--unread,
+.ms-gc-strip--denied,
+.ms-gc-strip--unknown {
+  fill: var(--ant-color-text-quaternary);
+}
+
+.ms-gc-strip--cand {
+  fill: var(--ms-error-text);
+}
+
+.ms-gc-path {
+  fill: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+.ms-gc-ranges {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-gc-title {
+  fill: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-gc-status {
+  fill: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-gc-flag {
+  fill: var(--ms-error-text);
+  font-weight: 600;
+  text-anchor: end;
+}
+
+.ms-gc-edge {
+  fill: none;
+  stroke: var(--ms-graph-edge);
+  stroke-width: 1.2;
+}
+
+.ms-gc-edge--plain {
+  stroke-dasharray: 4 3;
+}
+
+.ms-gc-edge--hot {
+  stroke: var(--ms-accent);
+  stroke-width: 2;
+}
+
+.ms-gc-controls {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-gc-minimap {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 3;
+  width: 152px;
+  height: 96px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  opacity: 0.95;
+  cursor: pointer;
+}
+
+.ms-gc-mm-view {
+  fill: color-mix(in srgb, var(--ms-accent) 12%, transparent);
+  stroke: var(--ms-accent);
+  stroke-width: 1;
+}
+
+.ms-gc-mm-file {
+  fill: color-mix(in srgb, var(--ms-accent) 22%, transparent);
+}
+
+.ms-gc-mm-cand {
+  fill: color-mix(in srgb, var(--ms-error-text) 35%, transparent);
+}
+
+.ms-gc-mm--hot {
+  fill: var(--ms-error-text);
+}
+
+/* 详情面板 */
+.ms-gd {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 4px 8px 8px;
+}
+
+.ms-gd .ant-tabs-nav {
+  margin-bottom: 8px;
+}
+
+.ms-gd-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ms-gd-body .ms-evidence-code {
+  max-height: 46vh;
+}
+
+.ms-gd-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ms-gd-field {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.ms-gd-refs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ms-gd-empty {
+  margin: 16px 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+/* 人工判定操作组与状态徽章 */
+.ms-anno-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 0 8px;
+  height: 22px;
+  border-radius: 11px;
+  border: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-anno-badge--pending {
+  color: var(--ms-warning-text);
+}
+
+.ms-anno-badge:focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: 2px;
+}
+
+.ms-anno-note {
+  overflow: hidden;
+  max-width: 260px;
+  color: var(--ant-color-text-tertiary);
+  text-overflow: ellipsis;
+}
+
+.ms-anno-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 240px;
+}
+
+.ms-anno-pop-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* ── 平台工作台页面（代码／技能／工具）────────── */
+
+.ms-header--hidden {
+  display: none;
+}
+
+.ms-workpage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: min(1200px, 100%);
+  min-width: 0;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 28px 32px 32px;
+  gap: 20px;
+}
+
+.ms-workpage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ms-workpage-head h2 {
+  margin: 0 0 5px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.ms-workpage-head p {
+  margin: 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-prompt-template-page {
+  overflow-y: auto;
+}
+
+.ms-prompt-template-toolbar,
+.ms-prompt-template-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-prompt-template-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-prompt-template-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 14px;
+  background: var(--ms-surface);
+}
+
+.ms-prompt-template-summary {
+  flex: 1 1 280px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-prompt-template-summary .ms-prompt-template-preview {
+  margin: 4px 0 0;
+  color: var(--ant-color-text-secondary);
+}
+
+/* 代码管理：快照列表 + 文件树 + 内容 */
+.ms-code-manager {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 280px 300px 1fr;
+  min-height: 0;
+  gap: 12px;
+}
+
+.ms-code-list,
+.ms-code-tree {
+  border-radius: 14px;
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-code-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: auto;
+}
+
+.ms-code-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.ms-code-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-code-item--active {
+  border-color: var(--ms-border);
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+.ms-code-item-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ms-code-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.ms-code-item-meta {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-tree {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-code-tree-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ms-code-dir {
+  margin-bottom: 10px;
+}
+
+.ms-code-dir-name {
+  margin-bottom: 4px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 4px 8px;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ms-code-file:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-code-file--active {
+  background: var(--ms-active-bg);
+  color: var(--ms-active-text);
+}
+
+.ms-code-file-size {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-code-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-code-body {
+  flex: 1;
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  background: var(--ms-code-body-bg);
+  color: var(--ms-code-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ms-code-line {
+  display: block;
+  white-space: pre;
+}
+
+/* 技能管理 */
+.ms-skill-page {
+  overflow-y: auto;
+}
+
+.ms-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-skill-row {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-skill-icon {
+  flex: none;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-skill-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 2px;
+}
+
+.ms-skill-desc {
+  overflow: hidden;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-skill-form-row {
+  display: flex;
+  gap: 12px;
+}
+
+.ms-skill-form-icon {
+  flex: none;
+  min-width: 104px;
+}
+
+.ms-package-panel {
+  padding: 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 14px;
+  background: var(--ms-surface);
+}
+.ms-package-layout {
+  display: grid;
+  grid-template-columns: minmax(150px, 26%) minmax(0, 1fr);
+  gap: 18px;
+}
+.ms-package-layout aside, .ms-package-editor pre { overflow: auto; }
+.ms-package-editor { display: grid; min-width: 0; gap: 12px; align-content: start; }
+.ms-package-editor .ant-segmented { justify-self: start; }
+.ms-package-editor textarea, .ms-package-editor pre { font-family: monospace; }
+/* 工具管理 */
+.ms-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  max-width: 640px;
+  list-style: none;
+}
+
+.ms-tool-row {
+  padding: 12px 16px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-tool-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-tool-summary {
+  margin: 6px 0 0;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-tool-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 6px 0 0;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+/* 快捷卡片选中态 */
+.ms-starter--active {
+  border-color: var(--ms-accent);
+  background: var(--ms-active-bg);
+  box-shadow: inset 2px 0 0 var(--ms-accent);
+}
+
+/* ── 任务详情：统计条 / 页签 / 明细面板 ────────── */
+
+.ms-stat-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.ms-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ms-stat-usage {
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-stat-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.ms-stat-label {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-stat-card--error .ms-stat-value {
+  color: var(--ms-error-text);
+}
+
+.ms-stat-card--success .ms-stat-value {
+  color: var(--ms-success-text);
+}
+
+.ms-stat-card--warning .ms-stat-value {
+  color: var(--ms-warning-text);
+}
+
+@media (max-width: 1100px) {
+  .ms-stat-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 页签栏（展开浮层内）：下划线式，紧凑 */
+.ms-report-tabs .ant-tabs-tab {
+  padding: 8px 4px;
+  margin: 0 12px 0 0;
+  font-size: 13px;
+}
+
+.ms-report-graph-host {
+  height: 100%;
+  min-height: 420px;
+}
+
+/* 明细面板与表格 */
+.ms-detail-collapse {
+  margin-top: 8px;
+  border-color: var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-detail-collapse .ant-collapse-header {
+  padding: 10px 14px !important;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ms-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0 12px;
+}
+
+.ms-detail-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ms-detail-table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  color: var(--ant-color-text-tertiary);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ms-detail-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  vertical-align: top;
+}
+
+.ms-detail-table tr.is-current td {
+  background: var(--ms-active-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-detail-ellipsis {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-meta-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+  max-width: 720px;
+}
+
+.ms-meta-list > div {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.ms-meta-list dt {
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+}
+
+.ms-meta-list dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* 状态小胶囊（覆盖/调用表、标注页签） */
+.ms-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ms-border);
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-chip--ok {
+  color: var(--ms-success-text);
+}
+
+.ms-chip--warn {
+  color: var(--ms-warning-text);
+}
+
+.ms-chip--error {
+  color: var(--ms-error-text);
+}
+
+.ms-chip--info {
+  color: var(--ms-accent);
+}
+
+.ms-chip--muted {
+  color: var(--ant-color-text-tertiary);
+}
+
+/* 候选行内判定下拉 */
+.ms-anno-select {
+  min-width: 104px;
+  margin-left: auto;
+}
+
+.ms-anno-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-anno-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+}
+
+.ms-anno-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+
+/* 图谱图例卡（右上，与左上切换钮及左下控制条错开） */
+.ms-gc-legend {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  left: auto;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  box-shadow: var(--ms-shadow-sm);
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-gc-legend-title {
+  color: var(--ant-color-text-tertiary);
+  font-weight: 600;
+}
+
+.ms-gc-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-gc-legend .ms-gc-strip {
+  width: 10px;
+  height: 3px;
+  border-radius: 1.5px;
+}
+
+.ms-gc-legend-line {
+  width: 14px;
+  height: 0;
+  border-top: 1.5px solid var(--ms-graph-edge);
+}
+
+.ms-gc-legend-line--dash {
+  border-top-style: dashed;
+}
+
+@container ms-graph-canvas (max-width: 340px) {
+  .ms-gc-legend,
+  .ms-gc-minimap {
+    display: none;
+  }
+}
+
+/* 执行记录事件色签 */
+.ms-event-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 10.5px;
+  line-height: 1;
+  color: var(--ant-color-text-tertiary);
+  border: 1px solid var(--ms-border);
+  vertical-align: 1px;
+}
+
+.ms-event-chip--ok {
+  color: var(--ms-success-text);
+}
+
+.ms-event-chip--warn {
+  color: var(--ms-warning-text);
+}
+
+.ms-event-chip--error {
+  color: var(--ms-error-text);
+}
+
+.ms-event-chip--info {
+  color: var(--ms-accent);
+}
+
+.ms-event-chip--muted {
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-milestone-detail {
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+}
+
+/* ── 任务总览表 ───────────────────────────────── */
+
+.ms-tasks-toolbar {
+  display: flex;
+  gap: 8px;
+}
+
+.ms-tasks-search {
+  max-width: 320px;
+}
+
+.ms-tasks-project-select {
+  width: 160px;
+  max-width: 100%;
+}
+
+.ms-tasks-table-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-tasks-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--ms-surface);
+}
+
+.ms-tasks-table td {
+  padding: 10px 12px;
+}
+
+.ms-tasks-row {
+  cursor: pointer;
+}
+
+.ms-tasks-row:hover td {
+  background: var(--ms-hover-bg);
+}
+
+.ms-tasks-row:focus-visible {
+  outline: 2px solid var(--ms-focus-ring);
+  outline-offset: -2px;
+}
+
+.ms-tasks-name {
+  max-width: 480px;
+}
+
+.ms-tasks-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+}
+
+.ms-tasks-actions-col {
+  width: 88px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 图标栏分组：审查流 / 系统页面 */
+.ms-rail-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.ms-rail-group + .ms-rail-group {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ms-border);
+  width: 100%;
+}
+
+.ms-rail-group-label {
+  color: var(--ant-color-text-quaternary);
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0.1em;
+}
+
+

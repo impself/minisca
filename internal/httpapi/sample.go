@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/impself/minisca/internal/app"
-	"github.com/impself/minisca/internal/workspace"
 )
 
 // createSample 处理 POST /api/scans/sample：从仓库公开样例一键导入，
@@ -38,9 +37,11 @@ func (a api) createSample(c *gin.Context) {
 			"error":   gin.H{"code": "idempotency_conflict", "message": "相同提交键已用于不同内容"},
 			"scan_id": result.Task.ID,
 		})
-	case errors.Is(err, workspace.ErrInvalidArchive):
-		respondError(c, http.StatusBadRequest, "invalid_archive", "样例打包无效：须符合路径与解压限制")
 	default:
-		respondInternal(c, err)
+		// 样例走 ImportTask 的既有校验，只可能命中 invalid_archive；
+		// helper 的其余映射分支（skills、scope、基线）对样例不可达。
+		if !respondImportError(c, err, "", "样例打包无效：须符合路径与解压限制") {
+			respondInternal(c, err)
+		}
 	}
 }

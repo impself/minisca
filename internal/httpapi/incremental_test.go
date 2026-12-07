@@ -18,7 +18,7 @@ func TestIncrementalReviewGitAndZip(t *testing.T) {
 	r, svc := newTestRouter(t)
 	t.Setenv("MINISCA_ALLOW_PRIVATE_GIT", "1")
 
-	repoURL, shas := setupLocalBareGitHTTP(t, []map[string]string{
+	repo := setupLocalBareGitHTTP(t, []map[string]string{
 		{
 			"helper.go": "package main\nfunc verifyToken(t string) bool { return t != \"\" }\n",
 			"main.go":   "package main\nimport \"net/http\"\nfunc main() { http.HandleFunc(\"/v1/ping\", nil) }\n",
@@ -31,6 +31,7 @@ func TestIncrementalReviewGitAndZip(t *testing.T) {
 			"secret.go": "package main\nfunc secretRoute() {}\n",
 		},
 	})
+	repoURL, shas := repo.url, repo.commits
 
 	// 1. 导入基线提交 commit1。
 	body1 := postJSON(t, r, "/api/scans/git", `{"git_url":"`+repoURL+`","ref":"`+shas[0]+`","prompt":"基线审查"}`, http.StatusAccepted)
@@ -73,6 +74,7 @@ func TestIncrementalReviewGitAndZip(t *testing.T) {
 				Path  string `json:"path"`
 				Route string `json:"route"`
 			} `json:"affected_entrypoints"`
+			AffectedEntrypointsStatus string `json:"affected_entrypoints_status"`
 		} `json:"diff_summary"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
@@ -94,6 +96,9 @@ func TestIncrementalReviewGitAndZip(t *testing.T) {
 	}
 	if len(detail.DiffSummary.AffectedEntrypoints) == 0 {
 		t.Fatalf("expected affected_entrypoints on modified main.go, got none")
+	}
+	if detail.DiffSummary.AffectedEntrypointsStatus != "incomplete" {
+		t.Fatalf("expected denied changed file to make the entrypoint list incomplete, got %q", detail.DiffSummary.AffectedEntrypointsStatus)
 	}
 	for _, ep := range detail.DiffSummary.AffectedEntrypoints {
 		if ep.Path == "secret.go" {

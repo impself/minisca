@@ -100,17 +100,6 @@ func writeSourceZip(t *testing.T, name, content string) string {
 	return path
 }
 
-// getJSON 执行请求并断言状态码，返回响应体。
-func getJSON(t *testing.T, r *gin.Engine, path string, wantStatus int) string {
-	t.Helper()
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
-	if w.Code != wantStatus {
-		t.Fatalf("GET %s status = %d, want %d, body = %s", path, w.Code, wantStatus, w.Body.String())
-	}
-	return w.Body.String()
-}
-
 func TestListScansEmpty(t *testing.T) {
 	r, _ := newTestRouter(t)
 	body := getJSON(t, r, "/api/scans", http.StatusOK)
@@ -222,7 +211,7 @@ func TestScanDetailsErrors(t *testing.T) {
 func TestStartScanRunIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "follow.zip", readFile(t, archive), "补充重点测试", true)
+	code, body := postUpload(t, r, "follow.zip", readFile(t, archive), "补充重点测试", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
@@ -302,7 +291,7 @@ func TestStartScanRunIntegration(t *testing.T) {
 func TestFollowUpIdempotencyIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "idem.zip", readFile(t, archive), "幂等测试", true)
+	code, body := postUpload(t, r, "idem.zip", readFile(t, archive), "幂等测试", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
@@ -393,7 +382,7 @@ func TestFollowUpIdempotencyIntegration(t *testing.T) {
 func TestFollowUpCarryContextIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "carry.zip", readFile(t, archive), "带入上一轮结果", true)
+	code, body := postUpload(t, r, "carry.zip", readFile(t, archive), "带入上一轮结果", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
@@ -500,7 +489,7 @@ func TestConcurrentStartReviewSingleRunning(t *testing.T) {
 func TestAnnotateRunItemIntegration(t *testing.T) {
 	r, svc := newTestRouter(t)
 	archive := writeSourceZip(t, "main.go", "package main\n")
-	code, body := postUpload(t, r, "anno.zip", readFile(t, archive), "标注测试", true)
+	code, body := postUpload(t, r, "anno.zip", readFile(t, archive), "标注测试", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, body)
 	}
@@ -576,14 +565,10 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 	if !strings.Contains(body, `"全面审计"`) {
 		t.Fatalf("默认技能未种子: %s", body)
 	}
+	createdSkill := postJSON(t, r, "/api/skills",
+		`{"title":"测试技能","instructions":"按测试技能审查","icon_key":"custom","description":"临时"}`, http.StatusCreated)
+	skillID := jsonField(t, createdSkill, "id")
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/skills",
-		strings.NewReader(`{"title":"测试技能","instructions":"按测试技能审查","icon_key":"custom","description":"临时"}`)))
-	if w.Code != http.StatusCreated {
-		t.Fatalf("新增技能失败: %d %s", w.Code, w.Body.String())
-	}
-	skillID := jsonField(t, w.Body.String(), "id")
-	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/skills/"+skillID,
 		strings.NewReader(`{"title":"测试技能2","instructions":"改后","icon_key":"audit","description":""}`)))
 	if w.Code != http.StatusOK {
@@ -602,7 +587,7 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 
 	// 快照浏览：清单 + 文件内容，浏览不写覆盖与证据。
 	archive := writeSourceZip(t, "main.go", "package main\n\nfunc main() {}\n")
-	code, uploadBody := postUpload(t, r, "ws.zip", readFile(t, archive), "工作台浏览", true)
+	code, uploadBody := postUpload(t, r, "ws.zip", readFile(t, archive), "工作台浏览", true, "")
 	if code != http.StatusAccepted {
 		t.Fatalf("上传失败: %d %s", code, uploadBody)
 	}
@@ -615,11 +600,7 @@ func TestWorkspaceAPIsIntegration(t *testing.T) {
 	if !strings.Contains(fileBody, "func main()") {
 		t.Fatalf("文件内容不符: %s", fileBody)
 	}
-	missing := httptest.NewRecorder()
-	r.ServeHTTP(missing, httptest.NewRequest(http.MethodGet, "/api/scans/"+scanID+"/file?path=../secret.txt", nil))
-	if missing.Code != http.StatusBadRequest {
-		t.Fatalf("非规范路径应 400: %d", missing.Code)
-	}
+	getJSON(t, r, "/api/scans/"+scanID+"/file?path=../secret.txt", http.StatusBadRequest)
 	var evidences int
 	if err := svc.Store.Pool().QueryRow(t.Context(),
 		`SELECT count(*) FROM evidence_reads WHERE snapshot_digest =
@@ -836,18 +817,10 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 func TestSetAgentSessionProjectRouteParam(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := NewRouter(&app.Service{})
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(
-		http.MethodPost,
+	body := postJSON(t, r,
 		"/api/agent/sessions/11111111-1111-1111-1111-111111111111/project",
-		strings.NewReader("not-json"),
-	)
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), `"invalid_body"`) {
-		t.Fatalf("路由参数 :id 解析失败，预期 invalid_body，实际: %s", rec.Body.String())
+		"not-json", http.StatusBadRequest)
+	if !strings.Contains(body, `"invalid_body"`) {
+		t.Fatalf("路由参数 :id 解析失败，预期 invalid_body，实际: %s", body)
 	}
 }

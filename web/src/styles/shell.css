@@ -1,0 +1,527 @@
+/* ── 整体骨架 ─────────────────────────────────── */
+
+.ms-shell {
+  width: 100vw;
+  height: 100dvh;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+.ms-history-backdrop {
+  display: none;
+}
+
+.ms-shell--rail-expanded .ms-workspace-rail {
+  flex-basis: var(--ms-expanded-rail-width);
+  align-items: stretch;
+  padding-inline: 16px;
+}
+
+.ms-shell--rail-expanded .ms-rail-group-label {
+  align-self: flex-start;
+  padding-inline: 12px;
+  letter-spacing: 0;
+}
+
+.ms-sidebar--closed {
+  width: 0;
+  min-width: 0;
+  padding-inline: 0;
+  gap: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ms-sidebar {
+  transition: width 220ms ease, padding 220ms ease, opacity 160ms ease;
+}
+
+.ms-shell .ms-sider {
+  position: relative;
+  z-index: 10;
+  overflow: hidden;
+  background: var(--ms-sidebar-bg);
+  border-right: 1px solid var(--ms-border);
+}
+
+.ms-shell .ms-sider .ant-layout-sider-children {
+  height: 100%;
+}
+
+.ms-navigation {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+/* ── 图标导航栏 ───────────────────────────────── */
+
+.ms-workspace-rail {
+  display: flex;
+  flex: 0 0 var(--ms-rail-width);
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  padding: 12px 0;
+  background: var(--ms-rail-bg);
+  border-right: 1px solid var(--ms-border);
+}
+
+.ms-rail-actions,
+.ms-rail-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-rail-bottom {
+  margin-top: auto;
+}
+
+.ms-rail-actions .ant-btn,
+.ms-rail-bottom .ant-btn {
+  width: 40px;
+  min-width: 40px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 15px;
+  transition: color 150ms ease, background-color 150ms ease, width 220ms ease;
+}
+
+.ms-shell--rail-expanded .ms-rail-actions .ant-btn,
+.ms-shell--rail-expanded .ms-rail-bottom .ant-btn {
+  width: 208px;
+  justify-content: flex-start;
+  padding-inline: 12px;
+  gap: 10px;
+  text-align: left;
+}
+
+.ms-rail-actions .ant-btn:hover,
+.ms-rail-bottom .ant-btn:hover {
+  color: var(--ant-color-text);
+  background: var(--ms-hover-bg);
+}
+
+.ms-rail-actions .ms-rail-active[aria-pressed='true'] {
+  color: var(--ms-active-text) !important;
+  background: var(--ms-active-bg) !important;
+}
+
+/* ── 会话栏 ───────────────────────────────────── */
+
+.ms-sidebar {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: var(--ms-sidebar-width);
+  min-width: 0;
+  height: 100%;
+  padding: 12px 12px 8px;
+  gap: 8px;
+  background: var(--ms-sidebar-bg);
+}
+
+.ms-sidebar-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-sidebar-top .ms-new-chat {
+  flex: 1;
+  height: 36px;
+  justify-content: flex-start;
+  border-radius: 8px;
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.ms-sidebar-top > .ant-btn:last-child {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-search.ant-input-affix-wrapper {
+  flex: none;
+  height: 36px;
+  padding: 0 8px;
+  border-color: var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface);
+  font-size: 13px;
+}
+
+.ms-search.ant-input-affix-wrapper:focus-within {
+  border-color: var(--ms-accent);
+  box-shadow: 0 0 0 2px var(--ms-ring-soft);
+}
+
+.ms-search .ant-input {
+  background: transparent;
+  font-size: 13px;
+}
+
+.ms-search .ant-input-prefix {
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-search-kbd,
+kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 4px;
+  color: var(--ant-color-text-tertiary);
+  background: var(--ms-surface-muted);
+  font-family: var(--ms-code-font);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.ms-history-nav {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.ms-history-group {
+  margin-bottom: 12px;
+}
+
+.ms-history-group-title {
+  margin: 0;
+  padding: 4px 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+/* 范围分组组头：可折叠，名称+计数；折叠组内含当前会话时显示提示点。 */
+.ms-scope-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  gap: 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.ms-scope-head:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-scope-caret {
+  flex: none;
+  font-size: 10px;
+  color: var(--ant-color-text-tertiary);
+  transition: transform 150ms ease;
+}
+
+.ms-scope-caret--open {
+  transform: rotate(90deg);
+}
+
+.ms-scope-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-scope-count {
+  margin-left: auto;
+  flex: none;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-scope-hint {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ms-accent);
+}
+
+.ms-scope-more {
+  margin: 2px 8px;
+  padding-inline: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  justify-content: flex-start;
+}
+
+.ms-scope-more:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ant-color-text);
+}
+
+.ms-history-item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 6px 4px 8px;
+  gap: 6px;
+  border-radius: 8px;
+  transition: background-color 150ms ease;
+}
+
+.ms-history-select {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 0;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ms-history-item:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-history-item--selected {
+  background: var(--ms-active-bg);
+  box-shadow: inset 3px 0 0 var(--ms-accent), inset 0 0 0 1px var(--ms-border);
+}
+
+.ms-history-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ms-history-title {
+  overflow: hidden;
+  color: var(--ant-color-text);
+  font-size: 13px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-history-item--selected .ms-history-title {
+  font-weight: 600;
+}
+
+.ms-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.ms-history-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ms-history-time {
+  flex: none;
+  align-self: flex-start;
+  color: var(--ant-color-text-tertiary);
+  font-family: var(--ms-code-font);
+  font-size: 11px;
+  line-height: 20px;
+}
+
+.ms-status-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.ms-sidebar--compact .ms-history-item {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.ms-sidebar--compact .ms-history-meta {
+  display: none;
+}
+
+.ms-history-empty {
+  margin: 36px 12px;
+  color: var(--ant-color-text-tertiary);
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.ms-history-empty > .anticon {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 22px;
+}
+
+.ms-history-empty p {
+  margin: 0 0 4px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-list-error {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.ms-list-error-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ms-error-text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-load-more {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-sidebar-footer {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  padding: 8px 8px 0;
+  border-top: 1px solid var(--ms-border);
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+/* ── 顶栏 ─────────────────────────────────────── */
+
+.ms-shell .ms-workspace {
+  min-width: 0;
+  background: var(--ms-app-bg);
+}
+
+.ms-shell .ms-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--ms-header-height);
+  padding: 0 12px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-app-bg);
+  line-height: 1.5;
+}
+
+.ms-scan-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+  gap: 12px;
+}
+
+.ms-scan-heading {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-header-icon.ant-btn {
+  flex: none;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-scan-header .ms-scan-title {
+  min-width: 120px;
+  max-width: min(36vw, 480px);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ms-header-loading {
+  color: var(--ms-accent);
+}
+
+.ms-model-pill,
+.ms-header-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ms-model-pill {
+  color: var(--ant-color-text);
+  background: var(--ms-surface);
+}
+
+.ms-model-pill .anticon {
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-model-pill-meta {
+  padding-left: 6px;
+  border-left: 1px solid var(--ms-border);
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-header-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-header-status {
+  background: var(--ms-surface);
+  font-weight: 500;
+}
+
+.ms-header-run {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+

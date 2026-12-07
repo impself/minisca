@@ -59,7 +59,8 @@ async function requestJSON<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-function parseMessage(value: unknown): AgentMessage {
+// parseMessage 校验并归一化一条会话消息；SSE 订阅（agentEvents）复用同一份。
+export function parseMessage(value: unknown): AgentMessage {
   if (!isObject(value) || typeof value.id !== 'string' || typeof value.session_id !== 'string'
     || typeof value.role !== 'string' || typeof value.content !== 'string'
     || typeof value.status !== 'string' || typeof value.created_at !== 'string'

@@ -13,18 +13,9 @@ import (
 // 每个运行代次只能有一个汇总项；删除会话时 V3 新表的数据随运行一并删除。
 func TestScanflowMigrationUpgrade(t *testing.T) {
 	pool := newSchemaPool(t)
-	ms, err := loadMigrations(migrationFS)
-	if err != nil {
-		t.Fatalf("load migrations: %v", err)
-	}
+	ms := migrateUpTo(t, pool, 29)
 	idx29 := slices.IndexFunc(ms, func(m migration) bool { return m.Version == 29 })
-	if idx29 < 0 {
-		t.Fatal("migration 029 missing")
-	}
 	ctx := context.Background()
-	if _, err := migrate(ctx, pool, ms[:idx29]); err != nil {
-		t.Fatalf("apply migrations before 029: %v", err)
-	}
 	st := &Store{pool: pool}
 
 	// 直接使用 028 的列，历史数据的准备不依赖当前版本的运行字段。
@@ -91,7 +82,7 @@ func TestScanflowMigrationUpgrade(t *testing.T) {
 		pausedTaskID, pausedRun).Scan(&finalID); err != nil {
 		t.Fatalf("insert finalize of generation 1: %v", err)
 	}
-	_, err = pool.Exec(ctx,
+	_, err := pool.Exec(ctx,
 		`INSERT INTO work_items (scan_id, run_id, kind, work_key, generation, status)
 		 VALUES ($1::uuid, $2::uuid, 'finalize', 'finalize', 1, 'waiting_deps')`, pausedTaskID, pausedRun)
 	if err == nil || !strings.Contains(err.Error(), "work_items_run_generation_key_uidx") {

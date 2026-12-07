@@ -32,7 +32,9 @@ type TestModelConnectionResult struct {
 	Error        string `json:"error,omitempty"`
 }
 
-func sameBaseURL(a, b string) bool {
+// SameBaseURL 判断两个服务地址在去掉首尾空白与末尾斜杠后是否相同。
+// 「地址变化不得复用密钥」的判断在平台与模型网关两侧都以它为准。
+func SameBaseURL(a, b string) bool {
 	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
@@ -54,7 +56,7 @@ func (s *Service) ValidateProfileKeyBinding(profile store.ModelProfile, newBaseU
 	if !keepKey || profile.APIKey == "" {
 		return nil
 	}
-	if !sameBaseURL(s.effectiveBaseURL(profile.BaseURL), s.effectiveBaseURL(newBaseURL)) {
+	if !SameBaseURL(s.effectiveBaseURL(profile.BaseURL), s.effectiveBaseURL(newBaseURL)) {
 		return ErrAPIKeyAddressChanged
 	}
 	return nil
@@ -71,12 +73,10 @@ func (s *Service) buildClientFromProfile(profile store.ModelProfile) (*llm.Clien
 	if profile.Model != "" {
 		cfg.Model = profile.Model
 	}
-	if profile.TimeoutSeconds >= 0 {
-		cfg.Timeout = profile.TimeoutSeconds
-	}
+	cfg.Timeout = profile.TimeoutSeconds
 	if profile.APIKey != "" {
 		cfg.APIKey = profile.APIKey
-	} else if profile.BaseURL != "" && !sameBaseURL(profile.BaseURL, s.LLMConfig.BaseURL) {
+	} else if profile.BaseURL != "" && !SameBaseURL(profile.BaseURL, s.LLMConfig.BaseURL) {
 		return nil, config.LLMConfig{}, errors.New("未填写该配置的 API Key，且 Base URL 与服务端默认地址不一致，无法复用环境密钥")
 	}
 	if strings.TrimSpace(cfg.BaseURL) == "" {

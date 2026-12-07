@@ -59,17 +59,9 @@ func fillAPIKeyMeta(p *ModelProfile) {
 	p.APIKeyMasked = maskAPIKey(p.APIKey)
 }
 
-func scanModelProfile(rows pgx.Rows) (ModelProfile, error) {
-	var p ModelProfile
-	if err := rows.Scan(&p.ID, &p.Name, &p.Provider, &p.BaseURL, &p.Model,
-		&p.APIKey, &p.TimeoutSeconds, &p.Enabled, &p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
-		return ModelProfile{}, fmt.Errorf("scan model profile: %w", err)
-	}
-	fillAPIKeyMeta(&p)
-	return p, nil
-}
-
-func scanModelProfileRow(row pgx.Row) (ModelProfile, error) {
+func scanModelProfile(row interface {
+	Scan(dest ...any) error
+}) (ModelProfile, error) {
 	var p ModelProfile
 	if err := row.Scan(&p.ID, &p.Name, &p.Provider, &p.BaseURL, &p.Model,
 		&p.APIKey, &p.TimeoutSeconds, &p.Enabled, &p.IsActive, &p.CreatedAt, &p.UpdatedAt); err != nil {
@@ -93,7 +85,7 @@ func (s *Store) CreateModelProfile(ctx context.Context, in ModelProfileInput) (M
 			return ModelProfile{}, fmt.Errorf("clear active model profile: %w", err)
 		}
 	}
-	p, err := scanModelProfileRow(tx.QueryRow(ctx,
+	p, err := scanModelProfile(tx.QueryRow(ctx,
 		`INSERT INTO model_profiles (name, provider, base_url, model, api_key, timeout_seconds, enabled, is_active)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+modelProfileColumns,
 		in.Name, in.Provider, in.BaseURL, in.Model, in.APIKey, in.TimeoutSeconds, in.Enabled, active,
@@ -109,7 +101,7 @@ func (s *Store) CreateModelProfile(ctx context.Context, in ModelProfileInput) (M
 
 // GetModelProfile 按编号读取 profile；不存在返回 ErrModelProfileNotFound。
 func (s *Store) GetModelProfile(ctx context.Context, id string) (ModelProfile, error) {
-	p, err := scanModelProfileRow(s.pool.QueryRow(ctx,
+	p, err := scanModelProfile(s.pool.QueryRow(ctx,
 		`SELECT `+modelProfileColumns+` FROM model_profiles WHERE id=$1::uuid`, id,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -123,7 +115,7 @@ func (s *Store) GetModelProfile(ctx context.Context, id string) (ModelProfile, e
 
 // ActiveModelProfile 返回当前生效且已启用的模型配置；未设置返回 nil。
 func (s *Store) ActiveModelProfile(ctx context.Context) (*ModelProfile, error) {
-	p, err := scanModelProfileRow(s.pool.QueryRow(ctx,
+	p, err := scanModelProfile(s.pool.QueryRow(ctx,
 		`SELECT `+modelProfileColumns+` FROM model_profiles WHERE is_active=true AND enabled=true LIMIT 1`,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -184,14 +176,14 @@ func (s *Store) UpdateModelProfile(ctx context.Context, id string, in ModelProfi
 	}
 	var p ModelProfile
 	if in.KeepAPIKey {
-		p, err = scanModelProfileRow(tx.QueryRow(ctx,
+		p, err = scanModelProfile(tx.QueryRow(ctx,
 			`UPDATE model_profiles SET name=$2, provider=$3, base_url=$4, model=$5,
 			 timeout_seconds=$6, enabled=$7, is_active=$8, updated_at=now()
 			 WHERE id=$1::uuid RETURNING `+modelProfileColumns,
 			id, in.Name, in.Provider, in.BaseURL, in.Model, in.TimeoutSeconds, in.Enabled, active,
 		))
 	} else {
-		p, err = scanModelProfileRow(tx.QueryRow(ctx,
+		p, err = scanModelProfile(tx.QueryRow(ctx,
 			`UPDATE model_profiles SET name=$2, provider=$3, base_url=$4, model=$5,
 			 api_key=$6, timeout_seconds=$7, enabled=$8, is_active=$9, updated_at=now()
 			 WHERE id=$1::uuid RETURNING `+modelProfileColumns,
@@ -223,7 +215,7 @@ func (s *Store) ActivateModelProfile(ctx context.Context, id string) (ModelProfi
 	); err != nil {
 		return ModelProfile{}, fmt.Errorf("clear active model profile: %w", err)
 	}
-	p, err := scanModelProfileRow(tx.QueryRow(ctx,
+	p, err := scanModelProfile(tx.QueryRow(ctx,
 		`UPDATE model_profiles SET enabled=true, is_active=true, updated_at=now()
 		 WHERE id=$1::uuid RETURNING `+modelProfileColumns, id,
 	))

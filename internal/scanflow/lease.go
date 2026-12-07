@@ -132,8 +132,19 @@ func (s *Service) Claim(ctx context.Context, workID string, expectedGen int, own
 	}
 
 	// 没有领取到。租约过期且尝试次数用尽的工作项不能再领取，由这里结束运行。
+	if err := s.endRunForExhaustedWork(ctx, tx, workID, expectedGen); err != nil {
+		return Lease{}, err
+	}
+	return Lease{}, ErrAttemptsExhausted
+}
+
+// endRunForExhaustedWork 在租约过期且尝试次数用尽、无法再领取时，于调用方的领取事务内
+// 结束运行。工作项不属于这种状态时返回 ErrNotClaimable。
+// 与 Fail 相同的加锁顺序：先锁运行行，再锁工作项并重新核对。等待运行行期间，
+// 运行可能已被另一个最终失败结束。
+func (s *Service) endRunForExhaustedWork(ctx context.Context, tx pgx.Tx, workID string, expectedGen int) error {
 	var run Run
-	err = tx.QueryRow(ctx,
+	err := tx.QueryRow(ctx,
 		`SELECT w.scan_id::text, w.run_id::text FROM work_items w
 		 JOIN review_runs r ON w.run_id = r.id
 		 WHERE w.id = $1::uuid
@@ -142,19 +153,17 @@ func (s *Service) Claim(ctx context.Context, workID string, expectedGen int, own
 		   AND w.status = 'running' AND w.lease_until < now() AND w.attempt >= w.max_attempts`,
 		workID, expectedGen).Scan(&run.ScanID, &run.RunID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Lease{}, ErrNotClaimable
+		return ErrNotClaimable
 	}
 	if err != nil {
-		return Lease{}, fmt.Errorf("inspect exhausted work %s: %w", workID, err)
+		return fmt.Errorf("inspect exhausted work %s: %w", workID, err)
 	}
 	run.Generation = expectedGen
-	// 与 Fail 相同的加锁顺序：先锁运行行，再锁工作项并重新核对。等待运行行期间，
-	// 运行可能已被另一个最终失败结束。
 	if err := lockRun(ctx, tx, run); err != nil {
 		if errors.Is(err, ErrRunNotRunning) {
-			return Lease{}, ErrNotClaimable
+			return ErrNotClaimable
 		}
-		return Lease{}, err
+		return err
 	}
 	var workKey string
 	var attempt int
@@ -163,19 +172,16 @@ func (s *Service) Claim(ctx context.Context, workID string, expectedGen int, own
 		 WHERE id = $1::uuid AND status = 'running' AND lease_until < now() AND attempt >= max_attempts
 		 FOR UPDATE`, workID).Scan(&workKey, &attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Lease{}, ErrNotClaimable
+		return ErrNotClaimable
 	}
 	if err != nil {
-		return Lease{}, fmt.Errorf("lock exhausted work %s: %w", workID, err)
+		return fmt.Errorf("lock exhausted work %s: %w", workID, err)
 	}
 	reason := fmt.Sprintf("%s: lease expired without a result after %d attempts", workKey, attempt)
 	if err := failRun(ctx, tx, run, workID, workKey, reason, []byte(`{}`)); err != nil {
-		return Lease{}, err
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return Lease{}, err
-	}
-	return Lease{}, ErrAttemptsExhausted
+	return tx.Commit(ctx)
 }
 
 // Renew 延长领取的租约。返回 ErrStaleLeaseToken 表示资格已失效，调用方必须立即停止执行。

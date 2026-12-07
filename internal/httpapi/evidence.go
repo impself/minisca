@@ -22,19 +22,16 @@ type evidenceBody struct {
 // scanEvidence 按本次运行已登记的
 // 读取记录返回授权原文与行号。查询只读快照，不触发工具或模型。
 func (a api) scanEvidence(c *gin.Context) {
-	scanID := c.Param("id")
-	runID := c.Param("run_id")
-	evidenceID := c.Param("evidence_id")
-	if !validUUID(scanID) {
-		respondError(c, http.StatusBadRequest, "invalid_scan_id", "会话编号须为 36 位 UUID")
+	scanID, ok := scanIDParam(c)
+	if !ok {
 		return
 	}
-	if !validUUID(evidenceID) {
-		respondError(c, http.StatusBadRequest, "invalid_evidence_id", "证据编号须为 36 位 UUID")
+	evidenceID, ok := pathUUID(c, c.Param("evidence_id"), "invalid_evidence_id", "证据编号须为 36 位 UUID")
+	if !ok {
 		return
 	}
-	if !validUUID(runID) {
-		respondError(c, http.StatusBadRequest, "invalid_run_id", "运行编号须为 36 位 UUID")
+	runID, ok := runIDParam(c)
+	if !ok {
 		return
 	}
 	ev, lines, total, err := a.svc.EvidenceDetail(c.Request.Context(), scanID, runID, evidenceID)

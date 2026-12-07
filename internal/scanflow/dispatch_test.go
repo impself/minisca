@@ -2,15 +2,12 @@ package scanflow_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
-	"os"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,133 +15,7 @@ import (
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 )
-
-// redisAddr 返回专用测试 Redis 的地址；未设置时跳过依赖真实 Redis 的用例。
-// 这个 Redis 必须是专门用于测试的实例：用例会清空自己使用的逻辑库。
-func redisAddr(t *testing.T) string {
-	t.Helper()
-	addr := os.Getenv("MINISCA_TEST_REDIS_ADDR")
-	if addr == "" {
-		t.Skip("设置 MINISCA_TEST_REDIS_ADDR 后执行依赖真实 Redis 的集成测试")
-	}
-	return addr
-}
-
-// redisDBCounter 为每个用例分配一个 Redis 逻辑库，避免同一进程内的用例之间消息混在一起。
-var redisDBCounter atomic.Int32
-
-// redisOpt 返回连接专用测试 Redis 某个逻辑库的选项，并先清空这个逻辑库。逻辑库只有 16 个，
-// 编号循环使用；清空之后，同一个 Redis 可以被反复用于多次运行而不会残留上一次的消息。
-func redisOpt(t *testing.T) asynq.RedisClientOpt {
-	t.Helper()
-	addr := redisAddr(t)
-	db := int((redisDBCounter.Add(1)-1)%14) + 1
-	client := redis.NewClient(&redis.Options{Addr: addr, DB: db})
-	defer client.Close()
-	if err := client.FlushDB(t.Context()).Err(); err != nil {
-		t.Fatalf("清空专用 Redis 逻辑库 %d: %v", db, err)
-	}
-	return asynq.RedisClientOpt{Addr: addr, DB: db}
-}
-
-// outboxEvent 是一条派发事件：seq 与 work_id 标识它，dispatched 表示是否已派发。
-type outboxEvent struct {
-	seq        int64
-	workID     string
-	generation int
-	dispatched bool
-}
-
-func (f fixture) outbox(t *testing.T, run scanflow.Run) []outboxEvent {
-	t.Helper()
-	rows, err := f.pool.Query(t.Context(),
-		`SELECT seq, work_id::text, generation, dispatched_at IS NOT NULL FROM outbox_events
-		 WHERE run_id = $1::uuid AND generation = $2 ORDER BY seq`, run.RunID, run.Generation)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	var events []outboxEvent
-	for rows.Next() {
-		var ev outboxEvent
-		if err := rows.Scan(&ev.seq, &ev.workID, &ev.generation, &ev.dispatched); err != nil {
-			t.Fatal(err)
-		}
-		events = append(events, ev)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return events
-}
-
-// queuedMessages 返回 Asynq 队列中等待执行的消息，按派发序号排序。每条消息的类型必须是
-// work.ready，内容必须只有派发序号、工作项编号与任务代次三个字段。
-func queuedMessages(t *testing.T, opt asynq.RedisClientOpt) []scanflow.Message {
-	t.Helper()
-	inspector := asynq.NewInspector(opt)
-	defer inspector.Close()
-	tasks, err := inspector.ListPendingTasks(scanflow.TopicWorkReady)
-	if errors.Is(err, asynq.ErrQueueNotFound) {
-		return nil
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	var msgs []scanflow.Message
-	for _, task := range tasks {
-		if task.Type != scanflow.TopicWorkReady {
-			t.Errorf("消息类型应为 %s，实际 %s", scanflow.TopicWorkReady, task.Type)
-		}
-		var fields map[string]json.RawMessage
-		var m scanflow.Message
-		if err := json.Unmarshal(task.Payload, &fields); err != nil {
-			t.Fatalf("消息内容不是 JSON 对象: %v", err)
-		}
-		if err := json.Unmarshal(task.Payload, &m); err != nil {
-			t.Fatalf("消息内容不是预期的结构: %v", err)
-		}
-		if len(fields) != 3 {
-			t.Errorf("消息只应带三个编号字段，实际 %d 个: %s", len(fields), task.Payload)
-		}
-		msgs = append(msgs, m)
-	}
-	sort.Slice(msgs, func(i, j int) bool { return msgs[i].Seq < msgs[j].Seq })
-	return msgs
-}
-
-// assertDelivered 断言队列中的消息与 Outbox 中已派发的事件一一对应，且每条事件都已派发。
-func assertDelivered(t *testing.T, opt asynq.RedisClientOpt, events []outboxEvent) {
-	t.Helper()
-	for _, ev := range events {
-		if !ev.dispatched {
-			t.Errorf("派发事件 %d（%s）应已派发", ev.seq, ev.workID)
-		}
-	}
-	msgs := queuedMessages(t, opt)
-	if len(msgs) != len(events) {
-		t.Fatalf("队列中应有 %d 条消息，实际 %d 条", len(events), len(msgs))
-	}
-	for i, ev := range events {
-		if msgs[i].Seq != ev.seq || msgs[i].WorkID != ev.workID || msgs[i].Generation != ev.generation {
-			t.Errorf("第 %d 条消息应为 {%d %s %d}，实际 {%d %s %d}",
-				i+1, ev.seq, ev.workID, ev.generation, msgs[i].Seq, msgs[i].WorkID, msgs[i].Generation)
-		}
-	}
-}
-
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("等待%s超过 10 秒", what)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
 
 // TestDispatcherDeliversOutbox 入库事务提交后自动派发：派发方运行期间，经真实入口写入的事件
 // 被自动交给 Asynq 并记录派发结果，每条事件对应一条消息，没有重复。

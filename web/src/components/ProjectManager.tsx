@@ -11,6 +11,7 @@ import {
   type Project,
 } from '../api';
 import { formatTime } from '../format';
+import { useMutation } from '../hooks/useMutation';
 
 interface FormValues {
   name: string;
@@ -26,8 +27,9 @@ export function ProjectManager() {
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Project | null>(null);
-  const [saving, setSaving] = useState(false);
   const [form] = Form.useForm<FormValues>();
+  const saveMutation = useMutation();
+  const saving = saveMutation.pendingKey !== null;
 
   const reload = (search = query) => {
     listProjects(search)
@@ -68,22 +70,15 @@ export function ProjectManager() {
       name: values.name.trim(),
       description: values.description?.trim() ?? '',
     };
-    setSaving(true);
-    try {
-      if (editing) {
-        await updateProject(editing.id, body);
-        message.success('项目已更新');
-      } else {
-        await createProject(body);
-        message.success('项目已创建');
-      }
-      setModalOpen(false);
-      reload();
-    } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '保存失败，请重试');
-    } finally {
-      setSaving(false);
-    }
+    await saveMutation.run({
+      action: () => (editing ? updateProject(editing.id, body) : createProject(body)),
+      success: editing ? '项目已更新' : '项目已创建',
+      failure: '保存失败，请重试',
+      onSuccess: () => {
+        setModalOpen(false);
+        void reload();
+      },
+    });
   };
 
   const remove = async (project: Project) => {

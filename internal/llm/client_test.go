@@ -35,7 +35,9 @@ func TestReviewExpiredContext(t *testing.T) {
 	client := llm.New(config.LLMConfig{BaseURL: "http://127.0.0.1:1", Timeout: 1})
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
-	if _, err := client.Review(ctx, "只读审查", "检查已过期请求", 0); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := client.ChatTurns(ctx, []llm.Turn{
+		{Role: "system", Content: "只读审查"}, {Role: "user", Content: "检查已过期请求"},
+	}, 0); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("应保留超时原因：%v", err)
 	}
 }
@@ -163,10 +165,11 @@ func TestReviewOmitsMaxTokensAndPerRequestTimeout(t *testing.T) {
 	defer srv.Close()
 
 	client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 1})
-	if _, err := client.Review(t.Context(), "sys", "src", 256); err != nil {
-		t.Fatalf("Review error: %v", err)
+	reviewTurns := []llm.Turn{{Role: "system", Content: "sys"}, {Role: "user", Content: "src"}}
+	if _, err := client.ChatTurns(t.Context(), reviewTurns, 0); err != nil {
+		t.Fatalf("ChatTurns error: %v", err)
 	}
-	if _, err := client.ReviewStream(t.Context(), "sys", "src", 256, nil); err != nil {
+	if _, err := client.ReviewStream(t.Context(), "sys", "src", nil); err != nil {
 		t.Fatalf("ReviewStream error: %v", err)
 	}
 	if len(bodies) != 2 {

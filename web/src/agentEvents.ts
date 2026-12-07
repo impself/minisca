@@ -1,5 +1,5 @@
 // 通用会话 SSE 订阅：只接收已落库的消息，断线由浏览器按 Last-Event-ID 续传。
-import type { AgentMessage } from './agentApi';
+import { parseMessage, type AgentMessage } from './agentApi';
 
 export type AgentConnStatus = 'connected' | 'disconnected';
 
@@ -24,26 +24,12 @@ export function subscribeAgentEvents(
     const data = parsed as Record<string, unknown>;
     const message = data.message;
     if (data.session_id !== sessionId || typeof message !== 'object' || message === null) return;
-    const value = message as Record<string, unknown>;
-    if (
-      typeof value.id !== 'string' || typeof value.session_id !== 'string'
-      || typeof value.role !== 'string' || typeof value.content !== 'string'
-      || typeof value.status !== 'string' || typeof value.created_at !== 'string'
-      || typeof value.seq !== 'number'
-    ) {
+    // 单条事件字段无效时按原行为静默丢弃，不中断订阅。
+    try {
+      onMessage(parseMessage(message));
+    } catch {
       return;
     }
-    onMessage({
-      id: value.id,
-      seq: value.seq,
-      session_id: value.session_id,
-      role: value.role === 'user' ? 'user' : 'assistant',
-      content: value.content,
-      reasoning: typeof value.reasoning === 'string' && value.reasoning ? value.reasoning : undefined,
-      status: value.status === 'failed' ? 'failed' : 'completed',
-      call_id: typeof value.call_id === 'string' ? value.call_id : undefined,
-      created_at: value.created_at,
-    });
   });
   return () => source.close();
 }

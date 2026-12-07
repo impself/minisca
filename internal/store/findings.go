@@ -210,7 +210,6 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 	out := FindingsResult{
 		Findings: make([]FindingItem, 0),
 	}
-	q := strings.ToLower(strings.TrimSpace(filter.Query))
 
 	for _, run := range runs {
 		if len(run.ReportJSON) == 0 {
@@ -225,112 +224,11 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 			}
 			candidates = doc.Candidates
 		}
-		projectName := run.ProjectName
-		if projectName == "" {
-			if run.ProjectID == nil {
-				projectName = "个人会话"
-			} else {
-				projectName = "已删除项目"
-			}
-		}
 
 		for idx, c := range candidates {
-			startLine := c.Location.Start
-			if startLine == 0 && c.Start > 0 {
-				startLine = c.Start
+			if item, ok := candidateItem(run, idx, c, annotations, filter, &out.Summary); ok {
+				out.Findings = append(out.Findings, item)
 			}
-			endLine := c.Location.End
-			if endLine == 0 && c.End > 0 {
-				endLine = c.End
-			}
-			locPath := c.Location.Path
-			locText := locPath
-			if locPath != "" && (startLine > 0 || endLine > 0) {
-				locText = fmt.Sprintf("%s:%d-%d", locPath, startLine, endLine)
-			}
-
-			reviewStatus := "unverified"
-			reviewReason := ""
-			if c.VerificationReview != nil {
-				switch c.VerificationReview.Status {
-				case "confirmed_both", "disputed", "unverified":
-					reviewStatus = c.VerificationReview.Status
-				}
-				reviewReason = c.VerificationReview.Reason
-			}
-
-			verdict := "pending"
-			note := ""
-			if ann, ok := annotations[annotationKey{RunID: run.RunID, ItemIndex: idx}]; ok {
-				if ann.Verdict == "confirmed" || ann.Verdict == "false_positive" {
-					verdict = ann.Verdict
-				}
-				note = ann.Note
-			}
-
-			hasEvidence := slices.ContainsFunc(c.Refs, func(ref struct {
-				EvidenceID string `json:"evidence_id"`
-			}) bool {
-				return strings.TrimSpace(ref.EvidenceID) != ""
-			})
-
-			out.Summary.Total++
-			switch verdict {
-			case "confirmed":
-				out.Summary.Confirmed++
-			case "false_positive":
-				out.Summary.FalsePositive++
-			default:
-				out.Summary.Pending++
-			}
-			switch reviewStatus {
-			case "confirmed_both":
-				out.Summary.ConfirmedBoth++
-			case "disputed":
-				out.Summary.Disputed++
-			default:
-				out.Summary.Unverified++
-			}
-
-			if filter.Verdict != "" && verdict != filter.Verdict {
-				continue
-			}
-			if filter.ReviewStatus != "" && reviewStatus != filter.ReviewStatus {
-				continue
-			}
-			if q != "" {
-				if !strings.Contains(strings.ToLower(c.Title), q) &&
-					!strings.Contains(strings.ToLower(locText), q) &&
-					!strings.Contains(strings.ToLower(c.Description), q) &&
-					!strings.Contains(strings.ToLower(run.ScanGoal), q) {
-					continue
-				}
-			}
-
-			out.Findings = append(out.Findings, FindingItem{
-				ScanID:       run.ScanID,
-				ScanGoal:     run.ScanGoal,
-				ProjectID:    run.ProjectID,
-				ProjectName:  projectName,
-				RunID:        run.RunID,
-				RunStartedAt: run.RunStartedAt,
-				RunStatus:    run.RunStatus,
-				ItemIndex:    idx,
-				Title:        c.Title,
-				Location:     locText,
-				Path:         locPath,
-				StartLine:    startLine,
-				EndLine:      endLine,
-				Description:  c.Description,
-				PoC:          c.PoC,
-				Verification: c.Verification,
-				Impact:       c.Impact,
-				HasEvidence:  hasEvidence,
-				ReviewStatus: reviewStatus,
-				ReviewReason: reviewReason,
-				Verdict:      verdict,
-				Note:         note,
-			})
 		}
 	}
 
@@ -345,4 +243,115 @@ func assembleFindings(runs []findingRunRow, annotations map[annotationKey]annota
 		out.Findings = out.Findings[:filter.Limit]
 	}
 	return out
+}
+
+// candidateItem 把单个候选转成台账条目，并按 Total → verdict → reviewStatus
+// 的顺序累计汇总计数。返回 false 表示候选被筛选条件排除；计数不受筛选影响。
+func candidateItem(run findingRunRow, idx int, c rawCandidate, annotations map[annotationKey]annotationVal,
+	filter FindingsFilter, summary *FindingsSummary) (FindingItem, bool) {
+	projectName := run.ProjectName
+	if projectName == "" {
+		if run.ProjectID == nil {
+			projectName = "个人会话"
+		} else {
+			projectName = "已删除项目"
+		}
+	}
+
+	startLine := c.Location.Start
+	if startLine == 0 && c.Start > 0 {
+		startLine = c.Start
+	}
+	endLine := c.Location.End
+	if endLine == 0 && c.End > 0 {
+		endLine = c.End
+	}
+	locPath := c.Location.Path
+	locText := locPath
+	if locPath != "" && (startLine > 0 || endLine > 0) {
+		locText = fmt.Sprintf("%s:%d-%d", locPath, startLine, endLine)
+	}
+
+	reviewStatus := "unverified"
+	reviewReason := ""
+	if c.VerificationReview != nil {
+		switch c.VerificationReview.Status {
+		case "confirmed_both", "disputed", "unverified":
+			reviewStatus = c.VerificationReview.Status
+		}
+		reviewReason = c.VerificationReview.Reason
+	}
+
+	verdict := "pending"
+	note := ""
+	if ann, ok := annotations[annotationKey{RunID: run.RunID, ItemIndex: idx}]; ok {
+		if ann.Verdict == "confirmed" || ann.Verdict == "false_positive" {
+			verdict = ann.Verdict
+		}
+		note = ann.Note
+	}
+
+	hasEvidence := slices.ContainsFunc(c.Refs, func(ref struct {
+		EvidenceID string `json:"evidence_id"`
+	}) bool {
+		return strings.TrimSpace(ref.EvidenceID) != ""
+	})
+
+	summary.Total++
+	switch verdict {
+	case "confirmed":
+		summary.Confirmed++
+	case "false_positive":
+		summary.FalsePositive++
+	default:
+		summary.Pending++
+	}
+	switch reviewStatus {
+	case "confirmed_both":
+		summary.ConfirmedBoth++
+	case "disputed":
+		summary.Disputed++
+	default:
+		summary.Unverified++
+	}
+
+	if filter.Verdict != "" && verdict != filter.Verdict {
+		return FindingItem{}, false
+	}
+	if filter.ReviewStatus != "" && reviewStatus != filter.ReviewStatus {
+		return FindingItem{}, false
+	}
+	if q := strings.ToLower(strings.TrimSpace(filter.Query)); q != "" {
+		if !strings.Contains(strings.ToLower(c.Title), q) &&
+			!strings.Contains(strings.ToLower(locText), q) &&
+			!strings.Contains(strings.ToLower(c.Description), q) &&
+			!strings.Contains(strings.ToLower(run.ScanGoal), q) {
+			return FindingItem{}, false
+		}
+	}
+
+	return FindingItem{
+		ScanID:       run.ScanID,
+		ScanGoal:     run.ScanGoal,
+		ProjectID:    run.ProjectID,
+		ProjectName:  projectName,
+		RunID:        run.RunID,
+		RunStartedAt: run.RunStartedAt,
+		RunStatus:    run.RunStatus,
+		ItemIndex:    idx,
+		Title:        c.Title,
+		Location:     locText,
+		Path:         locPath,
+		StartLine:    startLine,
+		EndLine:      endLine,
+		Description:  c.Description,
+		PoC:          c.PoC,
+		Verification: c.Verification,
+		Impact:       c.Impact,
+		HasEvidence:  hasEvidence,
+		ReviewStatus: reviewStatus,
+		ReviewReason: reviewReason,
+		Verdict:      verdict,
+		Note:         note,
+	}, true
 }

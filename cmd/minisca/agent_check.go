@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
 	"flag"
 	"fmt"
 	"path/filepath"
@@ -54,7 +54,7 @@ func runAgentCheck(args []string) error {
 	fmt.Printf("解释器:   %s\n", absPython)
 	fmt.Printf("executor: %s\n", result.ExecutorID)
 	if result.Probes != nil {
-		probesJSON, _ := json.MarshalIndent(result.Probes, "  ", "  ")
+		probesJSON, _ := jsonv1.MarshalIndent(result.Probes, "  ", "  ")
 		fmt.Printf("工具探针:\n  %s\n", probesJSON)
 	}
 	for _, line := range result.Stderr {

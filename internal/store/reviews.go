@@ -126,6 +126,18 @@ func (s *Store) TaskRuns(ctx context.Context, task string) ([]Run, error) {
 	return runs, nil
 }
 
+// scanRunDest 返回 run 行公共列的扫描目标，顺序与 SELECT 列序一致。
+// usedCalls/usedTokens 是预算进度两列，位于 report 与 started_at 之间；
+// 不查询预算进度的语句传 nil。
+func scanRunDest(r *Run, usedCalls, usedTokens *int) []any {
+	dest := []any{&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
+		&r.ComposedGoal, &r.PriorFindings, &r.BusinessContext, &r.SnapshotDigest, &r.Model, &r.Report}
+	if usedCalls != nil {
+		dest = append(dest, usedCalls, usedTokens)
+	}
+	return append(dest, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState)
+}
+
 // GetRun 按会话与运行编号查询单条运行详情（含预算、已用量与执行目标）。
 func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 	var r Run
@@ -138,9 +150,7 @@ func (s *Store) GetRun(ctx context.Context, scanID, runID string) (Run, error) {
 		 `+runUsedStatsLATERAL+`
 		 WHERE r.id=$1::uuid AND r.task_id=$2::uuid`,
 		runID, scanID,
-	).Scan(&r.ID, &r.Status, &r.Focus, &r.MaxCalls, &r.MaxTokens, &r.PauseReason,
-		&r.ComposedGoal, &r.PriorFindings, &r.BusinessContext, &r.SnapshotDigest, &r.Model, &r.Report,
-		&r.UsedCalls, &r.UsedTokens, &r.StartedAt, &r.FinishedAt, &r.Generation, &r.ControlState)
+	).Scan(scanRunDest(&r, &r.UsedCalls, &r.UsedTokens)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Run{}, fmt.Errorf("%w: %s", ErrRunNotFound, runID)
 	}

@@ -37,9 +37,9 @@ type GitExportResult struct {
 	ZipPath       string
 }
 
-// ValidateGitURL 在入口层校验 Git 仓库地址：只允许 http/https，拒绝凭据段、
+// validateGitURL 在入口层校验 Git 仓库地址：只允许 http/https，拒绝凭据段、
 // 片段、控制字符、云元数据/链路本地地址，以及未显式放行的私网/回环地址。
-func ValidateGitURL(ctx context.Context, raw string) (*url.URL, error) {
+func validateGitURL(ctx context.Context, raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > maxGitURLBytes || !utf8.ValidString(raw) {
 		return nil, fmt.Errorf("%w: 地址为空、非法编码或超过长度限制", ErrInvalidGitURL)
@@ -115,8 +115,8 @@ func allowPrivateGit() bool {
 	return strings.EqualFold(v, "1") || strings.EqualFold(v, "true")
 }
 
-// ValidateGitRef 校验可选分支、Tag 或 Commit 引用，防止参数注入与非法引用名。
-func ValidateGitRef(ref string) (string, error) {
+// validateGitRef 校验可选分支、Tag 或 Commit 引用，防止参数注入与非法引用名。
+func validateGitRef(ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return "", nil
@@ -142,11 +142,11 @@ func ValidateGitRef(ref string) (string, error) {
 // ExportGitArchive 以禁钩子、禁符号链接、禁非 HTTP 协议的裸仓库方式拉取受控 Git 仓库，
 // 并使用 git archive 导出纯净源码 ZIP（不含 .git/），供既有 ImportZip 统一入库。
 func ExportGitArchive(ctx context.Context, rawURL, rawRef, outZipPath string, lim Limits) (GitExportResult, error) {
-	u, err := ValidateGitURL(ctx, rawURL)
+	u, err := validateGitURL(ctx, rawURL)
 	if err != nil {
 		return GitExportResult{}, err
 	}
-	ref, err := ValidateGitRef(rawRef)
+	ref, err := validateGitRef(rawRef)
 	if err != nil {
 		return GitExportResult{}, err
 	}
@@ -206,16 +206,14 @@ func fetchBareCommit(ctx context.Context, gitBin, bareDir, repoURL, ref string) 
 		if strings.Contains(lower, "dumb http") || strings.Contains(lower, "shallow") {
 			if ref == "" {
 				// dumb HTTP 下克隆默认分支后解析 HEAD。
-				_ = os.RemoveAll(bareDir)
-				if _, cerr := runGit(ctx, gitBin, "clone", "--bare", "--", repoURL, bareDir); cerr != nil {
+				if cerr := cloneBare(ctx, gitBin, bareDir, repoURL); cerr != nil {
 					return "", fmt.Errorf("%w: 拉取仓库失败: %v", ErrGitFetchFailed, cerr)
 				}
 				target = "HEAD"
 			} else {
 				if _, ferr := runGit(ctx, gitBin, "--git-dir", bareDir, "fetch", "--no-tags", "--", repoURL, fetchTarget); ferr != nil {
 					// 若 ref 为历史 Commit SHA，尝试整库裸克隆后检出该 Commit。
-					_ = os.RemoveAll(bareDir)
-					if _, cerr := runGit(ctx, gitBin, "clone", "--bare", "--", repoURL, bareDir); cerr != nil {
+					if cerr := cloneBare(ctx, gitBin, bareDir, repoURL); cerr != nil {
 						return "", fmt.Errorf("%w: 拉取引用 %q 失败: %v", ErrGitFetchFailed, ref, ferr)
 					}
 					target = ref
@@ -224,8 +222,7 @@ func fetchBareCommit(ctx context.Context, gitBin, bareDir, repoURL, ref string) 
 		} else {
 			// 若 ref 是指定历史 Commit 且远端禁止直接 fetch SHA，则尝试非浅裸克隆后校验目标 Commit。
 			if ref != "" && isLikelyCommitSHA(ref) {
-				_ = os.RemoveAll(bareDir)
-				if _, cerr := runGit(ctx, gitBin, "clone", "--bare", "--", repoURL, bareDir); cerr != nil {
+				if cerr := cloneBare(ctx, gitBin, bareDir, repoURL); cerr != nil {
 					return "", fmt.Errorf("%w: 拉取提交 %q 失败: %v", ErrGitFetchFailed, ref, err)
 				}
 				target = ref
@@ -258,6 +255,13 @@ func isLikelyCommitSHA(ref string) bool {
 		}
 	}
 	return true
+}
+
+// cloneBare 删除浅拉取后残留的半初始化裸仓库，整库重新克隆。
+func cloneBare(ctx context.Context, gitBin, bareDir, repoURL string) error {
+	_ = os.RemoveAll(bareDir)
+	_, err := runGit(ctx, gitBin, "clone", "--bare", "--", repoURL, bareDir)
+	return err
 }
 
 func runGit(ctx context.Context, gitBin string, args ...string) (string, error) {

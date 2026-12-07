@@ -30,7 +30,7 @@ func TestModelProfileCannotUseCredentialsForAnotherAddress(t *testing.T) {
 	if err := service.Store.SetAgentSessionModel(ctx, session.ID, &profile.ID); err != nil {
 		t.Fatal(err)
 	}
-	reply, err := service.SendAgentMessage(ctx, session.ID, "核对发送资格", "other-address")
+	reply, err := service.SendAgentMessageStream(ctx, session.ID, "核对发送资格", "other-address", nil)
 	if err != nil || reply.Message.Status != "failed" {
 		t.Fatalf("应保存未发送的回复：%+v err=%v", reply, err)
 	}

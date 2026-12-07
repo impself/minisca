@@ -1,0 +1,83 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--ant-color-text);
+  background: var(--ms-app-bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+.ms-mono {
+  font-family: var(--ms-code-font);
+  font-variant-numeric: tabular-nums;
+}
+
+.ms-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: var(--ms-border-strong);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ant-color-text-tertiary);
+  background-clip: content-box;
+}
+
+html {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ms-border-strong) transparent;
+}
+
+/* 输入插入符与选区同属品牌表面，从强调色出。 */
+input,
+textarea,
+[contenteditable='true'] {
+  caret-color: var(--ms-accent);
+}
+
+::selection {
+  background: var(--ms-selection-bg);
+}
+
+/* 深色代码块在浅/深主题下均保持深底浅字，需独立高对比度选区色，避免浅色全局选区吞没代码文字。 */
+.ms-evidence-code::selection,
+.ms-evidence-code ::selection,
+.ms-code-block::selection,
+.ms-code-block ::selection,
+.ms-code-body::selection,
+.ms-code-body ::selection {
+  background: var(--ms-code-selection-bg);
+  color: #FFFFFF;
+}
+

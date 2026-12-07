@@ -148,3 +148,31 @@ export function scanEventView(event: ScanEventMsg): StatusView {
 export function statusOf(value: Record<string, StatusView>, key: string): StatusView {
   return value[key] ?? { label: key, tone: 'muted' };
 }
+
+// stopReasonLabels 报告停止原因的自然中文标签。
+export const stopReasonLabels: Record<string, string> = {
+  model_concluded: '已完成',
+  budget_exhausted: '已达预算上限',
+  user_paused: '用户暂停',
+  rounds_exhausted: '已达轮次上限',
+  model_unavailable: '模型暂不可用',
+  format_error: '输出异常',
+};
+
+// 轮次事件的角色与状态文案：聊天区与执行时间线共用同一份。
+export const roundRoleLabels: Record<string, string> = {
+  planner: '规划',
+  worker: '调查',
+  verifier: '独立复核',
+};
+
+export const roundStatusLabels: Record<string, string> = {
+  ok: '进行中',
+  denied: '已中止',
+  format_error: '输出异常',
+  concluded: '已完成',
+  rounds_exhausted: '已达轮次上限',
+};
+
+// defaultScanGoalLabel 是扫描未填写目标时的统一兜底文案。
+export const defaultScanGoalLabel = '默认全量审查';

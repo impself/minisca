@@ -1,0 +1,1184 @@
+/* ── 源碼審查雙欄工作台（Split-Canvas Workbench）────────────────── */
+
+.ms-model-pill--btn {
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-model-pill--btn:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-hover-bg);
+}
+
+.ms-run-switcher {
+  min-width: 190px;
+  max-width: 280px;
+}
+
+.ms-canvas-toggle-btn {
+  flex: none;
+}
+
+/* Composer 技能膠囊與範圍模板彈層 */
+.ms-composer-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 12px 0;
+}
+
+.ms-composer-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--ms-accent) 28%, var(--ms-border));
+  border-radius: 6px;
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+  font-size: 12px;
+}
+
+.ms-composer-skill-pill button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 10px;
+  opacity: 0.75;
+}
+
+.ms-composer-skill-pill button:hover {
+  opacity: 1;
+}
+
+.ms-scope-pop {
+  width: 300px;
+}
+
+.ms-scope-field-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.ms-sample-scan-label {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 雙欄協同主容器 */
+.ms-workbench {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+.ms-compact-bar {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-workbench-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ms-workbench-left {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 320px;
+  min-height: 0;
+  background: var(--ms-app-bg);
+}
+
+.ms-workbench-body:has(.ms-workbench-right) .ms-workbench-left {
+  flex: 0 0 auto;
+}
+
+.ms-workbench-resizer {
+  flex: 0 0 5px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--ms-border);
+  transition: background-color 150ms ease;
+}
+
+.ms-workbench-resizer:hover,
+.ms-workbench-resizer:focus-visible {
+  background: color-mix(in srgb, var(--ms-accent) 28%, transparent);
+  outline: none;
+}
+
+.ms-workbench-right {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 16px;
+  overflow: hidden;
+  background: var(--ms-app-bg);
+}
+
+/* 緊湊基準欄 */
+.ms-baseline-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-baseline-main {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ms-baseline-sep {
+  color: var(--ant-color-text-quaternary);
+}
+
+.ms-baseline-meta,
+.ms-baseline-digest {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-baseline-digest .ant-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+}
+
+.ms-import-error-box {
+  padding: 8px 16px 0;
+}
+
+/* 左欄調查流 */
+.ms-stream-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ms-stream-inner {
+  display: flex;
+  flex-direction: column;
+  max-width: var(--ms-content-width);
+  margin: 0 auto;
+  padding: 16px;
+  gap: 12px;
+}
+
+.ms-stream-inner .ms-message {
+  margin-bottom: 4px;
+}
+
+.ms-stream-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px dashed var(--ms-border-strong);
+  border-radius: 10px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-run-turn {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ms-run-artifact {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 10px 12px;
+  gap: 6px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  color: var(--ant-color-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-run-artifact:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-hover-bg);
+}
+
+.ms-run-artifact--active {
+  border-color: var(--ms-accent);
+  box-shadow: inset 3px 0 0 var(--ms-accent);
+}
+
+.ms-run-artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 覆盖侧边历史列表的 20px 序号宽度，避免“第 N 次审查”折行成竖排。 */
+.ms-run-artifact-head .ms-run-index {
+  width: auto;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-run-artifact-head time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-stream-import-events {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-run-events-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--ms-border);
+}
+
+.ms-run-events-toggle {
+  align-self: flex-start;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+
+.ms-run-events-toggle:hover {
+  border-color: var(--ms-accent);
+  color: var(--ant-color-text);
+}
+
+.ms-run-artifact-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-run-artifact-sub > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-run-artifact-cta {
+  flex: none;
+  color: var(--ms-active-text);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+/* 结构化取证推理流 */
+.ms-round-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-milestone-event {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  font-size: 12px;
+}
+
+.ms-milestone-event time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-round-card--warn {
+  border-color: color-mix(in srgb, var(--ms-warning-text) 40%, var(--ms-border));
+}
+
+.ms-round-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-round-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-round-status {
+  color: var(--ant-color-text);
+  font-weight: 500;
+}
+
+.ms-round-tok {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-card-head time {
+  margin-left: auto;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-round-note {
+  margin: 0;
+  color: var(--ant-color-text-secondary);
+  line-height: 1.6;
+}
+
+.ms-round-err {
+  margin: 0;
+  color: var(--ms-error-text);
+  font-size: 12px;
+}
+
+.ms-round-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ms-action-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 6px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.ms-action-chip--clickable {
+  color: var(--ms-active-text);
+  cursor: pointer;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+.ms-action-chip--clickable:hover {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent-tint);
+}
+
+.ms-stream-live-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-new-progress-btn {
+  position: sticky;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border: 1px solid var(--ms-accent);
+  border-radius: 16px;
+  background: var(--ms-surface);
+  color: var(--ms-active-text);
+  box-shadow: var(--ms-panel-shadow);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ms-workbench-composer {
+  flex: none;
+  padding: 8px 16px 12px;
+  border-top: 1px solid var(--ms-border);
+  background: var(--ms-app-bg);
+}
+
+/* 右欄多模態審查畫布 */
+.ms-audit-canvas {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-canvas-skeleton {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  border: 1px solid var(--ms-border);
+  border-radius: 12px;
+  background: var(--ms-surface);
+}
+
+.ms-audit-canvas .ms-stat-strip {
+  margin-bottom: 0;
+}
+
+.ms-canvas-tabs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-nav {
+  flex: none;
+  margin-bottom: 8px;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder > .ant-tabs-content {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.ms-canvas-tabs > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane-active {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ms-canvas-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.ms-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+/* 分診清單 + 內嵌源碼對照分屏 */
+.ms-triage-split {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-triage-list-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.ms-triage-split--inspecting .ms-triage-list-pane {
+  flex: 1 1 52%;
+}
+
+.ms-triage-inspector-pane {
+  flex: 1 1 48%;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 1720px) {
+  .ms-triage-split--inspecting {
+    flex-direction: row;
+  }
+
+  .ms-triage-split--inspecting .ms-triage-list-pane {
+    flex: 1 1 54%;
+  }
+
+  .ms-triage-split--inspecting .ms-triage-inspector-pane {
+    flex: 1 1 46%;
+    min-width: 400px;
+  }
+}
+
+/* 分診過濾欄 */
+.ms-triage-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-triage-filters {
+  overflow-x: auto;
+}
+
+.ms-triage-search-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-triage-search {
+  max-width: 360px;
+  flex: 1 1 200px;
+}
+
+.ms-triage-kbd-hint {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-triage-export-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.ms-prompt-template-option {
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ant-color-text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+
+.ms-prompt-template-option:hover {
+  background: var(--ms-hover-bg);
+}
+
+.ms-triage-empty {
+  padding: 24px 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+/* 升級候選卡片與五字段結構 */
+.ms-candidate {
+  transition: border-color 150ms ease;
+}
+
+.ms-candidate--focused {
+  border-color: var(--ms-accent);
+}
+
+.ms-candidate--confirmed {
+  box-shadow: inset 3px 0 0 var(--ms-error-text);
+}
+
+.ms-candidate--fp {
+  opacity: 0.78;
+}
+
+.ms-cand-code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ms-surface-muted);
+  color: var(--ant-color-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ms-cand-icon {
+  color: var(--ms-error-text);
+}
+
+.ms-candidate-verdict-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ms-anno-note-btn {
+  font-size: 11px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-evidence-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ms-evidence-meta-ok {
+  color: var(--ms-success-text);
+  font-weight: 500;
+}
+
+.ms-evidence-meta-warn {
+  color: var(--ms-warning-text);
+  font-weight: 500;
+}
+
+.ms-review-fold {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ms-border);
+}
+
+.ms-review-fold > summary {
+  cursor: pointer;
+  color: var(--ms-success-text);
+  font-size: 12px;
+  font-weight: 500;
+  list-style: none;
+  user-select: none;
+}
+
+.ms-review-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ms-review-fold > summary::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--ant-color-text-tertiary);
+}
+
+.ms-review-fold[open] > summary::before {
+  content: '▾';
+}
+
+.ms-review-fold-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-left: 12px;
+  border-left: 1px solid var(--ms-border);
+  color: var(--ant-color-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.ms-review-dispute {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--ms-warning-text) 28%, var(--ms-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ms-warning-text) 6%, var(--ms-surface));
+}
+
+.ms-triad-note {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-cand-section {
+  margin-top: 10px;
+}
+
+.ms-cand-section .ms-candidate-text {
+  margin-top: 4px;
+}
+
+.ms-business-rules {
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ant-border-radius);
+  background: var(--ms-surface);
+}
+
+.ms-business-rules summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ms-business-rules dl {
+  margin: 8px 0 0;
+}
+
+.ms-business-rules dl > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 4px;
+}
+
+.ms-business-rules dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ms-business-rule-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-business-steps {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+}
+
+.ms-business-steps > li {
+  display: list-item;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-business-steps > li > span {
+  margin-inline-end: 8px;
+}
+
+.ms-cand-poc {
+  margin: 6px 0 0;
+}
+
+.ms-trace-step {
+  margin-right: 8px;
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+}
+
+.ms-ref-link--unverified {
+  border-style: dashed;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-ref-link--active {
+  border-color: var(--ms-accent);
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+}
+
+.ms-excluded-panel {
+  padding: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-excluded-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ms-excluded-reason {
+  margin-top: 4px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.ms-open-section {
+  padding: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-open-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ms-open-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: 8px;
+  background: var(--ms-surface-muted);
+}
+
+.ms-open-card-main {
+  min-width: 0;
+}
+
+/* 內嵌源碼對照檢視器 */
+.ms-inline-inspector {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+  box-shadow: var(--ms-shadow-sm);
+}
+
+.ms-inspector-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-surface-muted);
+}
+
+.ms-inspector-title {
+  display: flex;
+  flex: 1 1 220px;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.ms-inspector-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ant-color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ms-inspector-read-hint {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ms-inspector-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-inspector-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px;
+  overflow: hidden;
+}
+
+.ms-inspector-body .ms-evidence-code {
+  flex: 1;
+  max-height: none;
+}
+
+/* 完整快照代碼閱讀器（獨立行號槽 + 已讀區間標記） */
+.ms-snapshot-code {
+  padding: 8px 0;
+}
+
+.ms-snapshot-line {
+  display: flex;
+  align-items: flex-start;
+  width: max-content;
+  min-width: 100%;
+  padding: 0 12px 0 0;
+}
+
+.ms-snapshot-gutter {
+  flex: none;
+  width: 52px;
+  padding: 0 10px 0 8px;
+  color: var(--ms-code-bar-text);
+  text-align: right;
+  user-select: none;
+  border-left: 2px solid transparent;
+}
+
+.ms-snapshot-line--read .ms-snapshot-gutter {
+  border-left-color: var(--ms-accent);
+  color: var(--ms-code-text);
+}
+
+.ms-snapshot-text {
+  white-space: pre;
+}
+
+/* 畫布內嵌快照文件與覆蓋瀏覽器 */
+.ms-canvas-code-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+
+.ms-snapshot-browser {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 260px minmax(0, 1fr);
+  min-height: 0;
+  gap: 10px;
+}
+
+.ms-snapshot-tree-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 8px;
+  gap: 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+}
+
+.ms-snapshot-tree-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-snapshot-code-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  overflow: hidden;
+}
+
+.ms-snapshot-code-pane .ms-evidence-code {
+  flex: 1;
+  max-height: none;
+  border-radius: 0;
+}
+
+.ms-snapshot-code-empty,
+.ms-snapshot-skeleton {
+  padding: 20px;
+}
+
+.ms-snapshot-bar-left,
+.ms-snapshot-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ms-snapshot-ranges {
+  color: var(--ms-code-bar-text);
+  font-size: 11px;
+}
+
+.ms-canvas-coverage-drawer {
+  flex: none;
+  border: 1px solid var(--ms-border);
+  border-radius: 10px;
+  background: var(--ms-surface);
+  padding: 6px 12px;
+}
+
+.ms-coverage-details-summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ant-color-text-secondary);
+}
+
+.ms-coverage-details[open] .ms-detail-panel {
+  max-height: 220px;
+  overflow: auto;
+  margin-top: 8px;
+}
+
+.ms-entrypoint-summary,
+.ms-entrypoint-notice {
+  margin: 4px 0 8px;
+  font-size: 12px;
+}
+
+.ms-entrypoint-notice {
+  color: var(--ms-warning-text);
+}
+
+.ms-entrypoint-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-entrypoint-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--ms-border);
+}
+
+.ms-entrypoint-main {
+  display: grid;
+  flex: 1 1 160px;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ms-entrypoint-label,
+.ms-entrypoint-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-entrypoint-label {
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+
+.ms-entrypoint-actions {
+  justify-content: flex-end;
+}
+
+.ms-entrypoint-source {
+  justify-self: start;
+  max-width: 100%;
+  height: auto;
+  padding-inline: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* 圖譜節點鍵盤焦點 */
+.ms-gc-node:focus-visible rect:first-child {
+  stroke: var(--ms-focus-ring);
+  stroke-width: 2;
+}
+
+@media (max-width: 960px) {
+  .ms-snapshot-browser {
+    grid-template-columns: 1fr;
+    grid-template-rows: 200px minmax(0, 1fr);
+  }
+}
+
+

@@ -1,0 +1,4 @@
+internal/store/migrations/*.sql text eol=lf
+# 已发布迁移的校验值包含 CRLF 换行符。
+internal/store/migrations/015_agent_sessions.sql text eol=crlf
+internal/store/migrations/016_projects_model_profiles.sql text eol=crlf

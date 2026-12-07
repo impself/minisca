@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 )
 
@@ -17,18 +18,30 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 	if err != nil {
 		return nil, err
 	}
-	coveragePath := filepath.Join(s.DataDir, "tasks", taskID, "coverage.json")
+	coveragePath := TaskCoveragePath(s.DataDir, taskID)
 	return openSourceTools(details, scope, coveragePath)
+}
+
+// TaskCoveragePath 返回任务级覆盖产物的路径；源码工具与 CLI 导出报告共用同一布局。
+func TaskCoveragePath(dataDir, taskID string) string {
+	return filepath.Join(dataDir, "tasks", taskID, "coverage.json")
+}
+
+// effectiveScope 返回实际生效的读取范围：任务记录的分析对象优先，禁读为任务禁读
+// 与调用方追加禁读的合并。源码工具与报告保存入口核对候选位置共用这一条规则。
+func effectiveScope(task store.Task, scope tools.Scope) tools.Scope {
+	if len(task.AnalyzePaths) > 0 {
+		scope.Analyze = task.AnalyzePaths
+	}
+	scope.DenyRead = slices.Concat(task.DenyReadPaths, scope.DenyRead)
+	return scope
 }
 
 func openSourceTools(details TaskDetails, scope tools.Scope, coveragePath string) (*tools.Service, error) {
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil {
 		return nil, fmt.Errorf("任务 %s 的源码尚未就绪", details.Task.ID)
 	}
-	if len(details.Task.AnalyzePaths) > 0 {
-		scope.Analyze = details.Task.AnalyzePaths
-	}
-	scope.DenyRead = slices.Concat(details.Task.DenyReadPaths, scope.DenyRead)
+	scope = effectiveScope(details.Task, scope)
 	root, err := os.OpenRoot(filepath.FromSlash(*details.Task.SourcePath))
 	if err != nil {
 		return nil, err

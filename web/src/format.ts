@@ -60,15 +60,21 @@ export function shortTime(value: string | number): string {
   });
 }
 
-// stopReasonLabels 报告停止原因的自然中文标签。
-export const stopReasonLabels: Record<string, string> = {
-  model_concluded: '已完成',
-  budget_exhausted: '已达预算上限',
-  user_paused: '用户暂停',
-  rounds_exhausted: '已达轮次上限',
-  model_unavailable: '模型暂不可用',
-  format_error: '输出异常',
-};
+// formatInt 按中文环境输出千分位整数文本。
+export function formatInt(n: number): string {
+  return n.toLocaleString('zh-CN');
+}
+
+// formatRanges 把已读行区间列表格式化为「s-e、s-e」串。
+export function formatRanges(ranges: [number, number][]): string {
+  return ranges.map(([s, e]) => `${s}-${e}`).join('、');
+}
+
+// clipText 按字符（而非 UTF-16 码元）截断文本，超出部分以省略号结尾。
+export function clipText(text: string, max: number): string {
+  const chars = [...text];
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+}
 
 // formatDurationMs 把毫秒耗时格式化为简明文本，调用方只在起止时间完整时传入。
 export function formatDurationMs(ms: number): string {

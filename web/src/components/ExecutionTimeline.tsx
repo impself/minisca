@@ -1,34 +1,17 @@
 import { useState } from 'react';
 import { Segmented } from 'antd';
-import type { RunControlState, StageTiming, WorkEdge, WorkItem } from '../api';
+import type { RunControlState, RunReport, StageTiming, WorkEdge, WorkItem } from '../api';
 import type { ScanEventMsg } from '../events';
 import { formatClock, formatDurationMs, formatTime } from '../format';
-import { scanEventView, workItemKindLabels } from '../status';
+import { roundRoleLabels, roundStatusLabels, scanEventView, workItemKindLabels } from '../status';
 import { MsLoader } from './MsLoader';
+import { AgentRunRoles, workRoles } from './AgentWorkResults';
 import type { CodeInspectionTarget } from './ReportView';
 import { StatusChip } from './StatusChip';
-import {
-  WorkItemDag,
-  WorkItemInspector,
-  effectiveWorkStatus,
-  formatWorkDuration,
-  stageOrder,
-} from './WorkItemDag';
+import { WorkItemDag } from './WorkItemDag';
+import { WorkItemInspector } from './WorkItemInspector';
+import { effectiveWorkStatus, formatWorkDuration, stageOrder } from './workItemView';
 import './ExecutionTimeline.css';
-
-const roleLabels: Record<string, string> = {
-  planner: '规划',
-  worker: '调查',
-  verifier: '独立复核',
-};
-
-const statusLabels: Record<string, string> = {
-  ok: '进行中',
-  concluded: '已完成',
-  denied: '已中止',
-  rounds_exhausted: '已达轮次上限',
-  format_error: '输出异常',
-};
 
 const toolLabels: Record<string, string> = {
   tree: '浏览目录',
@@ -43,8 +26,8 @@ function eventSummary(event: ScanEventMsg): string {
   const gen = typeof payload.generation === 'number' ? `第 ${payload.generation} 代` : '';
   if (event.type === 'run.round') {
     const round = typeof payload.round === 'number' ? `第 ${payload.round} 轮` : '分析轮次';
-    const role = typeof payload.role === 'string' && payload.role ? ` · ${roleLabels[payload.role] ?? payload.role}` : '';
-    const status = typeof payload.status === 'string' ? ` · ${statusLabels[payload.status] ?? payload.status}` : '';
+    const role = typeof payload.role === 'string' && payload.role ? ` · ${roundRoleLabels[payload.role] ?? payload.role}` : '';
+    const status = typeof payload.status === 'string' ? ` · ${roundStatusLabels[payload.status] ?? payload.status}` : '';
     const actions = Array.isArray(payload.actions)
       ? payload.actions.filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
         .map((item) => (typeof item.tool === 'string' ? (toolLabels[item.tool] ?? item.tool) : ''))
@@ -110,6 +93,7 @@ export function ExecutionTimeline({
   runId,
   generation,
   controlState,
+  report,
   onInspectTarget,
 }: {
   events: ScanEventMsg[];
@@ -120,12 +104,13 @@ export function ExecutionTimeline({
   runId?: string;
   generation?: number;
   controlState?: RunControlState;
+  report?: RunReport['run']['report'];
   onInspectTarget?: (target: CodeInspectionTarget) => void;
 }) {
-  const [viewMode, setViewMode] = useState<'dag' | 'list'>('dag');
+  const [viewMode, setViewMode] = useState<'dag' | 'list'>('list');
   const [selectedWorkId, setSelectedWorkId] = useState<string | null>(null);
 
-  if (events.length === 0 && workItems.length === 0) {
+  if (!runId && events.length === 0 && workItems.length === 0) {
     return <p className="ms-chat-meta">暂无执行事件。</p>;
   }
 
@@ -139,13 +124,27 @@ export function ExecutionTimeline({
   const activeWorkItem = selectedWorkId
     ? workItems.find((item) => item.id === selectedWorkId) ?? null
     : null;
+  const inspector = activeWorkItem && (
+    <WorkItemInspector
+      key={activeWorkItem.id}
+      scanId={scanId}
+      runId={runId}
+      item={activeWorkItem}
+      workItems={workItems}
+      workEdges={workEdges}
+      controlState={controlState}
+      onSelectWorkItem={setSelectedWorkId}
+      onInspectTarget={onInspectTarget}
+    />
+  );
 
   return (
     <div className="ms-timeline-wrap">
+      {stageGroups.length === 0 && <AgentRunRoles key={runId} scanId={scanId} runId={runId} events={events} report={report} />}
       {stageGroups.length > 0 && (
-        <section className="ms-timeline-stages" aria-label="工作项分项状态">
+        <section className="ms-timeline-stages" aria-label="Agent 分工与结果">
           <div className="ms-timeline-section-head">
-            <span className="ms-timeline-section-title">工作项分项</span>
+            <span className="ms-timeline-section-title">Agent 分工与结果</span>
             {displayGen !== undefined && <span className="ms-badge ms-mono">第 {displayGen} 代</span>}
             <span className="ms-timeline-section-meta ms-mono">{summarizeWorkItems(workItems, controlState)}</span>
             <Segmented
@@ -154,8 +153,8 @@ export function ExecutionTimeline({
               value={viewMode}
               onChange={(val) => setViewMode(val as 'dag' | 'list')}
               options={[
-                { label: '并行 DAG', value: 'dag' },
-                { label: '列表', value: 'list' },
+                { label: '按角色', value: 'list' },
+                { label: '依赖图', value: 'dag' },
               ]}
             />
           </div>
@@ -184,21 +183,26 @@ export function ExecutionTimeline({
           )}
 
           {viewMode === 'dag' ? (
-            <WorkItemDag
-              workItems={workItems}
-              workEdges={workEdges}
-              selectedWorkId={activeWorkItem?.id ?? null}
-              controlState={controlState}
-              onSelect={setSelectedWorkId}
-            />
+            <>
+              <WorkItemDag
+                workItems={workItems}
+                workEdges={workEdges}
+                selectedWorkId={activeWorkItem?.id ?? null}
+                controlState={controlState}
+                onSelect={setSelectedWorkId}
+              />
+              {inspector}
+            </>
           ) : (
             <div className="ms-timeline-stage-list">
+              <p className="ms-chat-meta">选择工作项查看分工、结果和源码证据。</p>
               {stageGroups.map((group) => (
-                <div key={group.kind} className="ms-timeline-stage">
+                <section key={group.kind} className="ms-timeline-stage" aria-label={workRoles[group.kind].name}>
                   <div className="ms-timeline-stage-head">
-                    <span className="ms-timeline-stage-name">{workItemKindLabels[group.kind]}</span>
+                    <span className="ms-timeline-stage-name">{workRoles[group.kind].name}</span>
                     <span className="ms-timeline-stage-count ms-mono">{group.items.length} 项</span>
                   </div>
+                  <p className="ms-agent-work-text">{workRoles[group.kind].task}</p>
                   <ol className="ms-timeline-work-list">
                     {group.items.map((item) => {
                       const { view: statusView, active } = effectiveWorkStatus(item, controlState);
@@ -235,38 +239,25 @@ export function ExecutionTimeline({
                               {formatClock(new Date(item.updated_at))}
                             </time>
                           </button>
+                          {selected && inspector}
                         </li>
                       );
                     })}
                   </ol>
-                </div>
+                </section>
               ))}
             </div>
           )}
 
-          {activeWorkItem && (
-            <WorkItemInspector
-              scanId={scanId}
-              runId={runId}
-              item={activeWorkItem}
-              workItems={workItems}
-              workEdges={workEdges}
-              controlState={controlState}
-              onSelectWorkItem={setSelectedWorkId}
-              onInspectTarget={onInspectTarget}
-            />
-          )}
         </section>
       )}
 
       {events.length > 0 && (
         <section className="ms-timeline-events" aria-label="持久执行事件">
-          {stageGroups.length > 0 && (
-            <div className="ms-timeline-section-head">
-              <span className="ms-timeline-section-title">持久事件</span>
-              <span className="ms-timeline-section-meta ms-mono">{events.length} 条</span>
-            </div>
-          )}
+          <div className="ms-timeline-section-head">
+            <span className="ms-timeline-section-title">执行时间线</span>
+            <span className="ms-timeline-section-meta ms-mono">{events.length} 条</span>
+          </div>
           <ol className="ms-timeline-list">
             {[...events].reverse().map((event) => {
               const view = scanEventView(event);

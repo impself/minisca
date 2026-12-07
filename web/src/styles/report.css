@@ -180,11 +180,11 @@
 }
 
 .ms-coverage-map .ms-cov-full {
-  fill: color-mix(in srgb, var(--ms-signal) 62%, transparent);
+  fill: color-mix(in srgb, var(--ms-text) 62%, transparent);
 }
 
 .ms-coverage-map .ms-cov-partial {
-  fill: color-mix(in srgb, var(--ms-signal) 26%, transparent);
+  fill: color-mix(in srgb, var(--ms-text) 26%, transparent);
 }
 
 .ms-coverage-map .ms-cov-unread {
@@ -219,11 +219,11 @@
 }
 
 .ms-coverage-legend .ms-cov-full {
-  background: color-mix(in srgb, var(--ms-signal) 62%, transparent);
+  background: color-mix(in srgb, var(--ms-text) 62%, transparent);
 }
 
 .ms-coverage-legend .ms-cov-partial {
-  background: color-mix(in srgb, var(--ms-signal) 26%, transparent);
+  background: color-mix(in srgb, var(--ms-text) 26%, transparent);
 }
 
 .ms-coverage-legend .ms-cov-unread {

@@ -681,7 +681,7 @@ export function ChatWorkspace({
         <div className="ms-round-card-head">
           <span className="ms-round-badge ms-mono">第 {round} 轮</span>
           {roleKey && (
-            <span className="ms-chip ms-chip--info">
+            <span className="ms-chip ms-chip--muted">
               {roundRoleLabels[roleKey] ?? roleKey}
             </span>
           )}

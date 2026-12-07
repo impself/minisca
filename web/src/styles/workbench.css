@@ -147,11 +147,11 @@ button.ms-ft-row--dir {
 }
 
 .ms-ft-dot--full {
-  background: var(--ms-signal);
+  background: var(--ms-text);
 }
 
 .ms-ft-dot--partial {
-  background: color-mix(in srgb, var(--ms-signal) 45%, transparent);
+  background: color-mix(in srgb, var(--ms-text) 45%, transparent);
 }
 
 .ms-ft-dot--unread {
@@ -243,11 +243,11 @@ button.ms-ft-row--dir {
 }
 
 .ms-gc-strip--full {
-  fill: var(--ms-signal);
+  fill: var(--ms-text);
 }
 
 .ms-gc-strip--partial {
-  fill: color-mix(in srgb, var(--ms-signal) 50%, transparent);
+  fill: color-mix(in srgb, var(--ms-text) 50%, transparent);
 }
 
 .ms-gc-strip--unread,
@@ -339,7 +339,7 @@ button.ms-ft-row--dir {
 }
 
 .ms-gc-mm-file {
-  fill: color-mix(in srgb, var(--ms-signal) 22%, transparent);
+  fill: color-mix(in srgb, var(--ms-text) 22%, transparent);
 }
 
 .ms-gc-mm-cand {
@@ -1029,8 +1029,8 @@ button.ms-ft-row--dir {
 }
 
 .ms-chip--info {
-  color: var(--ms-accent);
-  border-color: color-mix(in srgb, var(--ms-accent) 30%, var(--ms-border));
+  color: var(--ms-info-text);
+  border-color: color-mix(in srgb, var(--ms-info-text) 30%, var(--ms-border));
 }
 
 .ms-chip--muted {

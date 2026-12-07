@@ -302,7 +302,7 @@
 }
 
 .ms-engine-dot.is-ready {
-  background: var(--ms-signal);
+  background: var(--ms-success-text);
 }
 
 .ms-engine-sep {

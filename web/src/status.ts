@@ -23,7 +23,7 @@ export const taskStatusView: Record<ScanItem['import_status'], StatusView> = {
 };
 
 export const agentSessionView: StatusView = {
-  label: '通用会话', tone: 'info', color: 'var(--ms-accent)',
+  label: '通用会话', tone: 'info', color: 'var(--ms-text-2)',
 };
 
 export function runStateKey(status: string, controlState?: string): string {

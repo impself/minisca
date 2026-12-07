@@ -31,9 +31,15 @@
 }
 
 .ms-agent-markdown a {
-  color: var(--ms-accent);
+  color: var(--ms-text);
   text-decoration: underline;
+  text-decoration-color: var(--ms-border-strong);
   text-underline-offset: 2px;
+}
+
+.ms-agent-markdown a:hover {
+  color: var(--ms-accent);
+  text-decoration-color: var(--ms-accent);
 }
 
 .ms-agent-markdown code {
@@ -388,7 +394,7 @@
   background: var(--ms-hover-bg);
 }
 
-/* 品牌牌：信号色实底 + 墨色图标，是全站唯一常亮的信号块。 */
+/* 品牌牌：朱红实底 + 纸色图标，是全站唯一常亮的朱红块。 */
 .ms-rail-brand-mark {
   display: inline-flex;
   align-items: center;

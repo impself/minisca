@@ -24,6 +24,7 @@
 }
 
 .ms-chat-messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: 24px 0 16px;
@@ -99,15 +100,23 @@
 }
 
 /* 欢迎态：点阵校准网格，向四周渐隐，像一张取证底片。
+   网格画在伪元素上并单独渐隐，不能连内容一起遮罩——标题必须是全页最重的墨色。
    内容用 auto 外边距居中：高度够时居中，不够时从顶部开始滚动而不是被裁掉。 */
 .ms-chat--welcome .ms-chat-messages {
   display: flex;
   align-items: flex-start;
+}
+
+.ms-chat--welcome .ms-chat-messages::before {
+  content: '';
+  position: absolute;
+  inset: 0;
   background-image: radial-gradient(var(--ms-dot-grid) 1px, transparent 1px);
   background-size: 20px 20px;
   background-position: center;
   -webkit-mask-image: radial-gradient(ellipse 72% 62% at 50% 46%, #000 28%, transparent 100%);
   mask-image: radial-gradient(ellipse 72% 62% at 50% 46%, #000 28%, transparent 100%);
+  pointer-events: none;
 }
 
 /* ── 欢迎区 ───────────────────────────────────── */
@@ -133,14 +142,14 @@
   gap: 12px;
 }
 
-/* 品牌牌：与导航栏同一块信号色，尺寸放大。 */
+/* 品牌牌：朱红印章，与导航栏同一块朱红，尺寸放大。 */
 .ms-agent-card-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 44px;
   height: 44px;
-  border-radius: 10px;
+  border-radius: 6px;
   color: var(--ms-on-solid);
   background: var(--ms-signal);
   font-size: 20px;
@@ -167,7 +176,7 @@
   line-height: 1.65;
 }
 
-/* 三步流程：刻度尺式排布，序号用等宽信号色。 */
+/* 三步流程：刻度尺式排布，序号用等宽朱红。 */
 .ms-hero-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -347,9 +347,13 @@
 
 .ms-run-artifact-cta {
   flex: none;
-  color: var(--ms-active-text);
+  color: var(--ms-text-2);
   font-size: 11px;
   font-weight: 500;
+}
+
+.ms-run-artifact:hover .ms-run-artifact-cta {
+  color: var(--ms-accent);
 }
 
 /* ── 结构化取证推理流 ───────────────────────── */
@@ -463,8 +467,9 @@
   overflow-wrap: anywhere;
 }
 
+/* 可点击的读取动作默认仍是墨色，悬停与按下时才用朱红标出「这条会被打开」。 */
 .ms-action-chip--clickable {
-  color: var(--ms-active-text);
+  color: var(--ms-text);
   cursor: pointer;
   transition: border-color 120ms ease, background-color 120ms ease;
 }

@@ -1,4 +1,6 @@
 import '@ant-design/v5-patch-for-react-19';
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';

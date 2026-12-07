@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Empty, Tooltip } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import type { ReportRef, RunReport } from '../api';
@@ -23,6 +23,23 @@ export function GraphWorkbench({ scanId, report, onInspectTarget }: {
   const [focusFile, setFocusFile] = useState<{ path: string; nonce: number } | null>(null);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // 两侧面板默认随可用宽度开合：窄画布下先让出空间给节点图，用户手动切换后不再自动调整。
+  const [leftTouched, setLeftTouched] = useState(false);
+  const [rightTouched, setRightTouched] = useState(false);
+  useEffect(() => {
+    const element = rootRef.current;
+    if (!element) return;
+    const apply = (width: number) => {
+      // 两侧面板合计 620px，画布至少留 360px 才展开文件面板、至少 420px 才展开详情面板。
+      if (!leftTouched) setLeftOpen(width >= 620);
+      if (!rightTouched) setRightOpen(width >= 1040);
+    };
+    apply(element.clientWidth);
+    const observer = new ResizeObserver((entries) => apply(entries[0].contentRect.width));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [leftTouched, rightTouched]);
 
   // coverage.files → 文件规格；旧报告（只有 files_read 概要）回退为
   // 无行数、无读取状态的文件名清单。
@@ -93,7 +110,7 @@ export function GraphWorkbench({ scanId, report, onInspectTarget }: {
   };
 
   return (
-    <div className="ms-graph">
+    <div className="ms-graph" ref={rootRef}>
       <div className={`ms-graph-side ms-graph-side--left${leftOpen ? '' : ' ms-graph-side--closed'}`}>
         <GraphFileTree
           files={countedFiles}
@@ -126,7 +143,10 @@ export function GraphWorkbench({ scanId, report, onInspectTarget }: {
               type="text"
               size="small"
               icon={leftOpen ? <LeftOutlined /> : <RightOutlined />}
-              onClick={() => setLeftOpen((open) => !open)}
+              onClick={() => {
+                setLeftTouched(true);
+                setLeftOpen((open) => !open);
+              }}
               aria-label={leftOpen ? '收起文件面板' : '展开文件面板'}
             />
           </Tooltip>
@@ -135,7 +155,10 @@ export function GraphWorkbench({ scanId, report, onInspectTarget }: {
               type="text"
               size="small"
               icon={rightOpen ? <RightOutlined /> : <LeftOutlined />}
-              onClick={() => setRightOpen((open) => !open)}
+              onClick={() => {
+                setRightTouched(true);
+                setRightOpen((open) => !open);
+              }}
               aria-label={rightOpen ? '收起详情面板' : '展开详情面板'}
             />
           </Tooltip>

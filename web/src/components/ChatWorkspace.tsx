@@ -473,32 +473,46 @@ export function ChatWorkspace({
           <div className="ms-chat-column">
             <div className="ms-welcome">
               <div className={`ms-agent-card${brandIntro === 'play' ? ' ms-intro-play' : ''}`}>
-                <span className="ms-agent-card-avatar">
-                  {brandIntro === 'play' && (
-                    <svg className="ms-intro-ring" viewBox="0 0 48 48" aria-hidden="true">
-                      <defs>
-                        <linearGradient id="ms-intro-grad" x1="0" y1="0" x2="1" y2="1">
-                          <stop offset="0" stopColor="var(--ms-accent-hover)" />
-                          <stop offset="1" stopColor="var(--ms-accent)" />
-                        </linearGradient>
-                      </defs>
-                      <circle
-                        className="ms-intro-ring-arc"
-                        cx="24"
-                        cy="24"
-                        r="21"
-                        fill="none"
-                        stroke="url(#ms-intro-grad)"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        pathLength={100}
-                      />
-                    </svg>
-                  )}
-                  <SafetyCertificateOutlined />
-                </span>
+                <div className="ms-agent-card-head">
+                  <span className="ms-agent-card-avatar">
+                    {brandIntro === 'play' && (
+                      <svg className="ms-intro-ring" viewBox="0 0 48 48" aria-hidden="true">
+                        <circle
+                          className="ms-intro-ring-arc"
+                          cx="24"
+                          cy="24"
+                          r="21"
+                          fill="none"
+                          stroke="var(--ms-on-solid)"
+                          strokeWidth="2"
+                          strokeLinecap="square"
+                          pathLength={100}
+                        />
+                      </svg>
+                    )}
+                    <SafetyCertificateOutlined />
+                  </span>
+                  <span className="ms-label ms-agent-card-eyebrow">MiniSCA · 源码取证工作台</span>
+                </div>
                 <h1>代码安全审查</h1>
                 <p>上传 ZIP 代码包开始分析，每条结论都可直接对照源码</p>
+                <ol className="ms-hero-steps">
+                  <li className="ms-hero-step">
+                    <span className="ms-hero-step-index">01</span>
+                    <span className="ms-hero-step-title">锁定只读快照</span>
+                    <span className="ms-hero-step-desc">一个 ZIP 对应一份不可变源码，审查全程只读。</span>
+                  </li>
+                  <li className="ms-hero-step">
+                    <span className="ms-hero-step-index">02</span>
+                    <span className="ms-hero-step-title">追踪轮次取证</span>
+                    <span className="ms-hero-step-desc">每一轮的读取动作与依据都留存，可逐条回看。</span>
+                  </li>
+                  <li className="ms-hero-step">
+                    <span className="ms-hero-step-index">03</span>
+                    <span className="ms-hero-step-title">分诊并核对原文</span>
+                    <span className="ms-hero-step-desc">结论对照源码行区间，由人工判定确认或误报。</span>
+                  </li>
+                </ol>
               </div>
               <ScopeSelector
                 value={scope}

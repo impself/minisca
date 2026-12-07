@@ -8,7 +8,7 @@
   text-align: left;
   cursor: pointer;
   font-family: inherit;
-  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .ms-stat-card--interactive:hover {
@@ -17,8 +17,8 @@
 
 .ms-stat-card--selected {
   border-color: var(--ms-accent);
-  background: color-mix(in srgb, var(--ms-accent) 6%, var(--ms-surface));
-  box-shadow: 0 0 0 1px var(--ms-accent);
+  background: var(--ms-accent-tint);
+  box-shadow: inset 2px 0 0 var(--ms-signal);
 }
 
 /* ── 漏洞台账 ─────────────────────────────────── */
@@ -57,7 +57,7 @@
 }
 
 .ms-findings-title {
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -75,7 +75,9 @@
 }
 
 .ms-findings-loc {
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
+  font-family: var(--ms-code-font);
+  font-size: 11.5px;
 }
 
 .ms-findings-scan-cell {
@@ -87,7 +89,7 @@
 
 .ms-findings-scan-goal {
   overflow: hidden;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-size: 12.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -97,8 +99,9 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  color: var(--ant-color-text-tertiary);
-  font-size: 11.5px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
 }
 
 .ms-findings-expand {
@@ -116,7 +119,7 @@
 
 .ms-findings-expand-grid p {
   margin: 4px 0 0;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12.5px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -124,9 +127,11 @@
 }
 
 .ms-findings-field-label {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11.5px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
   font-weight: 500;
+  letter-spacing: 0.08em;
 }
 
 .ms-findings-note-row {
@@ -163,14 +168,14 @@
   gap: 10px;
   padding: 14px 16px;
   border: 1px solid var(--ms-border);
-  border-radius: 12px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-surface);
   min-width: 0;
 }
 
 .ms-usage-card h3 {
   margin: 0;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-size: 13.5px;
   font-weight: 600;
 }
@@ -213,8 +218,9 @@
   margin: 12px 16px 0;
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--ms-warning-text) 34%, var(--ms-border));
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: color-mix(in srgb, var(--ms-warning-text) 7%, var(--ms-surface));
+  box-shadow: inset 2px 0 0 var(--ms-warning-text);
 }
 
 .ms-pause-banner-head {
@@ -235,7 +241,7 @@
 }
 
 .ms-pause-banner-meta {
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -258,10 +264,11 @@
 
 .ms-engine-strip {
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   margin-top: 2px;
 }
 
+/* 引擎读数：等宽字体 + 方形状态灯。 */
 .ms-engine-chip,
 .ms-baseline-engine-btn {
   display: inline-flex;
@@ -269,36 +276,37 @@
   gap: 6px;
   padding: 4px 10px;
   border: 1px solid var(--ms-border);
-  border-radius: 999px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
+  color: var(--ms-text-2);
+  font-family: var(--ms-code-font);
+  font-size: 11px;
   line-height: 1.4;
   cursor: pointer;
-  transition: border-color 150ms ease, color 150ms ease, background-color 150ms ease;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
 .ms-engine-chip:hover,
 .ms-baseline-engine-btn:hover {
   border-color: var(--ms-accent);
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   background: var(--ms-hover-bg);
 }
 
 .ms-engine-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
   background: var(--ms-warning-text);
   flex: none;
 }
 
 .ms-engine-dot.is-ready {
-  background: var(--ms-success-text);
+  background: var(--ms-signal);
 }
 
 .ms-engine-sep {
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-4);
 }
 
 .ms-engine-link {
@@ -319,7 +327,7 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
   line-height: 1.5;
 }
@@ -327,8 +335,8 @@
 .ms-semgrep-note code {
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--ms-hover-bg);
-  color: var(--ant-color-text);
+  background: var(--ms-surface-2);
+  color: var(--ms-text);
 }
 
 .ms-semgrep-lang-bar {
@@ -351,7 +359,7 @@
 .ms-semgrep-rule-row {
   padding: 8px 10px;
   border: 1px solid var(--ms-border);
-  border-radius: 8px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-app-bg);
 }
 
@@ -365,9 +373,10 @@
 }
 
 .ms-semgrep-rule-id {
-  color: var(--ant-color-text);
-  font-size: 12px;
-  font-weight: 600;
+  color: var(--ms-text);
+  font-family: var(--ms-code-font);
+  font-size: 11.5px;
+  font-weight: 500;
 }
 
 .ms-semgrep-rule-tags {
@@ -382,13 +391,14 @@
 }
 
 .ms-semgrep-rule-file {
-  color: var(--ant-color-text-tertiary);
-  font-size: 11px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 10.5px;
 }
 
 .ms-semgrep-rule-msg {
   margin: 0;
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
   line-height: 1.45;
 }
@@ -409,7 +419,7 @@
 }
 
 .ms-skill-draft-label {
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
   font-size: 12px;
 }
 
@@ -429,8 +439,8 @@
   overflow-y: auto;
   padding: 12px 14px;
   border: 1px solid var(--ms-border);
-  border-radius: 8px;
-  background: var(--ms-surface-muted);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
 }
 
 .ms-skill-tags {
@@ -444,7 +454,7 @@
   margin-bottom: 8px;
   padding: 8px 10px;
   border: 1px solid var(--ms-border);
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   background: var(--ms-surface);
   display: flex;
   flex-direction: column;
@@ -464,12 +474,12 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
   font-weight: 600;
 }
 
 .ms-recommended-tags {
-  color: var(--ant-color-text-tertiary);
+  color: var(--ms-text-3);
 }
 
 .ms-recommended-skills-list {
@@ -482,15 +492,15 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 3px 9px;
   border: 1px solid var(--ms-border-strong);
-  border-radius: 999px;
-  background: var(--ms-surface-muted);
-  color: var(--ant-color-text);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  color: var(--ms-text);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
-  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
 }
 
 .ms-recommended-skill-btn:hover:not(:disabled) {
@@ -515,8 +525,8 @@
 }
 
 .ms-recommended-match {
-  font-size: 11px;
-  color: var(--ant-color-text-secondary);
+  font-size: 10.5px;
+  color: var(--ms-text-3);
 }
 
 .ms-recommended-skill-btn--active .ms-recommended-match {
@@ -535,7 +545,7 @@
   gap: 8px;
   padding: 6px 10px;
   margin-bottom: 8px;
-  border-radius: 10px;
+  border-radius: var(--ms-radius-sm);
   border: 1px solid var(--ms-border);
   background: var(--ms-surface-2);
 }
@@ -563,7 +573,7 @@
   gap: 8px;
   margin: 6px 0;
   padding: 6px 10px;
-  border-radius: 8px;
+  border-radius: var(--ms-radius-sm);
   border: 1px solid var(--ms-border);
   background: var(--ms-surface-2);
   font-size: 12px;
@@ -574,9 +584,9 @@
   align-items: center;
   gap: 4px;
   font-weight: 500;
-  color: var(--ant-color-text);
+  color: var(--ms-text);
 }
 
 .ms-diff-summary-counts {
-  color: var(--ant-color-text-secondary);
+  color: var(--ms-text-2);
 }

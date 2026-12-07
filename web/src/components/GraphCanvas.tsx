@@ -23,6 +23,12 @@ const CAND_GAP = 18;
 const CAND_H = 76;
 const MINIMAP_W = 152;
 const MINIMAP_H = 96;
+// 自适应时内容让开左上角面板开关与左下角缩放控件，避免节点被浮层压住。
+const SAFE_LEFT = 52;
+const SAFE_TOP = 76;
+// 图例与缩略图只在画布宽于 620px 时显示（见 workbench.css 的容器查询），显示时右侧同样让位。
+const LEGEND_MIN_W = 620;
+const SAFE_RIGHT = 180;
 
 export interface GraphEdgeSpec {
   candIndex: number;
@@ -75,6 +81,8 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
   const sizeRef = useRef({ w: 0, h: 0 });
   const [view, setView] = useState<ViewState>({ x: 0, y: 0, k: 1 });
   const dragRef = useRef<{ px: number; py: number; moved: boolean } | null>(null);
+  // 用户手动平移/缩放后，容器尺寸变化不再自动重适配，避免覆盖用户视角。
+  const touchedRef = useRef(false);
 
   const layout = useMemo(() => {
     const fileNodes: FileNode[] = [];
@@ -113,12 +121,20 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
   const fit = useCallback(() => {
     const { w, h } = sizeRef.current;
     if (!w || !h) return;
-    const k = clamp(Math.min(w / layout.worldW, h / layout.worldH) * 0.96, 0.2, 1.4);
-    setView({ k, x: (w - layout.worldW * k) / 2, y: (h - layout.worldH * k) / 2 });
+    touchedRef.current = false;
+    const safeRight = w > LEGEND_MIN_W ? SAFE_RIGHT : 0;
+    const availW = w - SAFE_LEFT - safeRight;
+    const k = clamp(Math.min(availW / layout.worldW, (h - SAFE_TOP) / layout.worldH) * 0.96, 0.2, 1.4);
+    setView({
+      k,
+      x: SAFE_LEFT + (availW - layout.worldW * k) / 2,
+      y: SAFE_TOP + (h - SAFE_TOP - layout.worldH * k) / 2,
+    });
   }, [layout]);
 
   const reset = useCallback(() => {
     const { w, h } = sizeRef.current;
+    touchedRef.current = true;
     setView({ k: 1, x: (w - layout.worldW) / 2, y: (h - layout.worldH) / 2 });
   }, [layout]);
 
@@ -132,6 +148,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     fit();
     const observer = new ResizeObserver(() => {
       measure();
+      if (!touchedRef.current) fit();
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -143,6 +160,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     const node = layout.fileNodes.find((f) => f.path === focusFile.path);
     const { w, h } = sizeRef.current;
     if (!node || !w || !h) return;
+    touchedRef.current = true;
     setView((current) => ({
       ...current,
       x: w / 2 - (node.x + FILE_W / 2) * current.k,
@@ -156,6 +174,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     if (!svg) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
+      touchedRef.current = true;
       const rect = svg.getBoundingClientRect();
       const px = event.clientX - rect.left;
       const py = event.clientY - rect.top;
@@ -174,6 +193,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
 
   const zoomBy = (factor: number) => {
     const { w, h } = sizeRef.current;
+    touchedRef.current = true;
     setView((current) => {
       const k = clamp(current.k * factor, 0.2, 3);
       return {
@@ -213,6 +233,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     const wx = (event.clientX - rect.left) / minimapScale;
     const wy = (event.clientY - rect.top) / minimapScale;
     const { w, h } = sizeRef.current;
+    touchedRef.current = true;
     setView((current) => ({ ...current, x: w / 2 - wx * current.k, y: h / 2 - wy * current.k }));
   };
 
@@ -233,6 +254,7 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
           if (!drag.moved) return;
           drag.px = event.clientX;
           drag.py = event.clientY;
+          touchedRef.current = true;
           setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
         }}
         onPointerUp={() => {

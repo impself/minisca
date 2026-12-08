@@ -48,7 +48,7 @@ def prepare_blind_review(single: Path, verify: Path, out: Path) -> None:
         packet["reports"][label] = blind_report(run["report"])
         key[label] = {"mode": mode, "run_id": run["id"], "source": str({"single": single, "verify": verify}[mode].resolve())}
 
-    out.mkdir(parents=True)
+    out.mkdir(parents=True, exist_ok=True)
     for name, content in (("review.json", packet), ("key.json", key)):
         (out / name).write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

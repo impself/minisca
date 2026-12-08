@@ -271,17 +271,24 @@ func (s *Store) CreateSkillPackage(ctx context.Context, sk Skill, files []SkillF
 		}
 		return "", fmt.Errorf("create skill package: %w", err)
 	}
-	for _, f := range files {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO skill_files (skill_id, path, content, size_bytes, is_binary) VALUES ($1::uuid, $2, $3, $4, $5)`,
-			id, f.Path, f.Content, f.SizeBytes, f.Binary); err != nil {
-			return "", fmt.Errorf("insert skill file %s: %w", f.Path, err)
-		}
+	if err := insertSkillFilesTx(ctx, tx, id, files); err != nil {
+		return "", err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+func insertSkillFilesTx(ctx context.Context, tx pgx.Tx, skillID string, files []SkillFile) error {
+	for _, f := range files {
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO skill_files (skill_id, path, content, size_bytes, is_binary) VALUES ($1::uuid, $2, $3, $4, $5)`,
+			skillID, f.Path, f.Content, f.SizeBytes, f.Binary); err != nil {
+			return fmt.Errorf("insert skill file %s: %w", f.Path, err)
+		}
+	}
+	return nil
 }
 
 // ReplaceSkillPackage 在同一事务内覆盖更新已有技能及其全部附属文件。
@@ -305,12 +312,8 @@ func (s *Store) ReplaceSkillPackage(ctx context.Context, id string, sk Skill, fi
 	if _, err := tx.Exec(ctx, `DELETE FROM skill_files WHERE skill_id=$1::uuid`, id); err != nil {
 		return fmt.Errorf("clear skill files %s: %w", id, err)
 	}
-	for _, f := range files {
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO skill_files (skill_id, path, content, size_bytes, is_binary) VALUES ($1::uuid, $2, $3, $4, $5)`,
-			id, f.Path, f.Content, f.SizeBytes, f.Binary); err != nil {
-			return fmt.Errorf("insert skill file %s: %w", f.Path, err)
-		}
+	if err := insertSkillFilesTx(ctx, tx, id, files); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

@@ -78,7 +78,7 @@ func (s *Service) claimNextOnce(ctx context.Context, ownerID string, leaseTTL ti
 		WHERE r.control_state = 'active' AND r.status = 'running'
 		  AND w.generation = r.generation
 		  AND (
-			(w.status = 'ready' AND w.attempt < w.max_attempts)
+			w.status = 'ready'
 			OR (w.status = 'running' AND w.lease_until < now())
 		  )`
 	var args []any
@@ -247,7 +247,6 @@ func RunSingleRunLocal(ctx context.Context, pool *pgxpool.Pool, ownerPrefix, run
 		break
 	}
 	cancel()
-	notifier.Close()
 	wg.Wait()
 	return finalStatus, pollErr
 }

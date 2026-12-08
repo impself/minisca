@@ -5,6 +5,8 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 )
 
@@ -44,6 +46,65 @@ type Scope struct {
 	DenyRead []string
 }
 
+type pathMatcher struct {
+	exact map[string]struct{}
+}
+
+func compilePathMatcher(entries []string) pathMatcher {
+	if len(entries) == 0 {
+		return pathMatcher{}
+	}
+	exact := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		entry = strings.TrimSuffix(entry, "/")
+		if entry != "" {
+			exact[entry] = struct{}{}
+		}
+	}
+	return pathMatcher{exact: exact}
+}
+
+func (m pathMatcher) matches(path string) bool {
+	if len(m.exact) == 0 {
+		return false
+	}
+	if _, ok := m.exact[path]; ok {
+		return true
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i] == '/' {
+			if _, ok := m.exact[path[:i]]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type compiledScope struct {
+	deny       pathMatcher
+	analyze    pathMatcher
+	hasAnalyze bool
+}
+
+func (s Scope) compile() compiledScope {
+	return compiledScope{
+		deny:       compilePathMatcher(s.DenyRead),
+		analyze:    compilePathMatcher(s.Analyze),
+		hasAnalyze: len(s.Analyze) > 0,
+	}
+}
+
+func (cs compiledScope) readAccess(path string) (allowed bool, role Role) {
+	if cs.deny.matches(path) {
+		return false, RoleDenied
+	}
+	if !cs.hasAnalyze || cs.analyze.matches(path) {
+		return true, RolePrimary
+	}
+	return true, RoleAuxiliary
+}
+
 // ReadAccess 判定路径的读取权限与角色。deny 优先于一切；analyze 为空时
 // 全部文件都是分析对象。
 func (s Scope) ReadAccess(path string) (allowed bool, role Role) {
@@ -80,6 +141,25 @@ func matches(path string, entries []string) bool {
 // 一个文件的目录前缀。不存在的路径、带 ./ 或绝对路径等非规范形式一律
 // 无效——静默忽略会让用户以为限制了实际没有生效。
 func (s Scope) Validate(paths []string) error {
+	sorted := paths
+	if !slices.IsSorted(paths) {
+		sorted = slices.Clone(paths)
+		slices.Sort(sorted)
+	}
+	pathSet := make(map[string]struct{}, len(sorted))
+	for _, p := range sorted {
+		pathSet[p] = struct{}{}
+	}
+	hasMatch := func(entry string) bool {
+		entry = strings.TrimSuffix(entry, "/")
+		if _, ok := pathSet[entry]; ok {
+			return true
+		}
+		pref := entry + "/"
+		idx := sort.SearchStrings(sorted, pref)
+		return idx < len(sorted) && strings.HasPrefix(sorted[idx], pref)
+	}
+
 	var invalid []string
 	check := func(entries []string, kind string) {
 		for _, entry := range entries {
@@ -91,7 +171,7 @@ func (s Scope) Validate(paths []string) error {
 				invalid = append(invalid, kind+": "+entry+"（非规范相对路径）")
 				continue
 			}
-			if !matchesAnyPath(entry, paths) {
+			if !hasMatch(entry) {
 				invalid = append(invalid, kind+": "+entry+"（快照内不存在）")
 			}
 		}
@@ -113,17 +193,6 @@ func pathIsDirty(entry string) bool {
 	}
 	for _, seg := range strings.Split(entry, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-// matchesAnyPath 判断条目是否为精确文件或至少一个文件的目录前缀。
-func matchesAnyPath(entry string, paths []string) bool {
-	entry = strings.TrimSuffix(entry, "/")
-	for _, p := range paths {
-		if isPrefixEntry(p, entry) {
 			return true
 		}
 	}

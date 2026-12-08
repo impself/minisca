@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -104,7 +105,7 @@ func (a api) browseSnapshotFile(c *gin.Context) {
 		return
 	}
 	path := c.Query("path")
-	if path == "" || strings.Contains(path, "..") || strings.Contains(path, "\\") {
+	if !isSafeBrowsePath(path) {
 		respondError(c, http.StatusBadRequest, "invalid_path", "缺少 path 或路径非规范")
 		return
 	}
@@ -129,7 +130,16 @@ func respondScanOrInternal(c *gin.Context, err error) {
 	respondInternal(c, err)
 }
 
-// parseSkillIDs 解析上传表单的 skills 字段（逗号分隔的技能编号）。
+// isSafeBrowsePath 拒绝空路径、绝对路径、反斜杠与空段/./.. 段，但不误杀 foo..bar.go 这类合法文件名。
+func isSafeBrowsePath(path string) bool {
+	if path == "" || strings.HasPrefix(path, "/") || strings.Contains(path, "\\") {
+		return false
+	}
+	segs := strings.Split(path, "/")
+	return !slices.ContainsFunc(segs, func(seg string) bool {
+		return seg == "" || seg == "." || seg == ".."
+	})
+}
 func parseSkillIDs(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -143,4 +153,9 @@ func parseSkillIDs(raw string) []string {
 		}
 	}
 	return out
+}
+
+// registerWorkspaceRoutes 注册工具表路由。
+func (a api) registerWorkspaceRoutes(r gin.IRoutes) {
+	r.GET("/api/tools", a.listTools)
 }

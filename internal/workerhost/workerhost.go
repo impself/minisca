@@ -66,12 +66,14 @@ type Host struct {
 	stdoutCloser io.ReadCloser
 	stderrCloser io.ReadCloser
 
-	exited    chan error // cmd.Wait 的结果，缓冲 1；只被消费一次
-	failOnce  sync.Once
-	failErr   error
-	failDone  chan struct{} // fail 后关闭，唤醒所有等待中的 roundTrip
-	closeOnce sync.Once
-	cfg       Config
+	exited     chan error    // cmd.Wait 的结果，缓冲 1；只由 Done() 消费
+	exitedDone chan struct{} // Process.Wait 完成后关闭，供 roundTrip 感知进程退出而不消费 exited
+	exitErr    error
+	failOnce   sync.Once
+	failErr    error
+	failDone   chan struct{} // fail 后关闭，唤醒所有等待中的 roundTrip
+	closeOnce  sync.Once
+	cfg        Config
 }
 
 // Start 启动 Python 并完成 hello/start 握手。身份四元组由调用方给定
@@ -95,6 +97,7 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 		stdin:        stdin,
 		pending:      make(map[string]chan json.RawMessage),
 		exited:       make(chan error, 1),
+		exitedDone:   make(chan struct{}),
 		failDone:     make(chan struct{}),
 		cfg:          cfg,
 		executorID:   executorID,
@@ -112,8 +115,11 @@ func Start(ctx context.Context, cfg Config, executorID, scanID, snapshotID, mode
 		defer stop()
 		state, err := cmd.Process.Wait()
 		h.procTree.Close()
+		exitErr := exitAsError(state, err)
+		h.exitErr = exitErr
+		close(h.exitedDone)
 		select {
-		case h.exited <- exitAsError(state, err):
+		case h.exited <- exitErr:
 		default:
 		}
 	}()

@@ -66,32 +66,5 @@ func (s *Service) BrowseFile(ctx context.Context, taskID, path string) ([]string
 	if err != nil {
 		return nil, err
 	}
-	return splitLines(string(raw)), nil
-}
-
-// splitLines 按 \n 拆分并去除 \r，与工具读取的行语义一致。
-func splitLines(text string) []string {
-	if text == "" {
-		return []string{}
-	}
-	if last := len(text) - 1; text[last] == '\n' {
-		text = text[:last]
-	}
-	out := []string{}
-	start := 0
-	for i := 0; i < len(text); i++ {
-		if text[i] == '\n' {
-			line := text[start:i]
-			if len(line) > 0 && line[len(line)-1] == '\r' {
-				line = line[:len(line)-1]
-			}
-			out = append(out, line)
-			start = i + 1
-		}
-	}
-	last := text[start:]
-	if len(last) > 0 && last[len(last)-1] == '\r' {
-		last = last[:len(last)-1]
-	}
-	return append(out, last)
+	return tools.SplitLines(string(raw)), nil
 }

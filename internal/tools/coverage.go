@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -23,25 +24,39 @@ type Coverage struct {
 	order []string // 报告输出的稳定顺序
 }
 
+type coverageJournalEntry struct {
+	Path       string `json:"p"`
+	Start      int    `json:"s"`
+	End        int    `json:"e"`
+	TotalLines int    `json:"t"`
+}
+
 func NewCoverage(paths []string, scope Scope) *Coverage {
-	c := &Coverage{files: make(map[string]*fileCoverage, len(paths))}
-	for _, path := range paths {
-		_, role := scope.ReadAccess(path)
+	cs := scope.compile()
+	c := &Coverage{
+		files: make(map[string]*fileCoverage, len(paths)),
+		order: make([]string, len(paths)),
+	}
+	for i, path := range paths {
+		_, role := cs.readAccess(path)
 		c.files[path] = &fileCoverage{role: role}
-		c.order = append(c.order, path)
+		c.order[i] = path
 	}
 	return c
 }
 
 // Record 记录一次成功读取；totalLines 为该文件总行数（首次读取时提供）。
 func (c *Coverage) Record(path string, start, end, totalLines int) {
+	if start < 1 || end < start {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	f, ok := c.files[path]
 	if !ok {
 		return
 	}
-	if totalLines > 0 {
+	if totalLines > f.totalLines {
 		f.totalLines = totalLines
 	}
 	f.ranges = insertRange(f.ranges, start, end)
@@ -58,23 +73,54 @@ type coverageData struct {
 	Files map[string]coverageFile `json:"files"`
 }
 
-// LoadCoverage 从磁盘读取既有覆盖。文件不存在是正常初始状态（空数据）；
+func coverageJournalPath(path string) string {
+	return path + ".journal"
+}
+
+// LoadCoverage 从磁盘读取既有覆盖（含未压缩的追加日志）。文件不存在是正常初始状态（空数据）；
 // 已有记录但不可读或损坏时返回错误——读取记录是累加的审计材料，
 // 调用方必须停止并保留现场，不允许静默当作空记录后写回覆盖。
 func LoadCoverage(path string) (coverageData, error) {
 	data := coverageData{Files: map[string]coverageFile{}}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) {
+			return data, err
+		}
+	} else {
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return coverageData{Files: map[string]coverageFile{}}, err
+		}
+		if data.Files == nil {
+			data.Files = map[string]coverageFile{}
+		}
+	}
+
+	jRaw, jErr := os.ReadFile(coverageJournalPath(path))
+	if jErr != nil {
+		if errors.Is(jErr, os.ErrNotExist) {
 			return data, nil
 		}
-		return data, err
+		return coverageData{Files: map[string]coverageFile{}}, jErr
 	}
-	if err := json.Unmarshal(raw, &data); err != nil {
-		return coverageData{Files: map[string]coverageFile{}}, err
-	}
-	if data.Files == nil {
-		data.Files = map[string]coverageFile{}
+	for _, line := range bytes.Split(jRaw, []byte{'\n'}) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		var rec coverageJournalEntry
+		if err := json.Unmarshal(trimmed, &rec); err != nil {
+			return coverageData{Files: map[string]coverageFile{}}, err
+		}
+		if rec.Path == "" || rec.Start < 1 || rec.End < rec.Start {
+			continue
+		}
+		cf := data.Files[rec.Path]
+		if rec.TotalLines > cf.TotalLines {
+			cf.TotalLines = rec.TotalLines
+		}
+		cf.Ranges = insertRange(cf.Ranges, rec.Start, rec.End)
+		data.Files[rec.Path] = cf
 	}
 	return data, nil
 }
@@ -89,12 +135,15 @@ type FileReport struct {
 	Partial    bool
 }
 
-// MarshalCoverage 输出当前覆盖的持久化形式。
+// MarshalCoverage 输出当前覆盖的持久化形式（仅包含已读取或已知总行数的条目，避免大仓库空占位膨胀）。
 func (c *Coverage) MarshalCoverage() ([]byte, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	data := coverageData{Files: make(map[string]coverageFile, len(c.files))}
+	data := coverageData{Files: make(map[string]coverageFile)}
 	for path, f := range c.files {
+		if len(f.ranges) == 0 && f.totalLines == 0 {
+			continue
+		}
 		rangesCopy := append([][2]int(nil), f.ranges...)
 		data.Files[path] = coverageFile{Ranges: rangesCopy, TotalLines: f.totalLines}
 	}
@@ -114,6 +163,9 @@ func (c *Coverage) mergeLoaded(loaded coverageData) {
 			f.totalLines = stored.TotalLines
 		}
 		for _, r := range stored.Ranges {
+			if r[0] < 1 || r[1] < r[0] {
+				continue
+			}
 			f.ranges = insertRange(f.ranges, r[0], r[1])
 		}
 	}
@@ -145,8 +197,11 @@ func (c *Coverage) Report() []FileReport {
 }
 
 // Contains 判断行区间 [start, end] 是否整体落在已读区间内（引用核验：
-// 未读区间的引用无效）。
+// 未读或非法区间均无效）。
 func (c *Coverage) Contains(path string, start, end int) bool {
+	if start < 1 || end < start {
+		return false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	f, ok := c.files[path]
@@ -172,6 +227,9 @@ func (c *Coverage) Contains(path string, start, end int) bool {
 
 // insertRange 把新区间合并进有序互不重叠的区间列表。
 func insertRange(ranges [][2]int, start, end int) [][2]int {
+	if start < 1 || end < start {
+		return ranges
+	}
 	i := sort.Search(len(ranges), func(i int) bool { return ranges[i][1] >= start-1 })
 	j := sort.Search(len(ranges), func(i int) bool { return ranges[i][0] > end+1 })
 	lo, hi := start, end

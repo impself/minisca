@@ -107,8 +107,14 @@ def _parse_cid(raw: object, total: int) -> int | None:
     return idx if 0 <= idx < total else None
 
 
-def _merge_candidate_evidence(keep: dict, extra: dict) -> dict:
-    """将重复候选的 refs / rule_ids / trace_steps 无损合并到主保留条目，保留主条目复核结论。"""
+def merge_candidate_evidence(
+    keep: dict,
+    extra: dict,
+    *,
+    require_multiple_sources: bool = False,
+    source_order: tuple[dict, dict] | None = None,
+) -> dict:
+    """将重复候选的 refs / rule_ids / trace_steps / merged_from 无损合并到主保留条目。"""
     merged = dict(keep)
     refs = list(keep.get("refs") or [])
     for r in extra.get("refs") or []:
@@ -128,20 +134,33 @@ def _merge_candidate_evidence(keep: dict, extra: dict) -> dict:
             steps.append(st)
     if steps:
         merged["trace_steps"] = steps
-    sources = list(keep.get("merged_from") or [])
-    for sid in (keep.get("source_id"), extra.get("source_id"), *(extra.get("merged_from") or [])):
+    first, second = source_order if source_order is not None else (keep, extra)
+    first_merged = first.get("merged_from") if isinstance(first.get("merged_from"), list) else []
+    second_merged = second.get("merged_from") if isinstance(second.get("merged_from"), list) else []
+    sources: list[str] = []
+    for sid in (first.get("source_id"), *first_merged, second.get("source_id"), *second_merged):
         if isinstance(sid, str) and sid and sid not in sources:
             sources.append(sid)
-    if sources:
+    if len(sources) > (1 if require_multiple_sources else 0):
         merged["merged_from"] = sources
+    elif not isinstance(merged.get("merged_from"), list):
+        merged.pop("merged_from", None)
     return merged
+
+
+def _merge_candidate_evidence(keep: dict, extra: dict) -> dict:
+    return merge_candidate_evidence(keep, extra)
 
 
 def _apply_synthesis(report: dict, synthesis: dict) -> dict:
     candidates = [dict(c) for c in (report.get("candidates") or [])]
+    for c in candidates:
+        if "merged_from" in c and not isinstance(c.get("merged_from"), list):
+            c.pop("merged_from", None)
     total = len(candidates)
     # old_idx -> canonical keep_idx
     redirect: dict[int, int] = {}
+    redirect_targets: set[int] = set()
     for group in synthesis.get("duplicate_groups") or []:
         if not isinstance(group, dict):
             continue
@@ -155,10 +174,11 @@ def _apply_synthesis(report: dict, synthesis: dict) -> dict:
             if m_idx is None or m_idx == keep_idx or m_idx in redirect:
                 continue
             # 防止链式环或把别人已指向的 keep 覆盖掉。
-            if any(v == m_idx for v in redirect.values()):
+            if m_idx in redirect_targets:
                 continue
             candidates[keep_idx] = _merge_candidate_evidence(candidates[keep_idx], candidates[m_idx])
             redirect[m_idx] = keep_idx
+            redirect_targets.add(keep_idx)
 
     new_candidates: list[dict] = []
     old_to_new: dict[int, int] = {}

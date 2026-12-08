@@ -105,3 +105,11 @@ func (a api) deleteProject(c *gin.Context) {
 	}
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
+
+// registerProjectRoutes 注册项目路由。
+func (a api) registerProjectRoutes(r gin.IRoutes) {
+	r.GET("/api/projects", a.listProjects)
+	r.POST("/api/projects", limitBody(smallJSONBodyBytes), a.createProject)
+	r.PUT("/api/projects/:id", limitBody(smallJSONBodyBytes), a.updateProject)
+	r.DELETE("/api/projects/:id", a.deleteProject)
+}

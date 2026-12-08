@@ -78,20 +78,18 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 		ToolVersion: AttackSurfaceVersion, Entrypoints: []AttackSurfaceEntry{},
 		IncompleteReasons: []string{}, DynamicNotes: []AttackSurfaceNote{},
 	}
-	parsers := make(map[string]*sitter.Parser)
-	defer func() {
-		for _, parser := range parsers {
-			parser.Close()
-		}
-	}()
+	var analyzeMatcher pathMatcher
+	if q.AnalyzeOnly && len(s.scope.Analyze) > 0 {
+		analyzeMatcher = s.compiledScope.analyze
+	}
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
 			return AttackSurfaceResult{}, err
 		}
-		if q.AnalyzeOnly && len(s.scope.Analyze) > 0 && !matches(file.Path, s.scope.Analyze) {
+		if q.AnalyzeOnly && len(s.scope.Analyze) > 0 && !analyzeMatcher.matches(file.Path) {
 			continue
 		}
-		allowed, role := s.scope.ReadAccess(file.Path)
+		allowed, role := s.compiledScope.readAccess(file.Path)
 		if !allowed {
 			result.SkippedDenied++
 			result.addReason("denied_files")
@@ -129,17 +127,13 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 		if err != nil {
 			return AttackSurfaceResult{}, err
 		}
-		parser := parsers[spec.name]
-		if parser == nil {
-			parser = sitter.NewParser()
-			if err := parser.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
-				parser.Close()
-				return AttackSurfaceResult{}, fmt.Errorf("attack_surface: %s: %w", spec.name, err)
-			}
-			parsers[spec.name] = parser
+		parser, err := acquireSymbolParser(spec)
+		if err != nil {
+			return AttackSurfaceResult{}, fmt.Errorf("attack_surface: %s: %w", spec.name, err)
 		}
 		source := surfaceSource{raw: raw, path: file.Path, role: role.String(), limit: limit, result: &result}
 		source.scan(parser, spec.name)
+		releaseSymbolParser(spec.name, parser)
 	}
 	slices.Sort(result.IncompleteReasons)
 	result.Complete = len(result.IncompleteReasons) == 0
@@ -153,11 +147,11 @@ func (s *Service) loadFileSurface(file workspace.FileEntry, spec langSpec) (cach
 		if err != nil {
 			return cachedFileSurface{}, err
 		}
-		parser := sitter.NewParser()
-		defer parser.Close()
-		if err := parser.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+		parser, err := acquireSymbolParser(spec)
+		if err != nil {
 			return cachedFileSurface{}, fmt.Errorf("attack_surface: %s: %w", spec.name, err)
 		}
+		defer releaseSymbolParser(spec.name, parser)
 		localRes := AttackSurfaceResult{
 			Entrypoints:       []AttackSurfaceEntry{},
 			IncompleteReasons: []string{},

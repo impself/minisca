@@ -64,7 +64,12 @@ class Channel:
 
     def _write(self, message: dict) -> None:
         envelope = {"protocol_version": PROTOCOL_VERSION, **message}
-        line = json.dumps(envelope, ensure_ascii=False) + "\n"
+        try:
+            line = json.dumps(envelope, ensure_ascii=False, allow_nan=False) + "\n"
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError(f"unserializable protocol message: {exc}") from exc
+        if len(line.encode("utf-8")) > MAX_MESSAGE_BYTES:
+            raise ProtocolError("outbound message_too_large")
         with self._write_lock:
             sys.stdout.write(line)
             sys.stdout.flush()

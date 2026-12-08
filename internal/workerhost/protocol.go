@@ -2,6 +2,7 @@ package workerhost
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,9 +47,9 @@ func (h *Host) roundTrip(ctx context.Context, request map[string]any, timeout ti
 	case <-time.After(timeout):
 		h.drop(requestID)
 		return nil, fmt.Errorf("%w: %s after %s", errTimeout, request["type"], timeout)
-	case err := <-h.exited:
+	case <-h.exitedDone:
 		return nil, fmt.Errorf("%w: python exited during %s: %v; stderr: %q",
-			errNotRunning, request["type"], err, h.Stderr())
+			errNotRunning, request["type"], h.exitErr, h.Stderr())
 	}
 }
 
@@ -67,7 +68,14 @@ func (h *Host) dispatch(stdout io.Reader) {
 			RunID           string `json:"run_id"`
 		}
 		line := scanner.Bytes()
-		if json.Unmarshal(line, &head) != nil || head.RequestID == "" {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(line, &head); err != nil {
+			h.fail(fmt.Errorf("%w: invalid json on stdout: %w", errProtocol, err))
+			return
+		}
+		if head.RequestID == "" {
 			continue
 		}
 		// 应答：交付给等待方；请求：交给上行处理器独立执行后写回；
@@ -195,10 +203,6 @@ func (h *Host) fail(err error) {
 	})
 	// 关闭 stdin 触发 Python 退出（失败流程终止）。
 	_ = h.stdin.Close()
-	select {
-	case h.exited <- err:
-	default:
-	}
 }
 
 // register 在写入请求前登记等待通道；dispatch 只交付已登记的应答，

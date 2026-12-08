@@ -212,8 +212,8 @@ func (s *Service) finalizeScanFlowReview(
 	for _, ev := range evRows {
 		total, ok := totalLinesCache[ev.Path]
 		if !ok {
-			if r, rerr := source.Read(ev.Path, 1, 1); rerr == nil {
-				total = r.TotalLines
+			if n, lerr := source.LineCount(ev.Path); lerr == nil {
+				total = n
 			}
 			totalLinesCache[ev.Path] = total
 		}

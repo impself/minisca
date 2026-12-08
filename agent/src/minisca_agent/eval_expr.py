@@ -136,24 +136,51 @@ def _eval_node(node: ast.AST) -> object:
         items = [_eval_node(elt) for elt in node.elts]
         return tuple(items) if isinstance(node, ast.Tuple) else items
     if isinstance(node, ast.Dict):
-        return {_eval_node(k): _eval_node(v) for k, v in zip(node.keys, node.values) if k is not None}
+        out = {}
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                raise EvalError("dict unpacking is not supported")
+            try:
+                out[_eval_node(k)] = _eval_node(v)
+            except TypeError as exc:
+                raise EvalError(f"invalid dict key: {exc}") from exc
+        return out
     if isinstance(node, ast.UnaryOp):
         op = _UNARY_OPS.get(type(node.op))
         if op is None:
             raise EvalError(f"unsupported unary op: {type(node.op).__name__}")
-        return op(_eval_node(node.operand))
+        operand = _eval_node(node.operand)
+        try:
+            return op(operand)
+        except Exception as exc:
+            raise EvalError(f"unary op error: {exc}") from exc
     if isinstance(node, ast.BinOp):
         left, right = _eval_node(node.left), _eval_node(node.right)
         if isinstance(node.op, ast.Pow):
             if isinstance(right, (int, float)) and abs(right) > MAX_POWER_EXP:
                 raise EvalError("exponent exceeds safe bound")
-            return operator.pow(left, right)
+            if isinstance(left, int) and not isinstance(left, bool) and abs(left) > 10**6 and isinstance(right, int) and right > 4:
+                raise EvalError("power base exceeds safe bound")
+            try:
+                return operator.pow(left, right)
+            except Exception as exc:
+                raise EvalError(f"pow error: {exc}") from exc
+        if isinstance(node.op, ast.LShift) and isinstance(right, int) and (right < 0 or right > MAX_POWER_EXP):
+            raise EvalError("shift count exceeds safe bound")
+        if isinstance(node.op, ast.Mult):
+            if isinstance(left, (str, list, tuple)) and isinstance(right, int) and len(left) * max(0, right) > MAX_STR_LEN:
+                raise EvalError("sequence multiplication exceeds safe bound")
+            if isinstance(right, (str, list, tuple)) and isinstance(left, int) and len(right) * max(0, left) > MAX_STR_LEN:
+                raise EvalError("sequence multiplication exceeds safe bound")
         op = _BIN_OPS.get(type(node.op))
         if op is None:
             raise EvalError(f"unsupported binary op: {type(node.op).__name__}")
-        result = op(left, right)
-        if isinstance(result, str) and len(result) > MAX_STR_LEN:
-            raise EvalError("string result exceeds safe bound")
+        try:
+            result = op(left, right)
+        except Exception as exc:
+            raise EvalError(f"binary op error: {exc}") from exc
+        if isinstance(result, (str, list, tuple)) and len(result) > MAX_STR_LEN:
+            raise EvalError("sequence result exceeds safe bound")
         return result
     if isinstance(node, ast.BoolOp):
         if isinstance(node.op, ast.And):
@@ -178,7 +205,11 @@ def _eval_node(node: ast.AST) -> object:
             if fn is None:
                 raise EvalError(f"unsupported compare op: {type(op_node).__name__}")
             right = _eval_node(comp)
-            if not fn(left, right):
+            try:
+                ok = fn(left, right)
+            except Exception as exc:
+                raise EvalError(f"compare error: {exc}") from exc
+            if not ok:
                 return False
             left = right
         return True
@@ -186,12 +217,15 @@ def _eval_node(node: ast.AST) -> object:
         return _eval_node(node.body) if _eval_node(node.test) else _eval_node(node.orelse)
     if isinstance(node, ast.Subscript):
         target = _eval_node(node.value)
-        if isinstance(node.slice, ast.Slice):
-            lo = _eval_node(node.slice.lower) if node.slice.lower is not None else None
-            hi = _eval_node(node.slice.upper) if node.slice.upper is not None else None
-            st = _eval_node(node.slice.step) if node.slice.step is not None else None
-            return target[slice(lo, hi, st)]
-        return target[_eval_node(node.slice)]
+        try:
+            if isinstance(node.slice, ast.Slice):
+                lo = _eval_node(node.slice.lower) if node.slice.lower is not None else None
+                hi = _eval_node(node.slice.upper) if node.slice.upper is not None else None
+                st = _eval_node(node.slice.step) if node.slice.step is not None else None
+                return target[slice(lo, hi, st)]
+            return target[_eval_node(node.slice)]
+        except Exception as exc:
+            raise EvalError(f"subscript error: {exc}") from exc
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name) or node.keywords:
             raise EvalError("only direct pure function calls without keyword args are allowed")

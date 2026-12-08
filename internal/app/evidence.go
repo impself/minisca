@@ -1,19 +1,14 @@
 package app
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 )
 
 // ErrEvidenceUnavailable 表示证据不可查：编号不存在或与该会话快照不匹配。
@@ -47,30 +42,17 @@ func (s *Service) EvidenceDetail(ctx context.Context, taskID, runID, evidenceID 
 		return store.Evidence{}, nil, 0, err
 	}
 	defer root.Close()
-	f, err := root.Open(ev.Path)
+	raw, err := tools.ReadVerifiedUTF8FromRoot(root, ev.Path, ev.ContentSHA256)
 	if err != nil {
-		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s", ErrEvidenceDrift, ev.Path)
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(f)
-	if err != nil {
+		if errors.Is(err, tools.ErrNotText) {
+			return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s 不是文本", ErrEvidenceDrift, ev.Path)
+		}
+		if errors.Is(err, tools.ErrContentChanged) || os.IsNotExist(err) {
+			return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s", ErrEvidenceDrift, ev.Path)
+		}
 		return store.Evidence{}, nil, 0, err
 	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != ev.ContentSHA256 {
-		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s", ErrEvidenceDrift, ev.Path)
-	}
-	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s 不是文本", ErrEvidenceDrift, ev.Path)
-	}
-	text := strings.TrimSuffix(string(raw), "\n")
-	var all []string
-	if text != "" {
-		all = strings.Split(text, "\n")
-		for i, line := range all {
-			all[i] = strings.TrimSuffix(line, "\r")
-		}
-	}
+	all := tools.SplitLines(string(raw))
 	if ev.StartLine < 1 || ev.EndLine > len(all) {
 		return store.Evidence{}, nil, 0, fmt.Errorf("%w: %s 行区间失效", ErrEvidenceDrift, ev.Path)
 	}

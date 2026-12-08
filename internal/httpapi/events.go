@@ -40,52 +40,86 @@ func (a api) scanEvents(c *gin.Context) {
 	defer unsubEvents()
 	initialThinking, thinkingCh, unsubThinking := a.svc.SubscribeLiveThinking(id)
 	defer unsubThinking()
-	// 先回放已提交的历史事件，再发送实时进度快照：刷新正在续审的会话时，
-	// 历史里旧运行的终态事件不得清掉进行中运行的实时进度。回放循环推高
-	// after 直到取空，之后的事件推送只会看到实时产生的新事件。
-	flushPending := func() bool {
-		for {
-			events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
-			if err != nil {
-				log.Printf("sse: query events of %s after %d: %v", id, after, err)
-				return false
-			}
-			if len(events) == 0 {
-				return true
-			}
-			for _, e := range events {
-				if err := writeSSE(c, e); err != nil {
-					return false
+
+	a.streamSSE(c, sseFeed{
+		after:  after,
+		notify: notifyCh,
+		flush: func(after int64) (int64, bool) {
+			for {
+				events, err := a.svc.Store.ListScanEvents(ctx, id, after, sseBatchLimit)
+				if err != nil {
+					log.Printf("sse: query events of %s after %d: %v", id, after, err)
+					return after, false
 				}
-				after = e.Seq
+				if len(events) == 0 {
+					return after, true
+				}
+				for _, e := range events {
+					if err := writeSSE(c, e); err != nil {
+						return after, false
+					}
+					after = e.Seq
+				}
+				c.Writer.Flush()
+				if len(events) < sseBatchLimit {
+					return after, true
+				}
+			}
+		},
+		// 回放历史事件后再补发实时进度快照：刷新正在续审的会话时，历史里旧运行
+		// 的终态事件不得清掉进行中运行的实时进度。
+		onOpen: func(after int64) (int64, bool) {
+			if initialThinking == nil {
+				return after, true
+			}
+			if err := writeLiveThinkingSSE(c, *initialThinking); err != nil {
+				return after, false
 			}
 			c.Writer.Flush()
-			if len(events) < sseBatchLimit {
-				return true
-			}
-		}
-	}
-	if !flushPending() {
+			return after, true
+		},
+		thinking:   thinkingCh,
+		onThinking: func(ev app.LiveThinkingEvent) error { return writeLiveThinkingSSE(c, ev) },
+	})
+}
+
+// sseFeed 描述一次 SSE 连接：起始游标、持久事件回放与唤醒通道，以及可选的开场
+// 补发与实时思考源。flush 与 onOpen 返回新游标；ok 为 false 表示连接应结束。
+type sseFeed struct {
+	after      int64
+	notify     <-chan struct{}
+	flush      func(after int64) (int64, bool)
+	onOpen     func(after int64) (int64, bool)
+	thinking   <-chan app.LiveThinkingEvent
+	onThinking func(app.LiveThinkingEvent) error
+}
+
+// streamSSE 运行一次 SSE 连接的主循环：首次回放、可选开场补发、心跳、NOTIFY
+// 唤醒与兜底轮询。客户端断开、写出失败或回放失败时返回。
+func (a api) streamSSE(c *gin.Context, f sseFeed) {
+	after := f.after
+	var ok bool
+	if after, ok = f.flush(after); !ok {
 		return
 	}
-	if initialThinking != nil {
-		if err := writeLiveThinkingSSE(c, *initialThinking); err != nil {
+	if f.onOpen != nil {
+		if after, ok = f.onOpen(after); !ok {
 			return
 		}
-		c.Writer.Flush()
 	}
 
+	ctx := c.Request.Context()
 	poll := time.NewTicker(a.ssePoll)
 	defer poll.Stop()
 	heartbeat := time.NewTicker(a.sseHeartbeat)
 	defer heartbeat.Stop()
-
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case live := <-thinkingCh:
-			if err := writeLiveThinkingSSE(c, live); err != nil {
+		// thinking 为 nil 时此分支永不就绪，没有实时进度的流不受影响。
+		case ev := <-f.thinking:
+			if f.onThinking(ev) != nil {
 				return
 			}
 			c.Writer.Flush()
@@ -94,12 +128,12 @@ func (a api) scanEvents(c *gin.Context) {
 				return
 			}
 			c.Writer.Flush()
-		case <-notifyCh:
-			if !flushPending() {
+		case <-f.notify:
+			if after, ok = f.flush(after); !ok {
 				return
 			}
 		case <-poll.C:
-			if !flushPending() {
+			if after, ok = f.flush(after); !ok {
 				return
 			}
 		}
@@ -144,6 +178,20 @@ func openSSEFeed(c *gin.Context) {
 	c.Writer.Flush()
 }
 
+// writeSSEFrame 写一条 SSE 帧；id 为空时不写 id 行，瞬时事件因此不占用 Last-Event-ID 游标。
+func writeSSEFrame(c *gin.Context, id, event string, data []byte) error {
+	if id != "" {
+		if _, err := c.Writer.WriteString("id: " + id + "\n"); err != nil {
+			return err
+		}
+	}
+	if _, err := c.Writer.WriteString("event: " + event + "\n"); err != nil {
+		return err
+	}
+	_, err := c.Writer.WriteString("data: " + string(data) + "\n\n")
+	return err
+}
+
 func writeSSE(c *gin.Context, e store.Event) error {
 	payload := e.Payload
 	if e.Type == "run.round" && bytes.Contains(payload, []byte("reasoning")) {
@@ -168,16 +216,7 @@ func writeSSE(c *gin.Context, e store.Event) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.Writer.WriteString("id: " + strconv.FormatInt(e.Seq, 10) + "\n"); err != nil {
-		return err
-	}
-	if _, err := c.Writer.WriteString("event: " + e.Type + "\n"); err != nil {
-		return err
-	}
-	if _, err := c.Writer.WriteString("data: " + string(data) + "\n\n"); err != nil {
-		return err
-	}
-	return nil
+	return writeSSEFrame(c, strconv.FormatInt(e.Seq, 10), e.Type, data)
 }
 
 // writeLiveThinkingSSE 推送瞬时模型思考增量：不写 id 行，不影响已提交事件的 Last-Event-ID 游标。
@@ -186,11 +225,5 @@ func writeLiveThinkingSSE(c *gin.Context, ev app.LiveThinkingEvent) error {
 	if err != nil {
 		return err
 	}
-	if _, err := c.Writer.WriteString("event: run.thinking\n"); err != nil {
-		return err
-	}
-	if _, err := c.Writer.WriteString("data: " + string(data) + "\n\n"); err != nil {
-		return err
-	}
-	return nil
+	return writeSSEFrame(c, "", "run.thinking", data)
 }

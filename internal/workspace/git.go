@@ -289,7 +289,16 @@ func runGit(ctx context.Context, gitBin string, args ...string) (string, error) 
 			msg = err.Error()
 		}
 		if len(msg) > 400 {
-			msg = msg[:400]
+			cut := 400
+			for cut > 0 && !utf8.RuneStart(msg[cut]) {
+				cut--
+			}
+			if cut > 0 {
+				if r, sz := utf8.DecodeRuneInString(msg[cut:]); r != utf8.RuneError && cut+sz <= 400 {
+					cut += sz
+				}
+			}
+			msg = msg[:cut]
 		}
 		return "", errors.New(msg)
 	}

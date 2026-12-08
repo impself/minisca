@@ -94,30 +94,11 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
-		evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
-			SnapshotDigest: snapshotDigest,
-			Path:           result.Path,
-			StartLine:      result.Start,
-			EndLine:        result.End,
-			ContentSHA256:  result.SHA256,
-			Role:           rawString(msg, "role"),
-			WorkID:         rawString(msg, "work_id"),
-		})
+		res, err := s.buildReadToolResult(ctx, runID, snapshotDigest, msg, sourceState, "read_symbol", result)
 		if err != nil {
 			return failResult(err.Error())
 		}
-		if sourceState != nil {
-			sourceState.coverage.Record(result.Path, result.Start, result.End, result.TotalLines)
-		}
-		res := map[string]any{
-			"type": "tool.result", "ok": true, "tool": "read_symbol",
-			"symbol": target.Symbol, "path": result.Path,
-			"start": result.Start, "end": result.End,
-			"total_lines": result.TotalLines, "sha256": result.SHA256,
-			"lines": result.Lines, "truncated": result.Truncated,
-			"continue_line": result.ContinueLine, "role": result.Role.String(),
-			"evidence_id": evidenceID,
-		}
+		res["symbol"] = target.Symbol
 		if len(found.Items) > 1 {
 			res["other_definitions"] = found.Items[1:]
 		}
@@ -144,29 +125,11 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		if err != nil {
 			return failResult(err.Error())
 		}
-		// role/work_id 是读取归属（planner/worker/verifier 及其工作项），
-		// 供「双方独立确认」核对取证来自独立复核会话。
-		evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
-			SnapshotDigest: snapshotDigest,
-			Path:           result.Path,
-			StartLine:      result.Start,
-			EndLine:        result.End,
-			ContentSHA256:  result.SHA256,
-			Role:           rawString(msg, "role"),
-			WorkID:         rawString(msg, "work_id"),
-		})
+		res, err := s.buildReadToolResult(ctx, runID, snapshotDigest, msg, sourceState, "read", result)
 		if err != nil {
 			return failResult(err.Error())
 		}
-		if sourceState != nil {
-			sourceState.coverage.Record(result.Path, result.Start, result.End, result.TotalLines)
-		}
-		return map[string]any{"type": "tool.result", "ok": true, "tool": "read",
-			"path": result.Path, "start": result.Start, "end": result.End,
-			"total_lines": result.TotalLines, "sha256": result.SHA256,
-			"lines": result.Lines, "truncated": result.Truncated,
-			"continue_line": result.ContinueLine, "role": result.Role.String(),
-			"evidence_id": evidenceID}
+		return res
 	case "symbols":
 		var params struct {
 			Path   string `json:"path"`
@@ -283,4 +246,46 @@ func (s *Service) handleSkillRead(ctx context.Context, runID string, msg map[str
 		"read_only":   true,
 		"lines":       slice,
 	}
+}
+
+func (s *Service) buildReadToolResult(
+	ctx context.Context,
+	runID, snapshotDigest string,
+	msg map[string]jsonv1.RawMessage,
+	sourceState *runSourceState,
+	toolName string,
+	result tools.ReadResult,
+) (map[string]any, error) {
+	// role/work_id 是读取归属（planner/worker/verifier 及其工作项），
+	// 供「双方独立确认」核对取证来自独立复核会话。
+	evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
+		SnapshotDigest: snapshotDigest,
+		Path:           result.Path,
+		StartLine:      result.Start,
+		EndLine:        result.End,
+		ContentSHA256:  result.SHA256,
+		Role:           rawString(msg, "role"),
+		WorkID:         rawString(msg, "work_id"),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if sourceState != nil {
+		sourceState.coverage.Record(result.Path, result.Start, result.End, result.TotalLines)
+	}
+	return map[string]any{
+		"type":          "tool.result",
+		"ok":            true,
+		"tool":          toolName,
+		"path":          result.Path,
+		"start":         result.Start,
+		"end":           result.End,
+		"total_lines":   result.TotalLines,
+		"sha256":        result.SHA256,
+		"lines":         result.Lines,
+		"truncated":     result.Truncated,
+		"continue_line": result.ContinueLine,
+		"role":          result.Role.String(),
+		"evidence_id":   evidenceID,
+	}, nil
 }

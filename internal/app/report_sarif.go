@@ -488,7 +488,7 @@ func sanitizeSarifAttackChains(chains []reportAttackChain, candCount int) []repo
 			}
 			valid = append(valid, idx)
 		}
-		if len(valid) == 0 {
+		if len(valid) < 2 {
 			continue
 		}
 		ch.CandidateIndices = valid

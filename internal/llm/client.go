@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/config"
 )
@@ -578,10 +579,19 @@ func (c *Client) applyGatewayHeaders(req *http.Request) {
 	req.Header.Set("X-Minisca-Static-Upstream", "1")
 }
 
-// truncate 截断非 JSON 的错误响应体（如 502 的 HTML 错误页），别灌满日志。
+// truncate 截断非 JSON 的错误响应体（如 502 的 HTML 错误页），按 UTF-8 字符边界截断避免半个汉字。
 func truncate(b []byte, n int) string {
-	if len(b) > n {
-		return string(b[:n]) + "..."
+	if len(b) <= n {
+		return string(b)
 	}
-	return string(b)
+	cut := n
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	if cut > 0 {
+		if r, sz := utf8.DecodeRune(b[cut:]); r != utf8.RuneError && cut+sz <= n {
+			cut += sz
+		}
+	}
+	return string(b[:cut]) + "..."
 }

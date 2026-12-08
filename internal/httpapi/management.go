@@ -293,3 +293,13 @@ func (a api) deleteModelProfile(c *gin.Context) {
 	}
 	respondJSON(c, http.StatusOK, gin.H{"ok": true})
 }
+
+// registerModelProfileRoutes 注册模型配置路由。
+func (a api) registerModelProfileRoutes(r gin.IRoutes) {
+	r.GET("/api/model-profiles", a.listModelProfiles)
+	r.POST("/api/model-profiles", limitBody(smallJSONBodyBytes), a.createModelProfile)
+	r.POST("/api/model-profiles/test", limitBody(smallJSONBodyBytes), a.testModelConnection)
+	r.PUT("/api/model-profiles/:id", limitBody(smallJSONBodyBytes), a.updateModelProfile)
+	r.POST("/api/model-profiles/:id/activate", a.activateModelProfile)
+	r.DELETE("/api/model-profiles/:id", a.deleteModelProfile)
+}

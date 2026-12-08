@@ -22,7 +22,18 @@ import (
 var (
 	semgrepVersionMu    sync.Mutex
 	semgrepVersionCache = map[string]string{}
+
+	semgrepRulesMu    sync.Mutex
+	semgrepRulesCache = map[string]cachedSemgrepRules{}
 )
+
+type cachedSemgrepRules struct {
+	fingerprint string
+	files       []string
+	digest      string
+	rules       []SemgrepRuleMeta
+	languages   []string
+}
 
 // InspectSemgrep 检查本地 Semgrep CLI 可用性，并实时解析规则目录中的全部 YAML 规则元信息。
 func InspectSemgrep(ctx context.Context, opts SemgrepOptions) SemgrepInventory {
@@ -48,20 +59,15 @@ func InspectSemgrep(ctx context.Context, opts SemgrepOptions) SemgrepInventory {
 	if err != nil {
 		errs = append(errs, "本地规则目录不可用")
 	} else {
-		ruleFiles, digest, cerr := collectSemgrepRuleFiles(rulesDir)
-		if cerr != nil {
-			errs = append(errs, cerr.Error())
+		ruleFiles, digest, parsed, langs, rerr := loadCachedSemgrepRules(rulesDir)
+		if rerr != nil {
+			errs = append(errs, rerr.Error())
 		} else {
 			inv.RulesDigest = digest
 			inv.RuleFilesCount = len(ruleFiles)
-			parsed, langs, perr := parseSemgrepRuleFiles(rulesDir, ruleFiles)
-			if perr != nil {
-				errs = append(errs, perr.Error())
-			} else {
-				inv.Rules = parsed
-				inv.RuleCount = len(parsed)
-				inv.Languages = langs
-			}
+			inv.Rules = parsed
+			inv.RuleCount = len(parsed)
+			inv.Languages = langs
 		}
 	}
 
@@ -81,7 +87,65 @@ func InspectSemgrep(ctx context.Context, opts SemgrepOptions) SemgrepInventory {
 	return inv
 }
 
-func parseSemgrepRuleFiles(rulesDir string, ruleFiles []string) ([]SemgrepRuleMeta, []string, error) {
+func loadCachedSemgrepRules(dir string) ([]string, string, []SemgrepRuleMeta, []string, error) {
+	type fileEntry struct {
+		rel  string
+		full string
+		sig  string
+	}
+	var entries []fileEntry
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if path != dir && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext == ".yaml" || ext == ".yml" {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
+				return err
+			}
+			info, ierr := d.Info()
+			if ierr != nil {
+				return ierr
+			}
+			entries = append(entries, fileEntry{
+				rel:  filepath.ToSlash(rel),
+				full: path,
+				sig:  fmt.Sprintf("%d:%d", info.Size(), info.ModTime().UnixNano()),
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, "", nil, nil, fmt.Errorf("读取规则目录失败: %w", err)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].rel < entries[j].rel })
+	if len(entries) == 0 {
+		return nil, "", nil, nil, fmt.Errorf("规则目录 %s 中无 YAML 规则文件", dir)
+	}
+
+	var fp strings.Builder
+	for _, e := range entries {
+		fp.WriteString(e.rel)
+		fp.WriteByte('|')
+		fp.WriteString(e.sig)
+		fp.WriteByte('\n')
+	}
+	fingerprint := fp.String()
+
+	semgrepRulesMu.Lock()
+	cached, ok := semgrepRulesCache[dir]
+	semgrepRulesMu.Unlock()
+	if ok && cached.fingerprint == fingerprint {
+		return cached.files, cached.digest, cached.rules, cached.languages, nil
+	}
+
 	type yamlRule struct {
 		ID        string         `yaml:"id"`
 		Languages []string       `yaml:"languages"`
@@ -93,22 +157,23 @@ func parseSemgrepRuleFiles(rulesDir string, ruleFiles []string) ([]SemgrepRuleMe
 		Rules []yamlRule `yaml:"rules"`
 	}
 
+	paths := make([]string, 0, len(entries))
+	h := sha256.New()
 	out := make([]SemgrepRuleMeta, 0)
 	langSet := map[string]struct{}{}
-	for _, rf := range ruleFiles {
-		data, err := os.ReadFile(rf)
+	for _, e := range entries {
+		data, err := os.ReadFile(e.full)
 		if err != nil {
-			return nil, nil, err
+			return nil, "", nil, nil, err
 		}
+		h.Write([]byte(e.rel))
+		h.Write(data)
+		paths = append(paths, e.full)
+
 		var doc yamlDoc
 		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return nil, nil, fmt.Errorf("解析规则 %s 失败: %w", filepath.Base(rf), err)
+			return nil, "", nil, nil, fmt.Errorf("解析规则 %s 失败: %w", filepath.Base(e.full), err)
 		}
-		rel, err := filepath.Rel(rulesDir, rf)
-		if err != nil {
-			rel = filepath.Base(rf)
-		}
-		rel = filepath.ToSlash(rel)
 		for _, r := range doc.Rules {
 			if strings.TrimSpace(r.ID) == "" {
 				continue
@@ -124,7 +189,7 @@ func parseSemgrepRuleFiles(rulesDir string, ruleFiles []string) ([]SemgrepRuleMe
 			}
 			out = append(out, SemgrepRuleMeta{
 				ID:        strings.TrimSpace(r.ID),
-				File:      rel,
+				File:      e.rel,
 				Languages: langs,
 				Severity:  strings.ToUpper(strings.TrimSpace(r.Severity)),
 				CWE:       extractSemgrepCWE(r.Metadata),
@@ -132,12 +197,28 @@ func parseSemgrepRuleFiles(rulesDir string, ruleFiles []string) ([]SemgrepRuleMe
 			})
 		}
 	}
+	digest := hex.EncodeToString(h.Sum(nil))
 	allLangs := make([]string, 0, len(langSet))
 	for l := range langSet {
 		allLangs = append(allLangs, l)
 	}
 	sort.Strings(allLangs)
-	return out, allLangs, nil
+
+	semgrepRulesMu.Lock()
+	semgrepRulesCache[dir] = cachedSemgrepRules{
+		fingerprint: fingerprint,
+		files:       paths,
+		digest:      digest,
+		rules:       out,
+		languages:   allLangs,
+	}
+	semgrepRulesMu.Unlock()
+	return paths, digest, out, allLangs, nil
+}
+
+func collectSemgrepRuleFiles(dir string) ([]string, string, error) {
+	paths, digest, _, _, err := loadCachedSemgrepRules(dir)
+	return paths, digest, err
 }
 
 func extractSemgrepCWE(meta map[string]any) string {
@@ -258,48 +339,4 @@ func resolveSemgrepRulesDir(custom string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("semgrep 规则目录不可用: %v", candidates)
-}
-
-func collectSemgrepRuleFiles(dir string) ([]string, string, error) {
-	var rels []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() {
-			if path != dir && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		ext := strings.ToLower(filepath.Ext(d.Name()))
-		if ext == ".yaml" || ext == ".yml" {
-			rel, err := filepath.Rel(dir, path)
-			if err != nil {
-				return err
-			}
-			rels = append(rels, filepath.ToSlash(rel))
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, "", fmt.Errorf("读取规则目录失败: %w", err)
-	}
-	sort.Strings(rels)
-	if len(rels) == 0 {
-		return nil, "", fmt.Errorf("规则目录 %s 中无 YAML 规则文件", dir)
-	}
-	paths := make([]string, 0, len(rels))
-	h := sha256.New()
-	for _, rel := range rels {
-		full := filepath.Join(dir, filepath.FromSlash(rel))
-		data, err := os.ReadFile(full)
-		if err != nil {
-			return nil, "", err
-		}
-		h.Write([]byte(rel))
-		h.Write(data)
-		paths = append(paths, full)
-	}
-	return paths, hex.EncodeToString(h.Sum(nil)), nil
 }

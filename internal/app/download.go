@@ -13,35 +13,30 @@ func (s *Service) ReportDownload(ctx context.Context, scanID, runID, format stri
 	if _, err := s.Store.RunReportForScan(ctx, scanID, runID); err != nil {
 		return nil, "", "", err
 	}
-	base := "minisca-run-" + runID[:8]
+	switch format {
+	case "json", "md", "sarif":
+	default:
+		return nil, "", "", fmt.Errorf("unknown download format %q", format)
+	}
+	export, err := s.Store.ReviewExportJSON(ctx, runID)
+	if err != nil {
+		return nil, "", "", err
+	}
+	base := "minisca-run-" + runID[:min(8, len(runID))]
 	switch format {
 	case "json":
-		out, err := s.Store.ReviewExportJSON(ctx, runID)
-		if err != nil {
-			return nil, "", "", err
-		}
-		return []byte(out), base + ".json", "application/json; charset=utf-8", nil
+		return []byte(export), base + ".json", "application/json; charset=utf-8", nil
 	case "md":
-		export, err := s.Store.ReviewExportJSON(ctx, runID)
-		if err != nil {
-			return nil, "", "", err
-		}
 		md, err := renderReportMarkdown([]byte(export))
 		if err != nil {
 			return nil, "", "", err
 		}
 		return md, base + ".md", "text/markdown; charset=utf-8", nil
-	case "sarif":
-		export, err := s.Store.ReviewExportJSON(ctx, runID)
-		if err != nil {
-			return nil, "", "", err
-		}
+	default:
 		sarif, err := renderReportSARIF([]byte(export))
 		if err != nil {
 			return nil, "", "", err
 		}
 		return sarif, base + ".sarif", "application/sarif+json; charset=utf-8", nil
-	default:
-		return nil, "", "", fmt.Errorf("unknown download format %q", format)
 	}
 }

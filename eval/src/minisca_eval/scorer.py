@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 DEFAULT_LINE_TOLERANCE = 4
+_BASENAME_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
 
 def normalize_rel_path(raw: str) -> str:
@@ -22,8 +23,11 @@ def _extract_locations(item: dict) -> list[tuple[str, int, int]]:
         path = normalize_rel_path(str(path_raw))
         if not path:
             return
-        start = int(start_raw or 0)
-        end = int(end_raw or start)
+        try:
+            start = int(start_raw or 0)
+            end = int(end_raw or start)
+        except (TypeError, ValueError):
+            return
         key = (path, start, end)
         if key not in seen:
             seen.add(key)
@@ -253,8 +257,13 @@ def _item_covers_cross_file(
             covered += 1
             continue
         base = Path(rp).name
-        if base and base_counts.get(base) == 1 and re.search(rf"(?<![\w/.-]){re.escape(base)}(?![\w.-])", combined):
-            covered += 1
+        if base and base_counts.get(base) == 1:
+            pat = _BASENAME_RE_CACHE.get(base)
+            if pat is None:
+                pat = re.compile(rf"(?<![\w/.-]){re.escape(base)}(?![\w.-])")
+                _BASENAME_RE_CACHE[base] = pat
+            if pat.search(combined):
+                covered += 1
     return covered >= 2
 
 

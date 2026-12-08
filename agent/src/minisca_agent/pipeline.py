@@ -231,9 +231,9 @@ class ScanPipeline:
                 "stage.result",
                 ok=True,
                 stage="plan",
-                handoffs=[p.to_dict() for p in packets],
-                early_report=early_report,
-                business_profile=business_profile,
+                handoffs=_strip_nul([p.to_dict() for p in packets]),
+                early_report=_strip_nul(early_report),
+                business_profile=_strip_nul(business_profile),
             )
         except protocol.ProtocolError as exc:
             self._channel.reply(message, "stage.result", ok=False, stage="plan", error=str(exc))
@@ -284,8 +284,8 @@ class ScanPipeline:
                 ok=True,
                 stage="investigate",
                 work_id=work_id,
-                report=report,
-                spawned_subtasks=worker.spawned_subtasks(),
+                report=_strip_nul(report),
+                spawned_subtasks=_strip_nul(worker.spawned_subtasks()),
             )
         except protocol.ProtocolError as exc:
             self._channel.reply(message, "stage.result", ok=False, stage="investigate", error=str(exc))
@@ -302,10 +302,17 @@ class ScanPipeline:
         if isinstance(payload.get("items"), list) and payload.get("file_path"):
             raw_items = payload["items"]
             batch_items: list[tuple[str, dict]] = []
+            used_cids: set[str] = set()
             for entry in raw_items:
                 if not isinstance(entry, dict) or not isinstance(entry.get("target_location"), dict):
                     continue
-                cid = str(entry.get("candidate_id") or f"C{len(batch_items) + 1}")
+                cid = str(entry.get("candidate_id") or "").strip()
+                if not cid or cid in used_cids:
+                    seq = len(batch_items) + 1
+                    while f"C{seq}" in used_cids:
+                        seq += 1
+                    cid = f"C{seq}"
+                used_cids.add(cid)
                 batch_items.append((cid, entry))
             if not batch_items:
                 self._channel.reply(message, "stage.result", ok=False, stage="verify",
@@ -332,7 +339,7 @@ class ScanPipeline:
                     ok=True,
                     stage="verify",
                     batch=True,
-                    verdicts=verdicts,
+                    verdicts=_strip_nul(verdicts),
                     stop_reason=stop_reason,
                 )
             except protocol.ProtocolError as exc:
@@ -360,7 +367,7 @@ class ScanPipeline:
                 "stage.result",
                 ok=True,
                 stage="verify",
-                verdict=verdict,
+                verdict=_strip_nul(verdict),
                 stop_reason=stop_reason,
             )
         except protocol.ProtocolError as exc:
@@ -389,7 +396,7 @@ class ScanPipeline:
                 "stage.result",
                 ok=True,
                 stage="arbitrate",
-                arbitration=arbitration,
+                arbitration=_strip_nul(arbitration),
                 stop_reason=stop_reason,
             )
         except protocol.ProtocolError as exc:
@@ -746,7 +753,7 @@ class ScanPipeline:
         protocol.log("report ready, saving checkpoint v2")
         checkpoint_state = _strip_nul(fit_checkpoint_state({
             "goal": goal,
-            **({"business_context_sha256": business_context["sha256"]} if business_context else {}),
+            **({"business_context_sha256": business_context.get("sha256", "")} if business_context.get("sha256") else {}),
             "pipeline_mode": mode,
             "stage": stage,
             "handoffs": handoffs,
@@ -794,26 +801,12 @@ def _exact_candidate_key(item: dict) -> str:
 def _merge_candidate_pair(primary: dict, extra: dict) -> dict:
     """合并完全重复候选的取证引用与来源编号。"""
     base, other = (primary, extra) if len(str(primary.get("description") or "")) >= len(str(extra.get("description") or "")) else (extra, primary)
-    merged = dict(base)
-    refs = list(base.get("refs") or [])
-    for r in other.get("refs") or []:
-        if isinstance(r, dict) and r not in refs:
-            refs.append(r)
-    if refs:
-        merged["refs"] = refs
-    rule_ids = list(base.get("rule_ids") or [])
-    for rid in other.get("rule_ids") or []:
-        if isinstance(rid, str) and rid and rid not in rule_ids:
-            rule_ids.append(rid)
-    if rule_ids:
-        merged["rule_ids"] = rule_ids
-    sources: list[str] = []
-    for sid in (primary.get("source_id"), *(primary.get("merged_from") or []), extra.get("source_id"), *(extra.get("merged_from") or [])):
-        if isinstance(sid, str) and sid and sid not in sources:
-            sources.append(sid)
-    if len(sources) > 1:
-        merged["merged_from"] = sources
-    return merged
+    return synthesizer.merge_candidate_evidence(
+        base,
+        other,
+        require_multiple_sources=True,
+        source_order=(primary, extra),
+    )
 
 
 def _merge_worker_reports(results: list[tuple[str, dict, dict]]) -> dict:

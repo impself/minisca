@@ -1,5 +1,6 @@
 """上下文选择器：按模型 Token 上限与优先级组织调查材料并生成省略清单。"""
 
+import bisect
 import json
 import re
 from math import ceil
@@ -23,9 +24,11 @@ def estimate_tokens(text: str) -> int:
     """离线确定性 Token 估算：ASCII 按 4 chars/token，非 ASCII 按 1 token/char 保守计。"""
     if not text:
         return 0
-    ascii_chars = sum(1 for ch in text if ord(ch) < 128)
+    if text.isascii():
+        return (len(text) + 3) >> 2
+    ascii_chars = len(text.encode("ascii", "ignore"))
     non_ascii_chars = len(text) - ascii_chars
-    return ceil(ascii_chars / 4) + non_ascii_chars
+    return ((ascii_chars + 3) >> 2) + non_ascii_chars
 
 
 def merge_read_spans(
@@ -109,19 +112,42 @@ def _read_entry_span(entry: str) -> dict | None:
     }
 
 
+def _merge_intervals(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """将若干闭区间合并为有序互不重叠区间列表。"""
+    if not ranges:
+        return []
+    ordered = sorted(ranges)
+    out = [ordered[0]]
+    for s, e in ordered[1:]:
+        ps, pe = out[-1]
+        if s <= pe + 1:
+            out[-1] = (ps, max(pe, e))
+        else:
+            out.append((s, e))
+    return out
+
+
 def _kept_segments(start: int, end: int, later_ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """行区间 start..end 减去后续读取已覆盖的行，返回连续保留段。"""
+    """行区间 start..end 减去后续读取已覆盖的行，返回连续保留段（O(R log R) 区间差）。"""
+    if start > end:
+        return []
+    merged = _merge_intervals(later_ranges)
+    if not merged:
+        return [(start, end)]
     segments: list[tuple[int, int]] = []
-    seg_start = None
-    for line in range(start, end + 1):
-        if any(s <= line <= e for s, e in later_ranges):
-            if seg_start is not None:
-                segments.append((seg_start, line - 1))
-                seg_start = None
-        elif seg_start is None:
-            seg_start = line
-    if seg_start is not None:
-        segments.append((seg_start, end))
+    cur = start
+    for s, e in merged:
+        if e < cur:
+            continue
+        if s > end:
+            break
+        if cur < s:
+            segments.append((cur, s - 1))
+        cur = max(cur, e + 1)
+        if cur > end:
+            break
+    if cur <= end:
+        segments.append((cur, end))
     return segments
 
 
@@ -143,7 +169,14 @@ def _clip_read_entry(entry: str, later_ranges: list[tuple[int, int]]) -> str | N
             tail.append(line)
     if not body:
         return entry
-    kept = [(n, text) for n, text in body if not any(s <= n <= e for s, e in later_ranges)]
+    merged = _merge_intervals(later_ranges)
+    starts = [s for s, _ in merged]
+
+    def covered(n: int) -> bool:
+        idx = bisect.bisect_right(starts, n) - 1
+        return idx >= 0 and n <= merged[idx][1]
+
+    kept = [(n, text) for n, text in body if not covered(n)]
     if not kept:
         return None
     if len(kept) == len(body):
@@ -154,19 +187,32 @@ def _clip_read_entry(entry: str, later_ranges: list[tuple[int, int]]) -> str | N
 
 
 def _truncate_to_budget(text: str, token_budget: int, byte_limit: int) -> str:
-    """最终兜底：估算超预算时按前缀截断，保证组装结果必有界。"""
-    if len(text.encode("utf-8")) > byte_limit:
-        text = text.encode("utf-8")[:max(0, byte_limit - 96)].decode("utf-8", errors="ignore")
+    """最终兜底：估算超预算时按前缀截断，保证组装结果严格不超过 byte_limit 与 token_budget。"""
+    suffix = "\n（材料因预算上限硬截断，未展示部分请按需 read 回看）"
+    suffix_bytes = len(suffix.encode("utf-8"))
+    suffix_tokens = estimate_tokens(suffix)
+    raw = text.encode("utf-8")
+    if len(raw) <= byte_limit and estimate_tokens(text) <= token_budget:
+        return text
+    if byte_limit <= suffix_bytes or token_budget <= suffix_tokens:
+        # 极小预算兜底：直接截断到严格预算内，绝不因后缀反而溢出。
+        cut = raw[:max(0, byte_limit)].decode("utf-8", errors="ignore")
+        while cut and estimate_tokens(cut) > max(0, token_budget):
+            cut = cut[:len(cut) // 2]
+        return cut
+    if len(raw) > byte_limit:
+        text = raw[:byte_limit - suffix_bytes].decode("utf-8", errors="ignore")
     if estimate_tokens(text) <= token_budget:
         return text
+    target_tokens = max(0, token_budget - suffix_tokens)
     lo, hi = 0, len(text)  # 不变量：[:lo] 可容纳，[:hi] 超限
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if estimate_tokens(text[:mid]) <= token_budget - 32:
+        if estimate_tokens(text[:mid]) <= target_tokens:
             lo = mid
         else:
             hi = mid - 1
-    return text[:lo] + "\n（材料因预算上限硬截断，未展示部分请按需 read 回看）"
+    return text[:lo] + suffix
 
 
 def _build_head(
@@ -247,18 +293,15 @@ def _select_entries(
     返回 (indexed, entry_spans, kept_indices, entry_text, omitted_refs, later_ranges)。
     """
     indexed: list[tuple[int, int, str, str]] = []
+    entry_spans: dict[int, dict] = {}
     for idx, entry in enumerate(log_entries):
         if not entry:
             continue
         prio, group = _classify_entry(entry)
         indexed.append((idx, prio, group, entry))
-
-    entry_spans: dict[int, dict] = {}
-    for idx, entry in enumerate(log_entries):
-        if entry:
-            span = _read_entry_span(entry)
-            if span:
-                entry_spans[idx] = span
+        span = _read_entry_span(entry)
+        if span:
+            entry_spans[idx] = span
 
     # 组别优先级越低数值越小优先保留；同组越新（idx 越大）越优先。
     # read 条目在同一组内天然按从新到旧遍历：先基于已保留的后续读取裁剪交叠行，

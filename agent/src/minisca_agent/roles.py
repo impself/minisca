@@ -7,7 +7,7 @@ import re
 import threading
 
 from . import cwe_playbooks, harness, protocol, tool_schemas
-from .base_agent import MAX_CONSECUTIVE_FORMAT_ERRORS, PAUSE_REASONS, BaseAgent, parse_decision
+from .base_agent import MAX_CONSECUTIVE_FORMAT_ERRORS, PAUSE_REASONS, BaseAgent, _norm_path, parse_decision
 
 MAX_PLAN_WORK_ITEMS = 12
 
@@ -62,6 +62,133 @@ class HandoffPacket:
         }
 
 
+def _extract_target_and_related(
+    item: dict,
+    *,
+    include_verifier_refs: bool = False,
+) -> tuple[dict, list[dict]]:
+    loc = item.get("location")
+    if not isinstance(loc, dict):
+        refs = item.get("refs") or []
+        loc = refs[0] if refs and isinstance(refs[0], dict) else {}
+    path = _norm_path(loc.get("path"))
+    try:
+        start = max(1, int(loc.get("start") or 1))
+        end = max(start, int(loc.get("end") or start))
+    except (TypeError, ValueError):
+        start = end = 1
+
+    ranges: set[tuple[str, int, int]] = set()
+    related_refs = [*(item.get("refs") or []), *(item.get("trace_steps") or [])]
+    if include_verifier_refs:
+        vr = item.get("verification_review") or {}
+        related_refs.extend(vr.get("verifier_refs") or [])
+    for ref in related_refs:
+        if isinstance(ref, dict) and ref.get("path"):
+            try:
+                rs = max(1, int(ref.get("start") or 1))
+                re_ = max(rs, int(ref.get("end") or rs))
+                ranges.add((_norm_path(ref["path"]), rs, re_))
+            except (TypeError, ValueError):
+                continue
+    ranges.discard((path, start, end))
+    related = [{"path": p, "start": a, "end": b} for p, a, b in sorted(ranges)]
+    return {"path": path, "start": start, "end": end}, related
+
+
+def _outcome_to_role_result(agent: BaseAgent, outcome) -> tuple[dict | None, str]:
+    if outcome.status == "concluded":
+        return outcome.result, "model_concluded"
+    if outcome.status == "cancelled":
+        return None, "user_cancelled"
+    if outcome.status == "denied":
+        return None, agent._stop_reason_for_denial(outcome.response or {"reason": outcome.error})
+    return None, "format_error"
+
+
+def _validate_scoped_role_decision(
+    agent: BaseAgent,
+    raw: dict,
+    *,
+    allowed_decisions: tuple[str, ...],
+    fallback_decision: str,
+    affirm_decisions: tuple[str, ...],
+    require_related_decisions: tuple[str, ...],
+    optional_related_decisions: tuple[str, ...],
+    blind_input: dict,
+    role_label: str,
+    missing_target_verb: str = "读取",
+    default_reason: str,
+) -> dict:
+    decision = str(raw.get("decision") or "").strip()
+    if decision not in allowed_decisions:
+        return {"decision": fallback_decision, "reason": f"{role_label}结论类型无效：{decision!r}", "refs": []}
+    path = _norm_path(raw.get("path"))
+    reason = str(raw.get("reason") or "").strip()
+    try:
+        start = int(raw.get("start") or 0)
+        end = int(raw.get("end") or 0)
+    except (TypeError, ValueError):
+        start = end = 0
+
+    if not path or start < 1 or end < start or not agent._in_read_span(path, start, end):
+        return {
+            "decision": fallback_decision,
+            "reason": (reason + f"（{role_label}引用未落在独立已读区间）").strip(),
+            "refs": [],
+        }
+    refs = [agent._refs_for(path, start, end)]
+    if decision in affirm_decisions:
+        target = blind_input.get("target_location") or {}
+        t_path = _norm_path(target.get("path"))
+        try:
+            t_start = int(target.get("start") or 0)
+            t_end = int(target.get("end") or t_start)
+        except (TypeError, ValueError):
+            t_start = t_end = 0
+        if not t_path or not agent._in_read_span(t_path, t_start, t_end):
+            return {
+                "decision": fallback_decision,
+                "reason": (reason + f"（{role_label}未{missing_target_verb}目标位置，不足以定论）").strip(),
+                "refs": [],
+            }
+        if t_path != path or t_start < start or t_end > end:
+            refs.append(agent._refs_for(t_path, t_start, t_end))
+        if decision in require_related_decisions and agent._business_rules:
+            for location in blind_input.get("related_locations") or []:
+                l_path = _norm_path(location.get("path"))
+                try:
+                    l_start = int(location.get("start") or 0)
+                    l_end = int(location.get("end") or l_start)
+                except (TypeError, ValueError):
+                    continue
+                ref = agent._refs_for(l_path, l_start, l_end)
+                if not ref.get("evidence_id"):
+                    return {
+                        "decision": fallback_decision,
+                        "reason": f"{role_label}缺少 {l_path}:{l_start}-{l_end} 的独立读取凭证",
+                        "refs": refs,
+                    }
+                if ref not in refs:
+                    refs.append(ref)
+        elif decision in optional_related_decisions:
+            for location in blind_input.get("related_locations") or []:
+                l_path = _norm_path(location.get("path"))
+                try:
+                    l_start = int(location.get("start") or 0)
+                    l_end = int(location.get("end") or l_start)
+                except (TypeError, ValueError):
+                    continue
+                ref = agent._refs_for(l_path, l_start, l_end)
+                if ref.get("evidence_id") and ref not in refs:
+                    refs.append(ref)
+    return {
+        "decision": decision,
+        "reason": reason or default_reason,
+        "refs": refs,
+    }
+
+
 def build_blind_verifier_input(
     item: dict,
     *,
@@ -77,21 +204,8 @@ def build_blind_verifier_input(
     title、description、poc、impact、trace、reason 或人工标注，仅保留源码位置锚点
     与用户原始目标，迫使 Verifier 独立取证并同时核对正负向成立条件与保护措施。
     """
-    loc = item.get("location")
-    if not isinstance(loc, dict):
-        refs = item.get("refs") or []
-        loc = refs[0] if refs and isinstance(refs[0], dict) else {}
-    path = str(loc.get("path") or "")
-    try:
-        start = int(loc.get("start") or 1)
-    except (TypeError, ValueError):
-        start = 1
-    try:
-        end = int(loc.get("end") or start)
-    except (TypeError, ValueError):
-        end = start
-    if end < start:
-        end = start
+    target_loc, related_locations = _extract_target_and_related(item)
+    path, start, end = target_loc["path"], target_loc["start"], target_loc["end"]
 
     cwe_raw = str(item.get("cwe") or "").strip().upper()
     cwe_match = re.match(r"^CWE-\d{1,5}$", cwe_raw)
@@ -109,33 +223,13 @@ def build_blind_verifier_input(
             f"请独立审查快照内 {path}:{start}-{end} 及其关联调用方与保护措施，"
             "判断该位置是否存在成立的安全漏洞、已有可靠保护措施，或证据不足以定论。"
         )
-    related_locations = []
-    ranges: set[tuple[str, int, int]] = set()
-    for ref in item.get("refs") or []:
-        if isinstance(ref, dict) and ref.get("path"):
-            try:
-                r_start = int(ref.get("start") or 1)
-                r_end = max(r_start, int(ref.get("end") or r_start))
-                ranges.add((str(ref["path"]), r_start, r_end))
-            except (TypeError, ValueError):
-                continue
-    for step in item.get("trace_steps") or []:
-        if isinstance(step, dict) and step.get("path"):
-            try:
-                s_start = int(step.get("start") or 1)
-                s_end = max(s_start, int(step.get("end") or s_start))
-                ranges.add((str(step["path"]), s_start, s_end))
-            except (TypeError, ValueError):
-                continue
-    ranges.discard((path, start, end))
-    related_locations = [{"path": p, "start": first, "end": last} for p, first, last in sorted(ranges)]
     return {
         "work_id": work_id,
         "snapshot_id": snapshot_id,
         "goal": goal or "通用源码安全复核",
         "scope": scope or {},
         "business_rules": business_rules,
-        "target_location": {"path": path, "start": start, "end": end},
+        "target_location": target_loc,
         "related_locations": related_locations,
         "check_focus": check_focus,
         "open_question": neutral_question,
@@ -241,10 +335,14 @@ class VerifierAgent(BaseAgent):
             f"{blind_input.get('goal', '')}\n"
             f"独立复核目标位置：{loc.get('path', '')}:{loc.get('start', 1)}-{loc.get('end', 1)}"
         ).strip()
-        locations = blind_input.get("related_locations", [])
+        locations = blind_input.get("related_locations") or []
         if locations:
-            ranges = "；".join(f"{ref['path']}:{ref['start']}-{ref['end']}" for ref in locations)
-            target_goal += "\n待独立读取的关联位置：" + ranges
+            ranges = "；".join(
+                f"{ref.get('path', '')}:{ref.get('start', 1)}-{ref.get('end', ref.get('start', 1))}"
+                for ref in locations if isinstance(ref, dict)
+            )
+            if ranges:
+                target_goal += "\n待独立读取的关联位置：" + ranges
         super().__init__(
             channel,
             tools,
@@ -293,73 +391,21 @@ class VerifierAgent(BaseAgent):
                 hard_nudge="（系统：已到达复核最后一轮，请立即基于已读源码调用 submit_verdict 提交独立判定。）",
             ),
         )
-        if outcome.status == "concluded":
-            return outcome.result, "model_concluded"
-        if outcome.status == "cancelled":
-            return None, "user_cancelled"
-        if outcome.status == "denied":
-            return None, self._stop_reason_for_denial(outcome.response or {"reason": outcome.error})
-        return None, "format_error"
+        return _outcome_to_role_result(self, outcome)
 
     def _validate_verdict(self, verdict: dict) -> dict:
-        decision = str(verdict.get("decision") or "").strip()
-        if decision not in ("support", "exclude", "insufficient"):
-            return {"decision": "insufficient", "reason": f"复核结论类型无效：{decision!r}", "refs": []}
-        path = str(verdict.get("path") or "").strip()
-        reason = str(verdict.get("reason") or "").strip()
-        try:
-            start = int(verdict.get("start") or 0)
-            end = int(verdict.get("end") or 0)
-        except (TypeError, ValueError):
-            start = end = 0
-
-        if not path or start < 1 or end < start or not self._in_read_span(path, start, end):
-            return {
-                "decision": "insufficient",
-                "reason": (reason + "（独立复核引用未落在独立已读区间）").strip(),
-                "refs": [],
-            }
-        refs = [self._refs_for(path, start, end)]
-        if decision in ("support", "exclude"):
-            # 肯定结论必须亲自读过目标位置：只核对关联文件（调用方、保护逻辑）
-            # 不足以宣布双方独立确认；引用区间不含目标时补一条目标读取证据。
-            target = self._blind_input.get("target_location") or {}
-            t_path = str(target.get("path") or "")
-            try:
-                t_start = int(target.get("start") or 0)
-                t_end = int(target.get("end") or t_start)
-            except (TypeError, ValueError):
-                t_start = t_end = 0
-            if not t_path or not self._in_read_span(t_path, t_start, t_end):
-                return {
-                    "decision": "insufficient",
-                    "reason": (reason + "（独立复核未读取目标位置，不足以定论）").strip(),
-                    "refs": [],
-                }
-            if t_path != path or t_start < start or t_end > end:
-                refs.append(self._refs_for(t_path, t_start, t_end))
-            if decision == "support" and self._business_rules:
-                for location in self._blind_input.get("related_locations", []):
-                    ref = self._refs_for(location["path"], location["start"], location["end"])
-                    if not ref.get("evidence_id"):
-                        return {
-                            "decision": "insufficient",
-                            "reason": f"独立复核缺少 {location['path']}:{location['start']}-{location['end']} 的读取凭证",
-                            "refs": refs,
-                        }
-                    if ref not in refs:
-                        refs.append(ref)
-            elif decision == "support":
-                # 技术漏洞：若复核员也独立读了关联位置，自动附加其独立读取凭证。
-                for location in self._blind_input.get("related_locations", []):
-                    ref = self._refs_for(location["path"], location["start"], location["end"])
-                    if ref.get("evidence_id") and ref not in refs:
-                        refs.append(ref)
-        return {
-            "decision": decision,
-            "reason": reason or "已完成独立源码核对",
-            "refs": refs,
-        }
+        return _validate_scoped_role_decision(
+            self,
+            verdict,
+            allowed_decisions=("support", "exclude", "insufficient"),
+            fallback_decision="insufficient",
+            affirm_decisions=("support", "exclude"),
+            require_related_decisions=("support",),
+            optional_related_decisions=("support",),
+            blind_input=self._blind_input,
+            role_label="独立复核",
+            default_reason="已完成独立源码核对",
+        )
 
 
 def run_planner(
@@ -415,8 +461,8 @@ def run_planner(
             pass
 
     if surface is not None and not resumed:
-        entries = [{key: entry[key] for key in ("id", "kind", "method", "route", "path", "start", "end")}
-                   for entry in surface.get("entrypoints", []) if entry["role"] == "primary"]
+        entries = [{key: entry.get(key) for key in ("id", "kind", "method", "route", "path", "start", "end")}
+                   for entry in (surface.get("entrypoints") or []) if isinstance(entry, dict) and entry.get("role") == "primary"]
         layout = {"complete": surface.get("complete", False),
                   "incomplete_reasons": surface.get("incomplete_reasons", []), "entrypoints": entries}
         planner._log.append("入口清单（只读结构线索）：\n" + json.dumps(layout, ensure_ascii=False))
@@ -633,13 +679,7 @@ class FileBatchVerifierAgent(BaseAgent):
                 hard_nudge="（系统：已到达批量盲审最后一轮，请立即调用 submit_batch_verdicts 提交所有锚点的独立判定；若证据不足请如实标 insufficient。）",
             ),
         )
-        if outcome.status == "concluded":
-            return outcome.result, "model_concluded"
-        if outcome.status == "cancelled":
-            return None, "user_cancelled"
-        if outcome.status == "denied":
-            return None, self._stop_reason_for_denial(outcome.response or {"reason": outcome.error})
-        return None, "format_error"
+        return _outcome_to_role_result(self, outcome)
 
     def _validate_single_item(self, blind_input: dict, verdict: dict) -> tuple[dict, str | None]:
         decision = str(verdict.get("decision") or "").strip()
@@ -661,9 +701,7 @@ class FileBatchVerifierAgent(BaseAgent):
         refs: list[dict] = []
         bad_locs: list[str] = []
         for loc in raw_locs:
-            p = str(loc.get("path") or "").strip()
-            if p.startswith("./"):
-                p = p[2:]
+            p = _norm_path(loc.get("path"))
             try:
                 s = int(loc.get("start") or 0)
                 e = int(loc.get("end") or s)
@@ -684,15 +722,18 @@ class FileBatchVerifierAgent(BaseAgent):
             return {"decision": "insufficient", "reason": (reason + f"（{mismatch}）").strip(), "refs": []}, mismatch
 
         target = blind_input.get("target_location") or {}
-        t_path = str(target.get("path") or "")
-        t_start = int(target.get("start") or 0)
-        t_end = int(target.get("end") or 0)
+        t_path = _norm_path(target.get("path"))
+        try:
+            t_start = int(target.get("start") or 0)
+            t_end = int(target.get("end") or 0)
+        except (TypeError, ValueError):
+            t_start = t_end = 0
         if decision == "support" and t_path and t_start >= 1 and t_end >= t_start:
             if not self._in_read_span(t_path, t_start, t_end):
                 return {"decision": "insufficient", "reason": (reason + f"（复核未读取目标位置 {t_path}:{t_start}-{t_end}）").strip(), "refs": []}, None
             # 严格校验显式提交的 refs 必须直接覆盖本候选目标区间；不得因同批次读过整文件就自动补入目标位置。
             covers_target = any(
-                r.get("path") == t_path and int(r.get("start") or 0) <= t_start and int(r.get("end") or 0) >= t_end
+                _norm_path(r.get("path")) == t_path and int(r.get("start") or 0) <= t_start and int(r.get("end") or 0) >= t_end
                 for r in refs
             )
             if not covers_target:
@@ -701,14 +742,17 @@ class FileBatchVerifierAgent(BaseAgent):
                 return {"decision": "insufficient", "reason": (reason + f"（{mismatch}）").strip(), "refs": []}, mismatch
         if decision == "support" and self._business_rules:
             for loc in blind_input.get("related_locations") or []:
-                l_path = str(loc.get("path") or "")
-                l_start, l_end = int(loc.get("start") or 0), int(loc.get("end") or 0)
+                l_path = _norm_path(loc.get("path"))
+                try:
+                    l_start, l_end = int(loc.get("start") or 0), int(loc.get("end") or 0)
+                except (TypeError, ValueError):
+                    continue
                 if not l_path or l_start < 1 or l_end < l_start:
                     continue
                 if not self._in_read_span(l_path, l_start, l_end):
                     return {"decision": "insufficient", "reason": (reason + f"（业务复核未独立读取关联位置 {l_path}:{l_start}-{l_end}）").strip(), "refs": []}, None
                 covers_rel = any(
-                    r.get("path") == l_path and int(r.get("start") or 0) <= l_start and int(r.get("end") or 0) >= l_end
+                    _norm_path(r.get("path")) == l_path and int(r.get("start") or 0) <= l_start and int(r.get("end") or 0) >= l_end
                     for r in refs
                 )
                 if not covers_rel:
@@ -755,6 +799,33 @@ def run_verifier_for_report(
                 continue
         pending.append((idx, cand))
 
+    def _apply_outcome(idx: int, wid: str, result: dict | None, stop: str) -> None:
+        nonlocal denial_stop
+        cand = candidates[idx]
+        if result is None and stop in (*PAUSE_REASONS, "model_unavailable", "user_cancelled"):
+            if not denial_stop:
+                denial_stop = stop
+            review = compare_verdicts("candidate", None)
+            review["reason"] = f"独立复核中止（{stop}）"
+            cand["verification_review"] = review
+            return
+        cand["verification_review"] = compare_verdicts("candidate", result)
+        cand["verification_review"]["work_id"] = wid
+
+    def _run_single(idx: int, cand: dict) -> tuple[list[tuple[int, str, dict | None, str]], dict]:
+        wid = f"V-C{idx + 1}"
+        blind = build_blind_verifier_input(
+            cand, snapshot_id=snapshot_id, goal=goal, work_id=wid,
+            scope=scope, business_rules=business_rules,
+        )
+        v = VerifierAgent(
+            channel, tools, llm, blind,
+            resume_state=_resume_state_for(verifier_snapshots, wid),
+            cancel_event=cancel_event,
+        )
+        res, st = v.verify()
+        return [(idx, wid, res, st)], v.snapshot()
+
     use_batch = isinstance(channel, protocol.Channel) if batch_by_file is None else bool(batch_by_file)
 
     if use_batch and len(pending) > 1:
@@ -763,7 +834,7 @@ def run_verifier_for_report(
         by_path: dict[str, list[tuple[int, dict]]] = {}
         for idx, cand in pending:
             loc = cand.get("location") if isinstance(cand.get("location"), dict) else {}
-            p = str(loc.get("path") or "")
+            p = _norm_path(loc.get("path"))
             by_path.setdefault(p, []).append((idx, cand))
 
         tasks: list[tuple[str, object]] = []
@@ -799,24 +870,13 @@ def run_verifier_for_report(
                     preload_targets=True if batch_by_file else None,
                 )
                 batch_res, st = bv.verify_batch()
-                rows = []
-                for cid, idx in idx_by_cid.items():
-                    v_res = batch_res.get(cid) if isinstance(batch_res, dict) else None
-                    rows.append((idx, wid, v_res, st))
+                rows = [
+                    (idx, wid, batch_res.get(cid) if isinstance(batch_res, dict) else None, st)
+                    for cid, idx in idx_by_cid.items()
+                ]
                 return rows, bv.snapshot()
             idx, cand = payload  # type: ignore[misc]
-            wid = f"V-C{idx + 1}"
-            blind = build_blind_verifier_input(
-                cand, snapshot_id=snapshot_id, goal=goal, work_id=wid,
-                scope=scope, business_rules=business_rules,
-            )
-            v = VerifierAgent(
-                channel, tools, llm, blind,
-                resume_state=_resume_state_for(verifier_snapshots, wid),
-                cancel_event=cancel_event,
-            )
-            res, st = v.verify()
-            return [(idx, wid, res, st)], v.snapshot()
+            return _run_single(idx, cand)
 
         max_conc = max(1, min(parallel_workers, len(tasks)))
         if max_conc > 1:
@@ -828,50 +888,14 @@ def run_verifier_for_report(
         for rows, snap in task_outcomes:
             verifier_snapshots.append(snap)
             for idx, wid, result, stop in rows:
-                cand = candidates[idx]
-                if result is None and stop in (*PAUSE_REASONS, "model_unavailable", "user_cancelled"):
-                    if not denial_stop:
-                        denial_stop = stop
-                    review = compare_verdicts("candidate", None)
-                    review["reason"] = f"独立复核中止（{stop}）"
-                    cand["verification_review"] = review
-                    continue
-                cand["verification_review"] = compare_verdicts("candidate", result)
-                cand["verification_review"]["work_id"] = wid
+                _apply_outcome(idx, wid, result, stop)
     elif parallel_workers > 1 and len(pending) > 1:
-        def _verify_one(pair: tuple[int, dict]) -> tuple[int, str, dict | None, str, dict]:
-            idx, cand = pair
-            wid = f"V-C{idx + 1}"
-            blind_input = build_blind_verifier_input(
-                cand,
-                snapshot_id=snapshot_id,
-                goal=goal,
-                work_id=wid,
-                scope=scope,
-                business_rules=business_rules,
-            )
-            v = VerifierAgent(
-                channel, tools, llm, blind_input,
-                resume_state=_resume_state_for(verifier_snapshots, wid),
-                cancel_event=cancel_event,
-            )
-            res, st = v.verify()
-            return idx, wid, res, st, v.snapshot()
-
         with ThreadPoolExecutor(max_workers=min(parallel_workers, len(pending))) as pool:
-            outcomes = list(pool.map(_verify_one, pending))
-        for idx, wid, result, stop, snap in outcomes:
-            cand = candidates[idx]
+            outcomes = list(pool.map(lambda pair: _run_single(pair[0], pair[1]), pending))
+        for rows, snap in outcomes:
             verifier_snapshots.append(snap)
-            if result is None and stop in (*PAUSE_REASONS, "model_unavailable", "user_cancelled"):
-                if not denial_stop:
-                    denial_stop = stop
-                review = compare_verdicts("candidate", None)
-                review["reason"] = f"独立复核中止（{stop}）"
-                cand["verification_review"] = review
-                continue
-            cand["verification_review"] = compare_verdicts("candidate", result)
-            cand["verification_review"]["work_id"] = wid
+            for idx, wid, result, stop in rows:
+                _apply_outcome(idx, wid, result, stop)
     else:
         for idx, cand in pending:
             if cancel_event is not None and cancel_event.is_set() and not denial_stop:
@@ -881,34 +905,10 @@ def run_verifier_for_report(
                 review["reason"] = f"独立复核中止（{denial_stop}），未能执行"
                 cand["verification_review"] = review
                 continue
-
-            work_id = f"V-C{idx + 1}"
-            blind_input = build_blind_verifier_input(
-                cand,
-                snapshot_id=snapshot_id,
-                goal=goal,
-                work_id=work_id,
-                scope=scope,
-                business_rules=business_rules,
-            )
-            # 追加预算后续跑：按 work_id 恢复同一复核工作项最近的调查状态，
-            # 已读取的源码与轮次不重来，只补足未完成的取证与结论。
-            verifier = VerifierAgent(
-                channel, tools, llm, blind_input,
-                resume_state=_resume_state_for(verifier_snapshots, work_id),
-                cancel_event=cancel_event,
-            )
-            result, stop = verifier.verify()
-            verifier_snapshots.append(verifier.snapshot())
-            if result is None and stop in (*PAUSE_REASONS, "model_unavailable", "user_cancelled"):
-                denial_stop = stop
-                review = compare_verdicts("candidate", None)
-                review["reason"] = f"独立复核中止（{stop}）"
-                cand["verification_review"] = review
-                continue
-            cand["verification_review"] = compare_verdicts("candidate", result)
-            # 记录完成本次复核的工作项，Go 保存入口据此核对独立取证归属。
-            cand["verification_review"]["work_id"] = work_id
+            rows, snap = _run_single(idx, cand)
+            verifier_snapshots.append(snap)
+            for r_idx, wid, result, stop in rows:
+                _apply_outcome(r_idx, wid, result, stop)
 
     if denial_stop:
         # 复核未完成：运行级如实记录停止原因；已有候选与复核结果原样保留。
@@ -944,33 +944,8 @@ def build_arbiter_input(
     business_rules: list[dict] | None = None,
 ) -> dict:
     """构建争议仲裁输入：汇总 Worker 与 Verifier 的冲突论据及匹配 CWE 判别准则。"""
-    loc = candidate.get("location")
-    if not isinstance(loc, dict):
-        refs = candidate.get("refs") or []
-        loc = refs[0] if refs and isinstance(refs[0], dict) else {}
-    path = str(loc.get("path") or "")
-    try:
-        start = max(1, int(loc.get("start") or 1))
-        end = max(start, int(loc.get("end") or start))
-    except (TypeError, ValueError):
-        start = end = 1
-
+    target_loc, related = _extract_target_and_related(candidate, include_verifier_refs=not business_rules)
     vr = candidate.get("verification_review") or {}
-    ranges: set[tuple[str, int, int]] = set()
-    related_refs = [*(candidate.get("refs") or []), *(candidate.get("trace_steps") or [])]
-    if not business_rules:
-        related_refs.extend(vr.get("verifier_refs") or [])
-    for ref in related_refs:
-        if isinstance(ref, dict) and ref.get("path"):
-            try:
-                rs = max(1, int(ref.get("start") or 1))
-                re_ = max(rs, int(ref.get("end") or rs))
-                ranges.add((str(ref["path"]), rs, re_))
-            except (TypeError, ValueError):
-                continue
-    ranges.discard((path, start, end))
-    related = [{"path": p, "start": a, "end": b} for p, a, b in sorted(ranges)]
-
     playbook = cwe_playbooks.infer_playbook_for_candidate(candidate)
     return {
         "work_id": work_id,
@@ -978,7 +953,7 @@ def build_arbiter_input(
         "goal": goal or "安全审计争议仲裁",
         "scope": scope or {},
         "business_rules": business_rules,
-        "target_location": {"path": path, "start": start, "end": end},
+        "target_location": target_loc,
         "related_locations": related,
         "worker_claim": {
             "title": str(candidate.get("title") or ""),
@@ -1068,65 +1043,22 @@ class ArbiterAgent(BaseAgent):
                 hard_nudge="（系统：已到达仲裁最后一轮，请立即基于已读源码调用 submit_arbitration 提交终裁。）",
             ),
         )
-        if outcome.status == "concluded":
-            return outcome.result, "model_concluded"
-        if outcome.status == "cancelled":
-            return None, "user_cancelled"
-        if outcome.status == "denied":
-            return None, self._stop_reason_for_denial(outcome.response or {"reason": outcome.error})
-        return None, "format_error"
+        return _outcome_to_role_result(self, outcome)
 
     def _validate_arbitration(self, arb: dict) -> dict:
-        decision = str(arb.get("decision") or "").strip()
-        if decision not in ("uphold", "reject", "uncertain"):
-            return {"decision": "uncertain", "reason": f"仲裁结论类型无效：{decision!r}", "refs": []}
-        path = str(arb.get("path") or "").strip()
-        reason = str(arb.get("reason") or "").strip()
-        try:
-            start = int(arb.get("start") or 0)
-            end = int(arb.get("end") or 0)
-        except (TypeError, ValueError):
-            start = end = 0
-
-        if not path or start < 1 or end < start or not self._in_read_span(path, start, end):
-            return {
-                "decision": "uncertain",
-                "reason": (reason + "（仲裁引用未落在仲裁独立已读区间）").strip(),
-                "refs": [],
-            }
-        refs = [self._refs_for(path, start, end)]
-        if decision in ("uphold", "reject"):
-            target = self._arbiter_input.get("target_location") or {}
-            t_path = str(target.get("path") or "")
-            try:
-                t_start = int(target.get("start") or 0)
-                t_end = int(target.get("end") or t_start)
-            except (TypeError, ValueError):
-                t_start = t_end = 0
-            if not t_path or not self._in_read_span(t_path, t_start, t_end):
-                return {
-                    "decision": "uncertain",
-                    "reason": (reason + "（仲裁未独立读取目标位置，不足以终裁）").strip(),
-                    "refs": [],
-                }
-            if t_path != path or t_start < start or t_end > end:
-                refs.append(self._refs_for(t_path, t_start, t_end))
-        if decision == "uphold" and self._business_rules:
-            for location in self._arbiter_input.get("related_locations") or []:
-                ref = self._refs_for(location["path"], location["start"], location["end"])
-                if not ref.get("evidence_id"):
-                    return {
-                        "decision": "uncertain",
-                        "reason": f"仲裁缺少 {location['path']}:{location['start']}-{location['end']} 的独立读取凭证",
-                        "refs": refs,
-                    }
-                if ref not in refs:
-                    refs.append(ref)
-        return {
-            "decision": decision,
-            "reason": reason or "已完成争议聚焦仲裁",
-            "refs": refs,
-        }
+        return _validate_scoped_role_decision(
+            self,
+            arb,
+            allowed_decisions=("uphold", "reject", "uncertain"),
+            fallback_decision="uncertain",
+            affirm_decisions=("uphold", "reject"),
+            require_related_decisions=("uphold",),
+            optional_related_decisions=(),
+            blind_input=self._arbiter_input,
+            role_label="仲裁",
+            missing_target_verb="独立读取",
+            default_reason="已完成争议聚焦仲裁",
+        )
 
 
 _MISSING_EXTERNAL_HINTS = (

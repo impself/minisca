@@ -80,3 +80,9 @@ func (a api) usageSummary(c *gin.Context) {
 	}
 	respondJSON(c, http.StatusOK, overview)
 }
+
+// registerFindingRoutes 注册跨会话漏洞台账与用量汇总路由。
+func (a api) registerFindingRoutes(r gin.IRoutes) {
+	r.GET("/api/findings", a.listFindings)
+	r.GET("/api/usage", a.usageSummary)
+}

@@ -9,6 +9,7 @@ import re
 from .scorer import _extract_report_sections, _usage_stats
 
 CWE_RE = re.compile(r"CWE[-_ ]?(\d+)", re.IGNORECASE)
+_NON_DIGIT_RE = re.compile(r"[^0-9]")
 
 # OWASP Benchmark 11 类标准漏洞映射（兼容 Java 1.2 与 Python 基准）。
 CATEGORY_TO_CWE = {
@@ -54,7 +55,7 @@ def load_owasp_expected(csv_path: Path) -> list[dict]:
             test_name = row[0].strip()
             category = row[1].strip().lower()
             expected_vuln = row[2].strip().lower() == "true"
-            cwe = re.sub(r"[^0-9]", "", row[3].strip()) or CATEGORY_TO_CWE.get(category, "")
+            cwe = _NON_DIGIT_RE.sub("", row[3].strip()) or CATEGORY_TO_CWE.get(category, "")
             if not test_name:
                 continue
             cases.append({
@@ -163,12 +164,16 @@ def score_owasp(
     fn_cases: list[dict] = []
     totals = {"tp": 0, "fn": 0, "fp": 0, "tn": 0}
 
+    cwes_cache: dict[int, set[str]] = {}
     for case in cases:
         cat = case["category"]
         bucket = by_cat.setdefault(cat, {"category": cat, "cwe": case["cwe"], "tp": 0, "fn": 0, "fp": 0, "tn": 0})
         cands = reported_by_test.get(case["test_name"], [])
         if match_cwe and case["cwe"]:
-            predicted = any(case["cwe"] in _candidate_cwes(c) for c in cands)
+            predicted = any(
+                case["cwe"] in cwes_cache.setdefault(id(c), _candidate_cwes(c))
+                for c in cands
+            )
         else:
             predicted = bool(cands)
 

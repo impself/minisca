@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/workspace"
 )
@@ -132,7 +134,7 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 		var scanEntries []workspace.FileEntry
 		fileLines := make(map[string][]string)
 		for _, entry := range targets {
-			allowed, _ := s.scope.ReadAccess(entry.Path)
+			allowed, _ := s.compiledScope.readAccess(entry.Path)
 			if !allowed {
 				res.SkippedDenied++
 				continue
@@ -141,15 +143,15 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 				res.UnsupportedFiles++
 				continue
 			}
-			if _, err := s.readVerifiedBytes(entry); err != nil {
-				if errors.Is(err, ErrNotText) {
-					res.UnsupportedFiles++
-					continue
-				}
+			// 预检文件为有效 UTF-8 源码（不写入 SharedCache，避免扫前把整仓塞满 64MiB LRU）。
+			okText, err := s.isVerifiedUTF8Head(entry)
+			if err != nil {
 				return SemgrepResult{}, err
 			}
-			// 仅登记允许扫描的路径占位，不在扫描前把所有文件全文驻留内存；
-			// 命中 finding 时再按需懒读目标文件取单行片段。
+			if !okText {
+				res.UnsupportedFiles++
+				continue
+			}
 			fileLines[entry.Path] = nil
 			scanEntries = append(scanEntries, entry)
 		}
@@ -173,12 +175,16 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 	}
 
 	if s.sharedCache != nil && s.snapshotDigest != "" {
+		driverKey := resolveSemgrepDriver(opts)
+		if driverKey != "wsl" {
+			driverKey = "native"
+		}
 		cacheKey := strings.Join([]string{
 			s.snapshotDigest,
 			strings.TrimSuffix(opts.Path, "/"),
 			denyScopeKey(s.scope.DenyRead),
 			rulesDigest,
-			opts.Driver,
+			driverKey,
 			opts.WSLDistro,
 			opts.BinPath,
 		}, "\x00")
@@ -215,7 +221,7 @@ func (s *Service) filterSemgrepResult(src SemgrepResult, limit int) SemgrepResul
 	out.Findings = make([]SemgrepFinding, 0, min(len(src.Findings), limit))
 	out.Truncated = src.Truncated
 	for _, f := range src.Findings {
-		if allowed, _ := s.scope.ReadAccess(f.Path); !allowed {
+		if allowed, _ := s.compiledScope.readAccess(f.Path); !allowed {
 			continue
 		}
 		if len(out.Findings) >= limit {
@@ -225,6 +231,22 @@ func (s *Service) filterSemgrepResult(src SemgrepResult, limit int) SemgrepResul
 		out.Findings = append(out.Findings, f)
 	}
 	return out
+}
+
+func (s *Service) isVerifiedUTF8Head(entry workspace.FileEntry) (bool, error) {
+	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
+		if cf, ok := s.sharedCache.files.Get(s.snapshotDigest + "\x00" + entry.Path + "\x00" + entry.SHA256); ok {
+			return len(cf.raw) >= 0, nil
+		}
+	}
+	raw, err := s.readVerifiedBytesUncached(entry)
+	if err != nil {
+		if errors.Is(err, ErrNotText) {
+			return false, nil
+		}
+		return false, err
+	}
+	return bytes.IndexByte(raw, 0) < 0 && utf8.Valid(raw), nil
 }
 
 // applySemgrepJSON 解析 semgrep 的 JSON 输出并填充结果。scanned_files 以
@@ -254,9 +276,12 @@ func (s *Service) applySemgrepJSON(res *SemgrepResult, stdout []byte, fileLines 
 	}
 
 	snapDir := s.root.Name()
+	if absSnap, err := filepath.Abs(snapDir); err == nil {
+		snapDir = absSnap
+	}
 	for _, item := range raw.Results {
 		rel := normalizeSemgrepPath(snapDir, item.Path)
-		allowed, _ := s.scope.ReadAccess(rel)
+		allowed, _ := s.compiledScope.readAccess(rel)
 		if !allowed {
 			continue
 		}
@@ -329,7 +354,13 @@ type semgrepJSONOutput struct {
 func normalizeSemgrepPath(snapDir, rawPath string) string {
 	clean := filepath.Clean(rawPath)
 	if filepath.IsAbs(clean) && snapDir != "" {
-		if rel, err := filepath.Rel(snapDir, clean); err == nil {
+		baseDir := snapDir
+		if !filepath.IsAbs(baseDir) {
+			if abs, err := filepath.Abs(baseDir); err == nil {
+				baseDir = abs
+			}
+		}
+		if rel, err := filepath.Rel(baseDir, clean); err == nil {
 			clean = rel
 		}
 	}
@@ -363,9 +394,6 @@ func formatSemgrepFailure(err error, stderr []byte) string {
 		return err.Error()
 	}
 	lines := strings.Split(msg, "\n")
-	tail := strings.TrimSpace(lines[len(lines)-1])
-	if len(tail) > 240 {
-		tail = tail[:240]
-	}
+	tail := TruncateUTF8Bytes(strings.TrimSpace(lines[len(lines)-1]), 240)
 	return fmt.Sprintf("%v: %s", err, tail)
 }

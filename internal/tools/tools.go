@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -37,12 +40,13 @@ var (
 )
 
 // Service 面向一份固定快照提供查询；files 必须是清单的字典序副本。
-// coveragePath 非空时读取记录跨进程持久化到该文件（加载并集，读取后写回）。
+// coveragePath 非空时读取记录跨进程持久化到该文件（加载并集，读取后记入追加日志并在 Close 时压缩）。
 type Service struct {
 	root           *os.Root
 	files          []workspace.FileEntry
 	byPath         map[string]workspace.FileEntry
 	scope          Scope
+	compiledScope  compiledScope
 	cov            *Coverage
 	covPath        string
 	covWriteMu     sync.Mutex
@@ -63,9 +67,18 @@ func (s *Service) WithSharedCache(cache *SharedCache, snapshotDigest string) *Se
 // NewService 装配查询服务。范围条目必须能在快照清单中定位（精确文件
 // 或目录前缀），覆盖记录损坏时返回错误——不静默清空既有读取依据。
 func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coveragePath string) (*Service, error) {
-	byPath := make(map[string]workspace.FileEntry, len(files))
-	paths := make([]string, len(files))
-	for i, f := range files {
+	sortedFiles := files
+	if !slices.IsSortedFunc(files, func(a, b workspace.FileEntry) int {
+		return strings.Compare(a.Path, b.Path)
+	}) {
+		sortedFiles = slices.Clone(files)
+		slices.SortFunc(sortedFiles, func(a, b workspace.FileEntry) int {
+			return strings.Compare(a.Path, b.Path)
+		})
+	}
+	byPath := make(map[string]workspace.FileEntry, len(sortedFiles))
+	paths := make([]string, len(sortedFiles))
+	for i, f := range sortedFiles {
 		byPath[f.Path] = f
 		paths[i] = f.Path
 	}
@@ -80,19 +93,66 @@ func NewService(root *os.Root, files []workspace.FileEntry, scope Scope, coverag
 		}
 		cov.mergeLoaded(loaded)
 	}
-	return &Service{root: root, files: files, byPath: byPath, scope: scope, cov: cov, covPath: coveragePath}, nil
+	return &Service{
+		root:          root,
+		files:         sortedFiles,
+		byPath:        byPath,
+		scope:         scope,
+		compiledScope: scope.compile(),
+		cov:           cov,
+		covPath:       coveragePath,
+	}, nil
 }
 
-func (s *Service) Close() error { return s.root.Close() }
+func (s *Service) Close() error {
+	var firstErr error
+	if s.covPath != "" {
+		if err := s.compactCoverage(); err != nil {
+			firstErr = err
+		}
+	}
+	if s.root != nil {
+		if err := s.root.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
 
-// saveCoverage 把当前覆盖原子写回磁盘。覆盖记录是累加的审计材料，保存
-// 失败随读取错误返回，由调用方决定暴露方式，不得静默丢弃。
-func (s *Service) saveCoverage() error {
+// appendCoverageJournal 把单次读取增量追加到持久化日志，避免每次 Read 全量序列化重写。
+// 每次写入后立即关闭句柄，兼容未调用 Service.Close() 的调用方及 Windows 文件删除语义。
+func (s *Service) appendCoverageJournal(path string, start, end, total int) error {
 	if s.covPath == "" {
 		return nil
 	}
+	line, err := json.Marshal(coverageJournalEntry{
+		Path: path, Start: start, End: end, TotalLines: total,
+	})
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+
 	s.covWriteMu.Lock()
 	defer s.covWriteMu.Unlock()
+	f, err := os.OpenFile(coverageJournalPath(s.covPath), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(line)
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+func (s *Service) compactCoverage() error {
+	s.covWriteMu.Lock()
+	defer s.covWriteMu.Unlock()
+	if _, err := os.Stat(coverageJournalPath(s.covPath)); err != nil {
+		return nil
+	}
 	data, err := s.cov.MarshalCoverage()
 	if err != nil {
 		return err
@@ -116,6 +176,7 @@ func (s *Service) saveCoverage() error {
 		_ = os.Remove(tmpName)
 		return err
 	}
+	_ = os.Remove(coverageJournalPath(s.covPath))
 	return nil
 }
 
@@ -147,9 +208,18 @@ func (s *Service) Tree(prefix string, offset, limit int) (TreeResult, error) {
 	}
 	prefix = strings.TrimSuffix(prefix, "/")
 	var matched []workspace.FileEntry
-	for _, f := range s.files {
-		if prefix == "" || isPrefixEntry(f.Path, prefix) {
-			matched = append(matched, f)
+	if prefix == "" {
+		matched = s.files
+	} else {
+		dirPrefix := prefix + "/"
+		idx := sort.Search(len(s.files), func(i int) bool { return s.files[i].Path >= prefix })
+		for i := idx; i < len(s.files); i++ {
+			p := s.files[i].Path
+			if p == prefix || strings.HasPrefix(p, dirPrefix) {
+				matched = append(matched, s.files[i])
+			} else if p > dirPrefix {
+				break
+			}
 		}
 	}
 	if offset >= len(matched) {
@@ -227,29 +297,66 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 		}
 	}
 	lowerNeedle := ""
+	var lowerNeedleBytes []byte
+	needleBytes := []byte(opts.Needle)
+	needleASCII := isASCIIBytes(needleBytes)
 	if !opts.Regex && opts.CaseInsensitive {
 		lowerNeedle = strings.ToLower(opts.Needle)
+		if needleASCII {
+			lowerNeedleBytes = []byte(strings.ToLower(opts.Needle))
+		}
 	}
 	prefix := strings.TrimSuffix(opts.PathPrefix, "/")
+	prefixSlash := ""
+	if prefix != "" {
+		prefixSlash = prefix + "/"
+	}
 	ctxLines := min(max(opts.ContextLines, 0), 5)
 
+	startIdx := 0
+	if opts.FromPath != "" {
+		startIdx = sort.Search(len(s.files), func(i int) bool { return s.files[i].Path >= opts.FromPath })
+	}
+	if prefix != "" {
+		pIdx := sort.Search(len(s.files), func(i int) bool { return s.files[i].Path >= prefix })
+		startIdx = max(startIdx, pIdx)
+	}
+
 	res := SearchResult{Hits: []SearchHit{}}
-	started := opts.FromPath == ""
-	for _, f := range s.files {
-		if prefix != "" && !isPrefixEntry(f.Path, prefix) {
+	for idx := startIdx; idx < len(s.files); idx++ {
+		f := s.files[idx]
+		if prefix != "" && f.Path != prefix && !strings.HasPrefix(f.Path, prefixSlash) {
+			if f.Path > prefixSlash {
+				break
+			}
 			continue
 		}
-		if !started {
-			if f.Path < opts.FromPath {
-				continue
-			}
-			started = true
-		}
-		allowed, _ := s.scope.ReadAccess(f.Path)
+		allowed, _ := s.compiledScope.readAccess(f.Path)
 		if !allowed {
 			res.SkippedDenied++
 			continue
 		}
+		// 快速预过滤：未命中原始字节时跳过拆行，同时保持 SkipNonUTF 校验语义。
+		raw, err := s.readVerifiedBytes(f)
+		if err != nil {
+			if errors.Is(err, ErrNotText) {
+				res.SkippedNonUTF++
+				continue
+			}
+			return SearchResult{}, err
+		}
+		if re == nil {
+			if !opts.CaseInsensitive {
+				if !bytes.Contains(raw, needleBytes) {
+					continue
+				}
+			} else if needleASCII && isASCIIBytes(raw) {
+				if asciiIndexFold(raw, lowerNeedleBytes) < 0 {
+					continue
+				}
+			}
+		}
+
 		lines, err := s.readLines(f)
 		if err != nil {
 			if errors.Is(err, ErrNotText) {
@@ -273,8 +380,23 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 				}
 				matchAnchor = line[loc[0]:loc[1]]
 			} else if opts.CaseInsensitive {
-				if !strings.Contains(strings.ToLower(line), lowerNeedle) {
-					continue
+				if needleASCII && isASCIIString(line) {
+					at := asciiIndexFoldString(line, lowerNeedleBytes)
+					if at < 0 {
+						continue
+					}
+					matchAnchor = line[at : at+len(lowerNeedleBytes)]
+				} else {
+					lowerLine := strings.ToLower(line)
+					at := strings.Index(lowerLine, lowerNeedle)
+					if at < 0 {
+						continue
+					}
+					if at+len(lowerNeedle) <= len(line) && strings.EqualFold(line[at:at+len(lowerNeedle)], lowerNeedle) {
+						matchAnchor = line[at : at+len(lowerNeedle)]
+					} else {
+						matchAnchor = lowerNeedle
+					}
 				}
 			} else if !strings.Contains(line, opts.Needle) {
 				continue
@@ -302,17 +424,105 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 	return res, nil
 }
 
+func isASCIIBytes(b []byte) bool {
+	for _, c := range b {
+		if c >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func asciiIndexFold(haystack, lowerNeedle []byte) int {
+	if len(lowerNeedle) == 0 {
+		return 0
+	}
+	if len(haystack) < len(lowerNeedle) {
+		return -1
+	}
+	limit := len(haystack) - len(lowerNeedle)
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(lowerNeedle); j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
+func asciiIndexFoldString(haystack string, lowerNeedle []byte) int {
+	if len(lowerNeedle) == 0 {
+		return 0
+	}
+	if len(haystack) < len(lowerNeedle) {
+		return -1
+	}
+	limit := len(haystack) - len(lowerNeedle)
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < len(lowerNeedle); j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return i
+		}
+	}
+	return -1
+}
+
 // clipLine 截取命中附近片段：定位首个命中，保留前后文不超过单行宽度。
 func clipLine(line, needle string) (string, bool) {
-	runes := []rune(line)
-	if len(runes) <= SearchLineWidth {
+	if utf8.RuneCountInString(line) <= SearchLineWidth {
 		return strings.TrimSpace(line), false
 	}
+	runes := []rune(line)
 	at := strings.Index(line, needle)
 	if at < 0 {
 		at = 0
 	}
-	center := utf8.RuneCountInString(line[:at]) + len([]rune(needle))/2
+	center := utf8.RuneCountInString(line[:at]) + utf8.RuneCountInString(needle)/2
 	lo := max(0, center-SearchLineWidth/2)
 	hi := min(len(runes), lo+SearchLineWidth)
 	lo = max(0, hi-SearchLineWidth)
@@ -344,7 +554,7 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 		}
 		return ReadResult{}, fmt.Errorf("%w: %s", ErrOutsideSnapshot, path)
 	}
-	allowed, role := s.scope.ReadAccess(path)
+	allowed, role := s.compiledScope.readAccess(path)
 	if !allowed {
 		// 拒绝原因不含文件内容。
 		return ReadResult{}, fmt.Errorf("%w: %s", ErrReadDenied, path)
@@ -392,7 +602,7 @@ func (s *Service) Read(path string, start, end int) (ReadResult, error) {
 		out.ContinueLine = out.End + 1
 	}
 	s.cov.Record(path, out.Start, out.End, total)
-	return out, s.saveCoverage()
+	return out, s.appendCoverageJournal(path, out.Start, out.End, total)
 }
 
 // LineCount 返回文件总行数（供默认 end-line 钳制到实际末行）。
@@ -402,7 +612,7 @@ func (s *Service) LineCount(path string) (int, error) {
 	if !ok {
 		return 0, fmt.Errorf("%w: %s", ErrOutsideSnapshot, path)
 	}
-	if allowed, _ := s.scope.ReadAccess(path); !allowed {
+	if allowed, _ := s.compiledScope.readAccess(path); !allowed {
 		return 0, fmt.Errorf("%w: %s", ErrReadDenied, path)
 	}
 	lines, err := s.readLines(entry)
@@ -420,12 +630,49 @@ func (s *Service) isDirPrefix(path string) bool {
 		return true
 	}
 	prefix := trimmed + "/"
-	for _, f := range s.files {
-		if strings.HasPrefix(f.Path, prefix) {
-			return true
+	idx := sort.Search(len(s.files), func(i int) bool { return s.files[i].Path >= prefix })
+	return idx < len(s.files) && strings.HasPrefix(s.files[idx].Path, prefix)
+}
+
+// ReadVerifiedUTF8FromRoot 从 os.Root 读取并校验快照文件 SHA-256 与 UTF-8 有效性。
+func ReadVerifiedUTF8FromRoot(root *os.Root, relPath, expectedSHA256 string) ([]byte, error) {
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != expectedSHA256 {
+		return nil, fmt.Errorf("%w: %s", ErrContentChanged, relPath)
+	}
+	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
+		return nil, fmt.Errorf("%w: %s", ErrNotText, relPath)
+	}
+	return raw, nil
+}
+
+// TruncateUTF8Bytes 将字符串按 UTF-8 字节上限安全截断（不切破多字节字符）。
+func TruncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	if n > 0 {
+		if r, size := utf8.DecodeRuneInString(s[n:]); r != utf8.RuneError && n+size <= maxBytes {
+			return s[:n+size]
 		}
 	}
-	return false
+	return s[:n]
 }
 
 // readVerifiedBytes 读取并校验快照文件原始字节与 UTF-8 有效性。
@@ -442,23 +689,7 @@ func (s *Service) readVerifiedBytes(entry workspace.FileEntry) ([]byte, error) {
 }
 
 func (s *Service) readVerifiedBytesUncached(entry workspace.FileEntry) ([]byte, error) {
-	f, err := s.root.Open(entry.Path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(f)
-	if err != nil {
-		return nil, err
-	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != entry.SHA256 {
-		return nil, fmt.Errorf("%w: %s", ErrContentChanged, entry.Path)
-	}
-	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		return nil, fmt.Errorf("%w: %s", ErrNotText, entry.Path)
-	}
-	return raw, nil
+	return ReadVerifiedUTF8FromRoot(s.root, entry.Path, entry.SHA256)
 }
 
 func (s *Service) loadCachedFile(entry workspace.FileEntry) (cachedFile, error) {

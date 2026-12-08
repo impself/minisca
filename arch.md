@@ -55,7 +55,7 @@ Go HTTP 与执行 CLI 复用应用处理和 WorkerHost。供应商密钥、数�
 
 | 位置 | 职责与约束 |
 | --- | --- |
-| `internal/httpapi/` | Gin 路由、HTTP 入口校验、SSE 与静态页面服务 |
+| `internal/httpapi/` | Gin 路由、HTTP 入口校验、SSE 与静态页面服务；路由按资源分组，注册函数放在对应资源文件；SSE 回放、心跳与唤醒由共用 `streamSSE` 处理 |
 | `internal/workerhost/` | 可信 Python 进程、JSONL、请求关联、超时、退出和权限转交 |
 | `internal/tools/` | 复用 Go 源码能力，提供目录、检索、原文、导航及分析器操作 |
 | `internal/modelgate/` | 统一模型准入、运行预算和调用登记 |

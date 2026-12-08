@@ -83,7 +83,11 @@ func runTaskCreate(args []string) error {
 		return err
 	}
 	task := result.Task
-	fmt.Printf("Task 已创建: id=%s 状态=ready 来源=%s 文件数=%d 快照摘要=%s...\n", task.ID, task.SourceKind, result.FileCount, (*task.SourceDigest)[:16])
+	digest := ""
+	if task.SourceDigest != nil {
+		digest = (*task.SourceDigest)[:min(16, len(*task.SourceDigest))]
+	}
+	fmt.Printf("Task 已创建: id=%s 状态=ready 来源=%s 文件数=%d 快照摘要=%s...\n", task.ID, task.SourceKind, result.FileCount, digest)
 	if task.GitCommit != nil {
 		fmt.Printf("Git 提交: %s\n", *task.GitCommit)
 	}
@@ -301,7 +305,7 @@ func printTree(svc *tools.Service, prefix string, offset, limit int) error {
 	}
 	fmt.Printf("目录（前缀 %q，共 %d 个，本页 %d 个）\n", prefix, result.Total, len(result.Files))
 	for _, f := range result.Files {
-		fmt.Printf("  %-52s %8d B  %s…\n", f.Path, f.Bytes, f.SHA256[:12])
+		fmt.Printf("  %-52s %8d B  %s…\n", f.Path, f.Bytes, f.SHA256[:min(12, len(f.SHA256))])
 	}
 	if result.Next > 0 {
 		fmt.Printf("继续查询: --offset %d\n", result.Next)

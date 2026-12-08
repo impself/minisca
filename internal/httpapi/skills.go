@@ -223,3 +223,17 @@ func normalizeSkillIcon(raw string) string {
 		return ""
 	}
 }
+
+// registerSkillRoutes 注册技能增删改查、包导入导出与附属文件路由。
+func (a api) registerSkillRoutes(r gin.IRoutes) {
+	r.GET("/api/skills", a.listSkills)
+	r.POST("/api/skills", limitBody(jsonBodyBytes), a.createSkill)
+	r.POST("/api/skills/import", limitBody(skillImportBytes), a.importSkill)
+	r.GET("/api/skills/:skill_id", a.getSkill)
+	r.PUT("/api/skills/:skill_id", limitBody(jsonBodyBytes), a.updateSkill)
+	r.DELETE("/api/skills/:skill_id", a.deleteSkill)
+	r.GET("/api/skills/:skill_id/export.zip", a.exportSkillZip)
+	r.GET("/api/skills/:skill_id/file", a.getSkillFile)
+	r.PUT("/api/skills/:skill_id/file", limitBody(jsonBodyBytes), a.upsertSkillFile)
+	r.DELETE("/api/skills/:skill_id/file", a.deleteSkillFile)
+}

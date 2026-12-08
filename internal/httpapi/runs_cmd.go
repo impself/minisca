@@ -75,8 +75,7 @@ func (a api) startScanRun(c *gin.Context) {
 	}
 }
 
-// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：从检查点恢复已暂停的运行。
-func (a api) resumeScanRun(c *gin.Context) {
+func (a api) handleRunControl(c *gin.Context, status int, fn func(scanID, runID string) (any, error)) {
 	scanID, ok := scanIDParam(c)
 	if !ok {
 		return
@@ -85,16 +84,10 @@ func (a api) resumeScanRun(c *gin.Context) {
 	if !ok {
 		return
 	}
-	updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID)
+	payload, err := fn(scanID, runID)
 	switch {
 	case err == nil:
-		respondJSON(c, http.StatusAccepted, runItem{
-			ID: updated.ID, Status: updated.Status, Focus: updated.Focus,
-			Generation: updated.Generation, ControlState: updated.ControlState,
-			UsedCalls: updated.UsedCalls, UsedTokens: updated.UsedTokens,
-			PauseReason: updated.PauseReason,
-			StartedAt:   updated.StartedAt, FinishedAt: updated.FinishedAt,
-		})
+		respondJSON(c, status, payload)
 	case errors.Is(err, store.ErrTaskNotFound):
 		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
 	case errors.Is(err, store.ErrRunNotFound):
@@ -103,6 +96,8 @@ func (a api) resumeScanRun(c *gin.Context) {
 		respondError(c, http.StatusConflict, "scan_not_ready", "源码尚未就绪，暂不能恢复审查")
 	case errors.Is(err, app.ErrRunNotPaused):
 		respondError(c, http.StatusConflict, "run_not_paused", "当前运行未处于暂停状态")
+	case errors.Is(err, app.ErrRunNotRunning):
+		respondError(c, http.StatusConflict, "run_not_running", "当前运行已结束或未在运行中")
 	case errors.Is(err, app.ErrRunInProgress):
 		respondError(c, http.StatusConflict, "run_in_progress", "已有审查进行中，无法恢复")
 	case errors.Is(err, app.ErrCheckpointMissing):
@@ -112,81 +107,53 @@ func (a api) resumeScanRun(c *gin.Context) {
 	}
 }
 
+// resumeScanRun 处理 POST /api/scans/:id/runs/:run_id/resume：从检查点恢复已暂停的运行。
+func (a api) resumeScanRun(c *gin.Context) {
+	a.handleRunControl(c, http.StatusAccepted, func(scanID, runID string) (any, error) {
+		updated, err := a.svc.ResumeRun(c.Request.Context(), scanID, runID)
+		if err != nil {
+			return nil, err
+		}
+		return runItem{
+			ID: updated.ID, Status: updated.Status, Focus: updated.Focus,
+			Generation: updated.Generation, ControlState: updated.ControlState,
+			UsedCalls: updated.UsedCalls, UsedTokens: updated.UsedTokens,
+			PauseReason: updated.PauseReason,
+			StartedAt:   updated.StartedAt, FinishedAt: updated.FinishedAt,
+		}, nil
+	})
+}
+
 // stopPausedRun 处理 POST /api/scans/:id/runs/:run_id/stop：将暂停的运行直接按当前已有成果结束。
 func (a api) stopPausedRun(c *gin.Context) {
-	scanID, ok := scanIDParam(c)
-	if !ok {
-		return
-	}
-	runID, ok := runIDParam(c)
-	if !ok {
-		return
-	}
-	_, err := a.svc.StopPausedRun(c.Request.Context(), scanID, runID)
-	switch {
-	case err == nil:
-		respondJSON(c, http.StatusOK, gin.H{"run_id": runID, "status": "completed"})
-	case errors.Is(err, store.ErrTaskNotFound):
-		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
-	case errors.Is(err, store.ErrRunNotFound):
-		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
-	case errors.Is(err, app.ErrRunNotPaused):
-		respondError(c, http.StatusConflict, "run_not_paused", "当前运行未处于暂停状态")
-	default:
-		respondInternal(c, err)
-	}
+	a.handleRunControl(c, http.StatusOK, func(scanID, runID string) (any, error) {
+		if _, err := a.svc.StopPausedRun(c.Request.Context(), scanID, runID); err != nil {
+			return nil, err
+		}
+		return gin.H{"run_id": runID, "status": "completed"}, nil
+	})
 }
 
 // pauseRunningRun 处理 POST /api/scans/:id/runs/:run_id/pause：请求暂停正在运行的审查。
 // 暂停在当前轮次结束后的下一次模型请求生效，随后由 Python 保存检查点并提交
 // 阶段报告；这里只确认请求已受理，不等待暂停落库。
 func (a api) pauseRunningRun(c *gin.Context) {
-	scanID, ok := scanIDParam(c)
-	if !ok {
-		return
-	}
-	runID, ok := runIDParam(c)
-	if !ok {
-		return
-	}
-	err := a.svc.PauseRun(c.Request.Context(), scanID, runID)
-	switch {
-	case err == nil:
-		respondJSON(c, http.StatusAccepted, gin.H{"run_id": runID, "status": "pausing"})
-	case errors.Is(err, store.ErrTaskNotFound):
-		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
-	case errors.Is(err, store.ErrRunNotFound):
-		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
-	case errors.Is(err, app.ErrRunNotRunning):
-		respondError(c, http.StatusConflict, "run_not_running", "当前运行已结束或未在运行中")
-	default:
-		respondInternal(c, err)
-	}
+	a.handleRunControl(c, http.StatusAccepted, func(scanID, runID string) (any, error) {
+		if err := a.svc.PauseRun(c.Request.Context(), scanID, runID); err != nil {
+			return nil, err
+		}
+		return gin.H{"run_id": runID, "status": "pausing"}, nil
+	})
 }
 
 // cancelRunningRun 处理 POST /api/scans/:id/runs/:run_id/cancel：手动中止正在运行的审查。
 func (a api) cancelRunningRun(c *gin.Context) {
-	scanID, ok := scanIDParam(c)
-	if !ok {
-		return
-	}
-	runID, ok := runIDParam(c)
-	if !ok {
-		return
-	}
-	_, err := a.svc.CancelRun(c.Request.Context(), scanID, runID)
-	switch {
-	case err == nil:
-		respondJSON(c, http.StatusOK, gin.H{"run_id": runID, "status": "failed"})
-	case errors.Is(err, store.ErrTaskNotFound):
-		respondError(c, http.StatusNotFound, "scan_not_found", "会话不存在")
-	case errors.Is(err, store.ErrRunNotFound):
-		respondError(c, http.StatusNotFound, "run_not_found", "运行不存在或与会话不匹配")
-	case errors.Is(err, app.ErrRunNotRunning):
-		respondError(c, http.StatusConflict, "run_not_running", "当前运行已结束或未在运行中")
-	default:
-		respondInternal(c, err)
-	}
+	a.handleRunControl(c, http.StatusOK, func(scanID, runID string) (any, error) {
+		if _, err := a.svc.CancelRun(c.Request.Context(), scanID, runID); err != nil {
+			return nil, err
+		}
+		return gin.H{"run_id": runID, "status": "failed"}, nil
+	})
 }
 
 func (a api) deleteScan(c *gin.Context) {
@@ -205,4 +172,23 @@ func (a api) deleteScan(c *gin.Context) {
 	default:
 		respondInternal(c, err)
 	}
+}
+
+// registerRunRoutes 注册运行控制、报告下载、证据与工作项检视路由。
+func (a api) registerRunRoutes(r gin.IRoutes) {
+	r.POST("/api/scans/:id/runs", limitBody(jsonBodyBytes), a.startScanRun)
+	r.POST("/api/scans/:id/runs/:run_id/resume", limitBody(smallJSONBodyBytes), a.resumeScanRun)
+	r.POST("/api/scans/:id/runs/:run_id/stop", limitBody(smallJSONBodyBytes), a.stopPausedRun)
+	r.POST("/api/scans/:id/runs/:run_id/pause", limitBody(smallJSONBodyBytes), a.pauseRunningRun)
+	r.POST("/api/scans/:id/runs/:run_id/cancel", limitBody(smallJSONBodyBytes), a.cancelRunningRun)
+	r.POST("/api/scans/:id/controls", limitBody(smallJSONBodyBytes), a.controlScanFlow)
+	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
+	r.GET("/api/scans/:id/runs/:run_id/report.json", a.runDownload("json"))
+	r.GET("/api/scans/:id/runs/:run_id/report.md", a.runDownload("md"))
+	r.GET("/api/scans/:id/runs/:run_id/report.sarif", a.runDownload("sarif"))
+	r.POST("/api/scans/:id/runs/:run_id/annotations", limitBody(smallJSONBodyBytes), a.annotateRunItem)
+	r.POST("/api/scans/:id/runs/:run_id/findings/:index/skill-draft", limitBody(smallJSONBodyBytes), a.createFindingSkillDraft)
+	r.GET("/api/scans/:id/runs/:run_id/evidence/:evidence_id", a.scanEvidence)
+	r.GET("/api/scans/:id/runs/:run_id/work-items/:work_id", a.workItemDetails)
+	r.GET("/api/scans/:id/runs/:run_id/agent-plan", a.agentPlan)
 }

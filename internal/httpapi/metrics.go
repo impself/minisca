@@ -22,3 +22,8 @@ func (a api) scanFlowMetrics(c *gin.Context) {
 	}
 	promhttp.HandlerFor(registry, promhttp.HandlerOpts{}).ServeHTTP(c.Writer, c.Request)
 }
+
+// registerMetricsRoutes 注册指标路由。
+func (a api) registerMetricsRoutes(r gin.IRoutes) {
+	r.GET("/metrics", a.scanFlowMetrics)
+}

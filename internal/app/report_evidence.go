@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 )
 
@@ -69,6 +70,8 @@ func (s *Service) validateReportEvidence(ctx context.Context, scanID, runID stri
 			}
 		}
 	}
+	evCache := make(map[string]store.Evidence)
+	readByWorkCache := make(map[string]bool)
 	check := func(ref reportRef, role, workID string) error {
 		if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
 			return errors.New("invalid source reference")
@@ -76,14 +79,28 @@ func (s *Service) validateReportEvidence(ctx context.Context, scanID, runID stri
 		if allowed, _ := scope.ReadAccess(ref.Path); !allowed {
 			return errors.New("reference outside read scope")
 		}
-		evidence, err := s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
-		if err != nil || evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
+		evidence, ok := evCache[ref.EvidenceID]
+		if !ok {
+			var gerr error
+			evidence, gerr = s.Store.GetEvidence(ctx, scanID, runID, ref.EvidenceID)
+			if gerr != nil {
+				return errors.New("reference outside run evidence")
+			}
+			evCache[ref.EvidenceID] = evidence
+		}
+		if evidence.Path != ref.Path || ref.Start < evidence.StartLine || ref.End > evidence.EndLine {
 			return errors.New("reference outside run evidence")
 		}
 		if workID != "" {
-			readByWork, err := s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, role, workID)
-			if err != nil {
-				return err
+			rk := ref.EvidenceID + "\x00" + role + "\x00" + workID
+			readByWork, rok := readByWorkCache[rk]
+			if !rok {
+				var rerr error
+				readByWork, rerr = s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, role, workID)
+				if rerr != nil {
+					return rerr
+				}
+				readByWorkCache[rk] = readByWork
 			}
 			if !readByWork {
 				return fmt.Errorf("reference not read by %s work item", role)

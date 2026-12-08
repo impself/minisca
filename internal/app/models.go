@@ -137,11 +137,9 @@ func (s *Service) resolveScanLLMForPurpose(ctx context.Context, purpose string) 
 	if err != nil || client == nil || s.ForceGatewayLLM {
 		return client, modelName, profileID, err
 	}
-	key := strings.ToLower(strings.TrimSpace(purpose))
-	if key == "" || len(s.LLMConfig.ModelRoutes) == 0 {
-		return client, modelName, profileID, nil
-	}
-	routed := strings.TrimSpace(s.LLMConfig.ModelRoutes[key])
+	cfg := s.LLMConfig
+	cfg.Model = modelName
+	routed := cfg.ModelForPurpose(purpose)
 	if routed == "" || routed == modelName {
 		return client, modelName, profileID, nil
 	}

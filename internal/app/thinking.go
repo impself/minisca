@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 	"sync"
+
+	"github.com/impself/minisca/internal/tools"
 )
 
 const maxLiveThinkingBytes = 64 * 1024
@@ -150,11 +152,7 @@ func (r liveRun) append(delta string) {
 	}
 	if st.buf.Len() < maxLiveThinkingBytes {
 		remain := maxLiveThinkingBytes - st.buf.Len()
-		if len(delta) > remain {
-			st.buf.WriteString(delta[:remain])
-		} else {
-			st.buf.WriteString(delta)
-		}
+		st.buf.WriteString(tools.TruncateUTF8Bytes(delta, remain))
 	}
 	h.broadcastLocked(r.scanID, LiveThinkingEvent{
 		ScanID:  r.scanID,

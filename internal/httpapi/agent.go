@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -225,7 +224,7 @@ func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestI
 		if err != nil {
 			return
 		}
-		_, _ = c.Writer.WriteString("event: " + event + "\ndata: " + string(data) + "\n\n")
+		_ = writeSSEFrame(c, "", event, data)
 		c.Writer.Flush()
 	}
 
@@ -260,55 +259,32 @@ func (a api) agentSessionEvents(c *gin.Context) {
 	notifyCh, unsub := a.svc.Store.SubscribeAgentEvents(id)
 	defer unsub()
 
-	flushPending := func() bool {
-		for {
-			messages, err := a.svc.Store.AgentMessagesAfter(ctx, id, after, sseBatchLimit)
-			if err != nil {
-				log.Printf("sse: query agent messages of %s after %d: %v", id, after, err)
-				return false
-			}
-			if len(messages) == 0 {
-				return true
-			}
-			for _, message := range messages {
-				if err := writeAgentSSE(c, id, message); err != nil {
-					return false
+	a.streamSSE(c, sseFeed{
+		after:  after,
+		notify: notifyCh,
+		flush: func(after int64) (int64, bool) {
+			for {
+				messages, err := a.svc.Store.AgentMessagesAfter(ctx, id, after, sseBatchLimit)
+				if err != nil {
+					log.Printf("sse: query agent messages of %s after %d: %v", id, after, err)
+					return after, false
 				}
-				after = message.Seq
+				if len(messages) == 0 {
+					return after, true
+				}
+				for _, message := range messages {
+					if err := writeAgentSSE(c, id, message); err != nil {
+						return after, false
+					}
+					after = message.Seq
+				}
+				c.Writer.Flush()
+				if len(messages) < sseBatchLimit {
+					return after, true
+				}
 			}
-			c.Writer.Flush()
-			if len(messages) < sseBatchLimit {
-				return true
-			}
-		}
-	}
-	if !flushPending() {
-		return
-	}
-
-	poll := time.NewTicker(a.ssePoll)
-	defer poll.Stop()
-	heartbeat := time.NewTicker(a.sseHeartbeat)
-	defer heartbeat.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-heartbeat.C:
-			if _, err := c.Writer.WriteString(": ping\n\n"); err != nil {
-				return
-			}
-			c.Writer.Flush()
-		case <-notifyCh:
-			if !flushPending() {
-				return
-			}
-		case <-poll.C:
-			if !flushPending() {
-				return
-			}
-		}
-	}
+		},
+	})
 }
 
 func writeAgentSSE(c *gin.Context, sessionID string, message store.AgentMessage) error {
@@ -316,14 +292,7 @@ func writeAgentSSE(c *gin.Context, sessionID string, message store.AgentMessage)
 	if err != nil {
 		return err
 	}
-	if _, err := c.Writer.WriteString("id: " + strconv.FormatInt(message.Seq, 10) + "\n"); err != nil {
-		return err
-	}
-	if _, err := c.Writer.WriteString("event: agent.message\n"); err != nil {
-		return err
-	}
-	_, err = c.Writer.WriteString("data: " + string(data) + "\n\n")
-	return err
+	return writeSSEFrame(c, strconv.FormatInt(message.Seq, 10), "agent.message", data)
 }
 
 func (a api) setAgentSessionProject(c *gin.Context) {
@@ -404,4 +373,17 @@ func (a api) setAgentSessionModel(c *gin.Context) {
 	default:
 		respondInternal(c, err)
 	}
+}
+
+// registerAgentRoutes 注册通用对话会话路由。
+func (a api) registerAgentRoutes(r gin.IRoutes) {
+	r.POST("/api/agent/sessions", limitBody(maxAgentBodyBytes), a.createAgentSession)
+	r.GET("/api/agent/sessions", a.listAgentSessions)
+	r.GET("/api/agent/sessions/:id", a.agentSessionDetail)
+	r.DELETE("/api/agent/sessions/:id", a.deleteAgentSession)
+	r.POST("/api/agent/sessions/:id/messages", limitBody(maxAgentBodyBytes), a.sendAgentMessage)
+	r.POST("/api/agent/sessions/:id/cancel", limitBody(smallJSONBodyBytes), a.cancelAgentCall)
+	r.GET("/api/agent/sessions/:id/events", a.agentSessionEvents)
+	r.POST("/api/agent/sessions/:id/project", limitBody(smallJSONBodyBytes), a.setAgentSessionProject)
+	r.POST("/api/agent/sessions/:id/model", limitBody(smallJSONBodyBytes), a.setAgentSessionModel)
 }

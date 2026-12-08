@@ -8,8 +8,16 @@ REPORT_FORMAT_VERSION = "2"
 # 连续返回无法解析或缺少 actions/report 的无效协议回复上限；有效行动轮次不设上限。
 MAX_CONSECUTIVE_FORMAT_ERRORS = 3
 PAUSE_REASONS = ("user_paused",)
-MATERIALS_BYTE_LIMIT = 2_500_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
+MATERIALS_BYTE_LIMIT = context_selector.DEFAULT_BYTE_LIMIT  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
+_FILE_REF_RE = re.compile(r"\b([A-Za-z0-9_./-]+\.(?:py|java|go|ts|tsx|js|yml|yaml|xml|sql))\b")
+
+
+def _norm_path(path: object) -> str:
+    s = str(path or "").strip()
+    while s.startswith("./"):
+        s = s[2:]
+    return s
 
 SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责对源码快照做高精度、可核对的安全审计。
 
@@ -92,6 +100,8 @@ class BaseAgent:
         self._compactions = 0
         self._log: list[str] = []
         self._messages: list[dict] = []
+        self._msg_costs: list[tuple[int, int]] = []
+        self._msg_costs_dirty: bool = True
         self._omitted_refs: list[dict] = []
         self._sent_refs: list[dict] = []
         self._autochecker: dict = {}
@@ -129,6 +139,8 @@ class BaseAgent:
                 first_line = body.splitlines()[0][:180]
                 msg["content"] = f"{first_line}\n（较早轮次导航输出已微压缩，如需细查请按需重新检索）"
                 changed = True
+        if changed:
+            self._msg_costs_dirty = True
         return changed
 
     def spawned_subtasks(self) -> list[dict]:
@@ -254,11 +266,29 @@ class BaseAgent:
             {"role": "user", "content": rebuilt_user},
             *tail,
         ]
+        self._msg_costs_dirty = True
         self._compactions += 1
         with self._state_lock:
             self._active_message_spans.clear()
         self._log.append(f"（系统：已执行第 {self._compactions} 次证据保留型 L3 摘要压缩）")
         return True
+
+    @staticmethod
+    def _single_msg_cost(msg: dict) -> tuple[int, int]:
+        encoded = json.dumps(msg, ensure_ascii=False)
+        return len(encoded.encode("utf-8")) + 2, context_selector.estimate_tokens(encoded) + 2
+
+    def _messages_cost(self) -> tuple[int, int]:
+        if self._msg_costs_dirty or len(self._msg_costs) > len(self._messages):
+            self._msg_costs = [self._single_msg_cost(m) for m in self._messages]
+            self._msg_costs_dirty = False
+        elif len(self._msg_costs) < len(self._messages):
+            for m in self._messages[len(self._msg_costs):]:
+                self._msg_costs.append(self._single_msg_cost(m))
+        return (
+            2 + sum(b for b, _ in self._msg_costs),
+            2 + sum(t for _, t in self._msg_costs),
+        )
 
     def _prepare_turn_messages(self, selection: dict | None) -> list[dict]:
         """维护前缀稳定的多轮消息列表：L2 微压缩 → L3 渐进式 LLM 摘要压缩 → 超硬限安全重建。"""
@@ -271,25 +301,20 @@ class BaseAgent:
                 {"role": "system", "content": self._instruction},
                 {"role": "user", "content": selection["materials"]},
             ]
+            self._msg_costs_dirty = True
             return list(self._messages)
-        encoded = json.dumps(self._messages, ensure_ascii=False)
-        msg_bytes = len(encoded.encode("utf-8"))
-        msg_tokens = context_selector.estimate_tokens(encoded)
+        msg_bytes, msg_tokens = self._messages_cost()
         budget = max(512, self._max_context_tokens - context_selector.DEFAULT_OUTPUT_RESERVE_TOKENS)
         soft_tokens = int(budget * 0.7)
         soft_bytes = int((MATERIALS_BYTE_LIMIT - 16_000) * 0.7)
         if msg_bytes > soft_bytes or msg_tokens > soft_tokens:
             if self._micro_compact_messages():
-                encoded = json.dumps(self._messages, ensure_ascii=False)
-                msg_bytes = len(encoded.encode("utf-8"))
-                msg_tokens = context_selector.estimate_tokens(encoded)
+                msg_bytes, msg_tokens = self._messages_cost()
         llm_compact_tokens = int(budget * 0.82)
         llm_compact_bytes = int((MATERIALS_BYTE_LIMIT - 16_000) * 0.82)
         if msg_bytes > llm_compact_bytes or msg_tokens > llm_compact_tokens:
             if self._llm_compact_messages(selection):
-                encoded = json.dumps(self._messages, ensure_ascii=False)
-                msg_bytes = len(encoded.encode("utf-8"))
-                msg_tokens = context_selector.estimate_tokens(encoded)
+                msg_bytes, msg_tokens = self._messages_cost()
         if msg_bytes > MATERIALS_BYTE_LIMIT - 16_000 or msg_tokens > budget:
             if selection is None:
                 selection = self._select_materials()
@@ -302,6 +327,7 @@ class BaseAgent:
                 {"role": "system", "content": self._instruction},
                 {"role": "user", "content": rebuilt},
             ]
+            self._msg_costs_dirty = True
             with self._state_lock:
                 self._active_message_spans.clear()
         return list(self._messages)
@@ -369,16 +395,15 @@ class BaseAgent:
                 "请继续读取关键源码补证/证伪并更新假设状态，若缺少快照外配置请在 open_items 说明缺少什么"
             )
 
-        read_paths = {str(s.get("path") or "") for s in self._read_spans if s.get("path")}
+        read_paths = {_norm_path(s.get("path")) for s in self._read_spans if s.get("path")}
         read_basenames = {p.rsplit("/", 1)[-1] for p in read_paths}
-        file_ref_re = re.compile(r"\b([A-Za-z0-9_./-]+\.(?:py|java|go|ts|tsx|js|yml|yaml|xml|sql))\b")
         unread_mentions: list[str] = []
         for cand in (normalized.get("candidates") or []):
             if not isinstance(cand, dict):
                 continue
             text = f"{cand.get('description') or ''} {cand.get('trace') or ''}"
-            for match in file_ref_re.findall(text):
-                ref_path = match.strip("./")
+            for match in _FILE_REF_RE.findall(text):
+                ref_path = _norm_path(match)
                 base = ref_path.rsplit("/", 1)[-1]
                 if ref_path in read_paths or base in read_basenames:
                     continue
@@ -442,18 +467,19 @@ class BaseAgent:
 
     def snapshot(self) -> dict:
         """检查点保存的调查状态摘要。"""
-        return {
-            "goal": self._goal,
-            "role": self._role,
-            "work_id": self._work_id,
-            "rounds_used": self._round,
-            "read_spans": self._read_spans,
-            "hypotheses": self._hypotheses,
-            "omitted_refs": self._omitted_refs,
-            "sent_refs": self._sent_refs,
-            "autochecker": self._autochecker,
-            "transcript": self._log[-30:],
-        }
+        with self._state_lock:
+            return {
+                "goal": self._goal,
+                "role": self._role,
+                "work_id": self._work_id,
+                "rounds_used": self._round,
+                "read_spans": [dict(s) for s in self._read_spans],
+                "hypotheses": {k: dict(v) for k, v in self._hypotheses.items()},
+                "omitted_refs": [dict(r) for r in self._omitted_refs],
+                "sent_refs": [dict(r) for r in self._sent_refs],
+                "autochecker": dict(self._autochecker),
+                "transcript": list(self._log[-30:]),
+            }
 
     def _capture_autochecker(self, decision: dict) -> None:
         updated = {}
@@ -480,21 +506,6 @@ class BaseAgent:
             protocol.log(f"round.report failed: {exc}")
 
     # -- 行动执行 --
-
-    def _run_actions(self, actions: list) -> list[str]:
-        outputs: list[str] = []
-        for action in actions:
-            if self._is_cancelled():
-                break
-            if not isinstance(action, dict):
-                out = f"跳过无效行动：{action!r}"
-                self._log.append(out)
-                outputs.append(out)
-                continue
-            out = self._act(action)
-            self._log.append(out)
-            outputs.append(out)
-        return outputs
 
     def _act(self, action: dict) -> str:
         tool = action.get("tool")
@@ -572,11 +583,12 @@ class BaseAgent:
         return f"search {str(action.get('needle', ''))!r}（{len(hits)} 处）:\n{listing}{tail}"
 
     def _find_active_span(self, path: str, start: int, end: int) -> dict | None:
-        if not path or start < 1 or end < start or not self._messages:
+        norm = _norm_path(path)
+        if not norm or start < 1 or end < start or not self._messages:
             return None
         with self._state_lock:
             for span in reversed(self._active_message_spans):
-                if span["path"] == path and span["start"] <= start and span["end"] >= end:
+                if _norm_path(span["path"]) == norm and span["start"] <= start and span["end"] >= end:
                     return span
         return None
 
@@ -953,7 +965,9 @@ class BaseAgent:
         return result
 
     def _business_rule_ids(self, item: dict) -> list[str]:
-        rule_ids = item.get("rule_ids", [])
+        rule_ids = item.get("rule_ids") or []
+        if not isinstance(rule_ids, list):
+            return []
         allowed = {rule["id"] for rule in self._business_rules}
         return rule_ids if all(rule in allowed for rule in rule_ids) else []
 
@@ -975,7 +989,8 @@ class BaseAgent:
         return fields, ""
 
     def _in_read_span(self, path: str, start: int, end: int) -> bool:
-        return any(s["path"] == path and s["start"] <= start and end <= s["end"]
+        norm = _norm_path(path)
+        return any(_norm_path(s.get("path")) == norm and s["start"] <= start and end <= s["end"]
                    for s in self._read_spans)
 
     def _finding_refs(self, item: dict, path: str, start: int, end: int) -> list[dict]:
@@ -988,9 +1003,10 @@ class BaseAgent:
 
     def _refs_for(self, path: str, start: int, end: int) -> dict:
         """构造引用并附带读取凭证（evidence_id）：引用可回查的根据。"""
-        ref = {"path": path, "start": start, "end": end}
+        norm = _norm_path(path)
+        ref = {"path": norm, "start": start, "end": end}
         for s in self._read_spans:
-            if s["path"] == path and s["start"] <= start and end <= s["end"] and s.get("evidence_id"):
+            if _norm_path(s.get("path")) == norm and s["start"] <= start and end <= s["end"] and s.get("evidence_id"):
                 ref["evidence_id"] = s["evidence_id"]
                 break
         return ref

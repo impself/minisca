@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
+	"sync"
 	"unsafe"
 
 	sitter "github.com/tree-sitter/go-tree-sitter"
@@ -63,6 +65,30 @@ type langSpec struct {
 	lang func() unsafe.Pointer
 }
 
+var symbolParserPools sync.Map // map[string]*sync.Pool
+
+func acquireSymbolParser(spec langSpec) (*sitter.Parser, error) {
+	if poolAny, ok := symbolParserPools.Load(spec.name); ok {
+		if p, ok := poolAny.(*sync.Pool).Get().(*sitter.Parser); ok && p != nil {
+			return p, nil
+		}
+	}
+	p := sitter.NewParser()
+	if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+		p.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func releaseSymbolParser(lang string, p *sitter.Parser) {
+	if p == nil {
+		return
+	}
+	poolAny, _ := symbolParserPools.LoadOrStore(lang, &sync.Pool{})
+	poolAny.(*sync.Pool).Put(p)
+}
+
 var symbolLanguages = map[string]langSpec{
 	".go":   {name: "go", lang: tsgo.Language},
 	".py":   {name: "python", lang: tspy.Language},
@@ -101,14 +127,8 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 
 	res := SymbolsResult{ToolVersion: TreeSitterVersion, Items: []SymbolItem{}}
 	defCounts := map[string]int{}
-	parsers := map[string]*sitter.Parser{}
-	defer func() {
-		for _, p := range parsers {
-			p.Close()
-		}
-	}()
 	for _, entry := range targets {
-		allowed, _ := s.scope.ReadAccess(entry.Path)
+		allowed, _ := s.compiledScope.readAccess(entry.Path)
 		if !allowed {
 			res.SkippedDenied++
 			continue
@@ -118,7 +138,7 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 			res.UnsupportedFiles++
 			continue
 		}
-		extracted, err := s.loadFileSymbols(entry, spec, parsers)
+		extracted, err := s.loadFileSymbols(entry, spec)
 		if err != nil {
 			if errors.Is(err, ErrNotText) {
 				res.UnsupportedFiles++
@@ -153,7 +173,7 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 	return res, nil
 }
 
-func (s *Service) loadFileSymbols(entry workspace.FileEntry, spec langSpec, parsers map[string]*sitter.Parser) ([]SymbolItem, error) {
+func (s *Service) loadFileSymbols(entry workspace.FileEntry, spec langSpec) ([]SymbolItem, error) {
 	cacheKey := entry.Path + "\x00" + entry.SHA256
 	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
 		return s.sharedCache.getOrLoadFileSymbols(cacheKey, func() ([]SymbolItem, error) {
@@ -161,11 +181,11 @@ func (s *Service) loadFileSymbols(entry workspace.FileEntry, spec langSpec, pars
 			if err != nil {
 				return nil, err
 			}
-			p := sitter.NewParser()
-			defer p.Close()
-			if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+			p, err := acquireSymbolParser(spec)
+			if err != nil {
 				return nil, nil
 			}
+			defer releaseSymbolParser(spec.name, p)
 			return extractFileSymbolsWithParser(p, entry.Path, spec, raw), nil
 		})
 	}
@@ -180,16 +200,12 @@ func (s *Service) loadFileSymbols(entry workspace.FileEntry, spec langSpec, pars
 	if cached {
 		return extracted, nil
 	}
-	p := parsers[spec.name]
-	if p == nil {
-		p = sitter.NewParser()
-		if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
-			p.Close()
-			return nil, nil
-		}
-		parsers[spec.name] = p
+	p, err := acquireSymbolParser(spec)
+	if err != nil {
+		return nil, nil
 	}
 	extracted = extractFileSymbolsWithParser(p, entry.Path, spec, raw)
+	releaseSymbolParser(spec.name, p)
 	s.symbolMu.Lock()
 	if s.symbolCache == nil {
 		s.symbolCache = make(map[string][]SymbolItem)
@@ -210,7 +226,7 @@ func (s *Service) getOrBuildSymbolIndex() (*snapshotSymbolIndex, error) {
 			supported:    make(map[string]bool, len(s.files)),
 		}
 		for _, entry := range s.files {
-			allowed, _ := s.scope.ReadAccess(entry.Path)
+			allowed, _ := s.compiledScope.readAccess(entry.Path)
 			if !allowed {
 				idx.deniedCount++
 				continue
@@ -220,7 +236,7 @@ func (s *Service) getOrBuildSymbolIndex() (*snapshotSymbolIndex, error) {
 				idx.unsupportedCount++
 				continue
 			}
-			extracted, err := s.loadFileSymbols(entry, spec, nil)
+			extracted, err := s.loadFileSymbols(entry, spec)
 			if err != nil {
 				if errors.Is(err, ErrNotText) {
 					idx.unsupportedCount++
@@ -292,7 +308,7 @@ func (s *Service) symbolsFromSharedIndex(q SymbolsQuery, mode string, limit int,
 			continue
 		}
 		// 返回前强制执行当前请求的权限过滤，杜绝跨范围泄漏。
-		if allowed, _ := s.scope.ReadAccess(item.Path); !allowed {
+		if allowed, _ := s.compiledScope.readAccess(item.Path); !allowed {
 			continue
 		}
 		if !symbolMatches(item, mode, q.Symbol) {
@@ -320,7 +336,7 @@ func (s *Service) symbolsFromSharedIndex(q SymbolsQuery, mode string, limit int,
 			if !pathMatches(d.Path) {
 				continue
 			}
-			if allowed, _ := s.scope.ReadAccess(d.Path); !allowed {
+			if allowed, _ := s.compiledScope.readAccess(d.Path); !allowed {
 				continue
 			}
 			defs++
@@ -339,7 +355,7 @@ func (s *Service) symbolsFromSharedIndex(q SymbolsQuery, mode string, limit int,
 		res.UnsupportedFiles = idx.unsupportedCount
 	} else {
 		for _, f := range targets {
-			if allowed, _ := s.scope.ReadAccess(f.Path); !allowed {
+			if allowed, _ := s.compiledScope.readAccess(f.Path); !allowed {
 				res.SkippedDenied++
 				continue
 			}
@@ -367,10 +383,15 @@ func (s *Service) resolveTargetFiles(filterPath string) ([]workspace.FileEntry, 
 		return nil, fmt.Errorf("%w: %s", ErrOutsideSnapshot, filterPath)
 	}
 	entry := strings.TrimSuffix(filterPath, "/")
+	dirPrefix := entry + "/"
+	startIdx := sort.Search(len(s.files), func(i int) bool { return s.files[i].Path >= entry })
 	var out []workspace.FileEntry
-	for _, f := range s.files {
-		if isPrefixEntry(f.Path, entry) {
+	for i := startIdx; i < len(s.files); i++ {
+		f := s.files[i]
+		if f.Path == entry || strings.HasPrefix(f.Path, dirPrefix) {
 			out = append(out, f)
+		} else if f.Path > dirPrefix {
+			break
 		}
 	}
 	return out, nil

@@ -104,75 +104,49 @@ func NewSharedCache(cfg SharedCacheConfig) *SharedCache {
 	}
 }
 
-func (c *SharedCache) getOrLoadFile(key string, load func() (cachedFile, error)) (cachedFile, error) {
-	if v, ok := c.files.Get(key); ok {
+func getOrLoad[V any](lru *boundedLRU[V], fg *flightGroup[V], key string, sizeFn func(V) int64, load func() (V, error)) (V, error) {
+	if v, ok := lru.Get(key); ok {
 		return v, nil
 	}
-	return c.fileFlight.Do(key, func() (cachedFile, error) {
-		if v, ok := c.files.Get(key); ok {
+	return fg.Do(key, func() (V, error) {
+		if v, ok := lru.Get(key); ok {
 			return v, nil
 		}
 		v, err := load()
 		if err != nil {
-			return cachedFile{}, err
+			var zero V
+			return zero, err
 		}
-		size := estimateCachedFileBytes(v)
-		if int64(len(v.raw)) <= c.maxSingleFileBytes {
-			c.files.Put(key, v, size)
+		var sz int64
+		if sizeFn != nil {
+			sz = sizeFn(v)
+		}
+		if sz >= 0 {
+			lru.Put(key, v, sz)
 		}
 		return v, nil
 	})
+}
+
+func (c *SharedCache) getOrLoadFile(key string, load func() (cachedFile, error)) (cachedFile, error) {
+	return getOrLoad(c.files, &c.fileFlight, key, func(v cachedFile) int64 {
+		if int64(len(v.raw)) > c.maxSingleFileBytes {
+			return -1
+		}
+		return estimateCachedFileBytes(v)
+	}, load)
 }
 
 func (c *SharedCache) getOrLoadFileSymbols(key string, load func() ([]SymbolItem, error)) ([]SymbolItem, error) {
-	if v, ok := c.fileSymbols.Get(key); ok {
-		return v, nil
-	}
-	return c.symFileFlight.Do(key, func() ([]SymbolItem, error) {
-		if v, ok := c.fileSymbols.Get(key); ok {
-			return v, nil
-		}
-		v, err := load()
-		if err != nil {
-			return nil, err
-		}
-		c.fileSymbols.Put(key, v, 0)
-		return v, nil
-	})
+	return getOrLoad(c.fileSymbols, &c.symFileFlight, key, nil, load)
 }
 
 func (c *SharedCache) getOrLoadSymbolIndex(key string, load func() (*snapshotSymbolIndex, error)) (*snapshotSymbolIndex, error) {
-	if v, ok := c.symbolIndexes.Get(key); ok {
-		return v, nil
-	}
-	return c.symIndexFlight.Do(key, func() (*snapshotSymbolIndex, error) {
-		if v, ok := c.symbolIndexes.Get(key); ok {
-			return v, nil
-		}
-		v, err := load()
-		if err != nil {
-			return nil, err
-		}
-		c.symbolIndexes.Put(key, v, 0)
-		return v, nil
-	})
+	return getOrLoad(c.symbolIndexes, &c.symIndexFlight, key, nil, load)
 }
 
 func (c *SharedCache) getOrLoadFileSurface(key string, load func() (cachedFileSurface, error)) (cachedFileSurface, error) {
-	if v, ok := c.fileSurface.Get(key); ok {
-		return v, nil
-	}
-	return c.surfaceFlight.Do(key, func() (cachedFileSurface, error) {
-		if v, ok := c.fileSurface.Get(key); ok {
-			return v, nil
-		}
-		v, err := load()
-		if err != nil {
-			return cachedFileSurface{}, err
-		}
-		c.fileSurface.Put(key, v, 0)
-		return v, nil
-	})
+	return getOrLoad(c.fileSurface, &c.surfaceFlight, key, nil, load)
 }
 
 func (c *SharedCache) getOrLoadSemgrep(ctx context.Context, key string, load func() (SemgrepResult, error)) (SemgrepResult, error) {
@@ -218,9 +192,9 @@ func estimateCachedFileBytes(f cachedFile) int64 {
 	return int64(len(f.raw))*2 + int64(len(f.lines))*16 + 64
 }
 
-// splitLines 将已验证的 UTF-8 文本按行切分并去除 \r，与 readLines 原行为一致。
-func splitLines(raw []byte) []string {
-	text := strings.TrimSuffix(string(raw), "\n")
+// SplitLines 将文本按 \n 拆分并去除行尾 \r，空文本返回空切片，与工具读取的行语义一致。
+func SplitLines(text string) []string {
+	text = strings.TrimSuffix(text, "\n")
 	if text == "" {
 		return []string{}
 	}
@@ -229,6 +203,10 @@ func splitLines(raw []byte) []string {
 		lines[i] = strings.TrimSuffix(line, "\r")
 	}
 	return lines
+}
+
+func splitLines(raw []byte) []string {
+	return SplitLines(string(raw))
 }
 
 // boundedLRU 是线程安全的有界 LRU 缓存，支持按条数或字节数上限淘汰最久未用项。

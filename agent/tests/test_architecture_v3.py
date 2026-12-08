@@ -617,6 +617,49 @@ class ArchitectureV3Tests(unittest.TestCase):
         self.assertEqual(len(arb_snaps), 0)
         self.assertEqual(arb_rep["candidates"][0]["verification_review"].get("arbiter_verdict"), "skipped_missing_external_config")
 
+    def test_stage_synthesize_mode_returns_reduced_report(self):
+        """ScanFlow finalize 调用 stage_synthesize 返回归约后的候选与 attack_chains。"""
+        from minisca_agent.pipeline import ScanPipeline
+
+        files = {"a.py": ["x = 1"]}
+        script = [
+            {"ok": True, "content": "", "tool_calls": [{
+                "id": "sy-st",
+                "function": {"name": "submit_synthesis", "arguments": json.dumps({
+                    "duplicate_groups": [{"keep": "C1", "merge": ["C2"], "reason": "同根因重复"}],
+                    "attack_chains": [],
+                    "executive_summary": "合并重复并保留空攻击链",
+                })},
+            }]},
+        ]
+        ch = FakeChannel(script, files)
+        start_msg = {
+            "type": "start",
+            "request_id": "req-synth",
+            "mode": "stage_synthesize",
+            "goal": "汇总",
+            "stage_payload": {
+                "goal": "汇总",
+                "report": {
+                    "stop_reason": "model_concluded",
+                    "candidates": [
+                        {"title": "硬编码密钥", "location": {"path": "a.py", "start": 1, "end": 1}, "description": "详细描述", "refs": [{"path": "a.py", "start": 1, "end": 1, "evidence_id": "e1"}]},
+                        {"title": "硬编码密钥重复", "location": {"path": "a.py", "start": 1, "end": 1}, "description": "短", "refs": [{"path": "a.py", "start": 1, "end": 1, "evidence_id": "e2"}]},
+                    ],
+                    "excluded": [],
+                    "open_items": [],
+                },
+            },
+        }
+        pipe = ScanPipeline(ch, start_msg)
+        pipe.handle_message(start_msg)
+        self.assertEqual(len(ch.replies), 1)
+        rep = ch.replies[0]
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["stage"], "synthesize")
+        self.assertEqual(len(rep["report"]["candidates"]), 1)
+        self.assertEqual(rep["report"]["attack_chains"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

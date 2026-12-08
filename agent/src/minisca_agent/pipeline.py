@@ -45,7 +45,7 @@ def fit_checkpoint_state(state: dict, max_bytes: int = CHECKPOINT_STATE_MAX_BYTE
 
 
 # start 消息支持的执行模式；__main__ 据此决定是否起执行线程，handle_message 据此分派。
-MODES = ("check", "run", "source_probe", "source_review", "stage_plan", "stage_investigate", "stage_verify", "stage_arbitrate")
+MODES = ("check", "run", "source_probe", "source_review", "stage_plan", "stage_investigate", "stage_verify", "stage_arbitrate", "stage_synthesize")
 
 
 def _stage_after(stage: str, report: dict) -> str:
@@ -129,6 +129,8 @@ class ScanPipeline:
                 self._run_stage_verify(message)
             elif mode == "stage_arbitrate":
                 self._run_stage_arbitrate(message)
+            elif mode == "stage_synthesize":
+                self._run_stage_synthesize(message)
             return
         if mtype == "cancel":
             self._cancel_event.set()
@@ -392,6 +394,35 @@ class ScanPipeline:
             )
         except protocol.ProtocolError as exc:
             self._channel.reply(message, "stage.result", ok=False, stage="arbitrate", error=str(exc))
+        finally:
+            self._finished = True
+
+    def _run_stage_synthesize(self, message: dict) -> None:
+        payload = self._start.get("stage_payload")
+        if not isinstance(payload, dict) or not isinstance(payload.get("report"), dict):
+            self._channel.reply(message, "stage.result", ok=False, stage="synthesize",
+                                error="stage_synthesize requires stage_payload.report")
+            self._finished = True
+            return
+        goal = str(payload.get("goal") or self._start.get("goal") or "")
+        try:
+            updated, _snap = synthesizer.run_synthesizer(
+                self._channel,
+                self._tools,
+                self._llm,
+                payload["report"],
+                goal=goal,
+                cancel_event=self._cancel_event,
+            )
+            self._channel.reply(
+                message,
+                "stage.result",
+                ok=True,
+                stage="synthesize",
+                report=_strip_nul(updated),
+            )
+        except protocol.ProtocolError as exc:
+            self._channel.reply(message, "stage.result", ok=False, stage="synthesize", error=str(exc))
         finally:
             self._finished = True
 

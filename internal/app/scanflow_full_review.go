@@ -821,6 +821,11 @@ func (s *Service) finalizeScanFlowReview(
 	if businessProfile != nil {
 		mergedObj["business_profile"] = businessProfile
 	}
+	if config.PythonPath != "" && len(candidates) >= 2 {
+		if synthObj := s.synthesizeScanFlowReport(ctx, lease, details, run, effScope, config, mergedObj); synthObj != nil {
+			mergedObj = synthObj
+		}
+	}
 	mergedRaw, err := json.Marshal(mergedObj)
 	if err != nil {
 		return scanflow.Execution{}, err
@@ -930,18 +935,25 @@ func (s *Service) arbitrateDisputedCandidates(
 			kept = append(kept, cand)
 			continue
 		}
-		loc, _ := cand["location"].(map[string]any)
-		if loc == nil {
+		rawFinding, err := json.Marshal(cand)
+		if err != nil {
 			kept = append(kept, cand)
 			continue
 		}
+		var finding reportFinding
+		if err := json.Unmarshal(rawFinding, &finding); err != nil || finding.Location.Path == "" {
+			kept = append(kept, cand)
+			continue
+		}
+		loc := scanFlowLocation{Path: finding.Location.Path, Start: finding.Location.Start, End: finding.Location.End}
 		arbWorkKey := fmt.Sprintf("%s/A-%d", lease.WorkKey, idx+1)
 		arbPayload := map[string]any{
-			"work_id":         arbWorkKey,
-			"snapshot_id":     lease.SnapshotDigest,
-			"goal":            cmp.Or(run.ComposedGoal, "安全审计争议仲裁"),
-			"scope":           map[string]any{"analyze": effScope.Analyze, "deny_read": effScope.DenyRead},
-			"target_location": loc,
+			"work_id":           arbWorkKey,
+			"snapshot_id":       lease.SnapshotDigest,
+			"goal":              cmp.Or(run.ComposedGoal, "安全审计争议仲裁"),
+			"scope":             map[string]any{"analyze": effScope.Analyze, "deny_read": effScope.DenyRead},
+			"target_location":   loc,
+			"related_locations": collectRelatedLocations(finding, loc),
 			"worker_claim": map[string]any{
 				"title":       cand["title"],
 				"cwe":         cand["cwe"],
@@ -970,6 +982,12 @@ func (s *Service) arbitrateDisputedCandidates(
 		if err := json.Unmarshal(ev["arbitration"], &arb); err != nil {
 			kept = append(kept, cand)
 			continue
+		}
+		if arb.Decision == "uphold" {
+			if err := validateIndependentCoverage(finding, arb.Refs, "arbiter", true, run.BusinessContext != nil); err != nil {
+				arb.Decision = "uncertain"
+				arb.Reason = "仲裁缺少独立引用：" + err.Error()
+			}
 		}
 		switch arb.Decision {
 		case "uphold":
@@ -1004,6 +1022,38 @@ func (s *Service) arbitrateDisputedCandidates(
 		}
 	}
 	return kept, excluded, openItems
+}
+
+// synthesizeScanFlowReport 在 ScanFlow 汇总前调用 Synthesizer 对已确认候选做语义去重归并（保留 merged_from）
+// 并基于源码证据识别组合攻击链（无因果链时返回空数组）；调用失败时平滑回退原报告，不阻断落库。
+func (s *Service) synthesizeScanFlowReport(
+	ctx context.Context,
+	lease scanflow.Lease,
+	details TaskDetails,
+	run store.Run,
+	effScope tools.Scope,
+	config workerhost.Config,
+	mergedObj map[string]any,
+) map[string]any {
+	payloadRaw, err := json.Marshal(map[string]any{
+		"goal":   cmp.Or(run.ComposedGoal, "汇总去重与组合攻击链分析"),
+		"report": mergedObj,
+	})
+	if err != nil {
+		return nil
+	}
+	ev, err := s.runStagePython(ctx, lease, details, run, effScope, config, "stage_synthesize", payloadRaw)
+	if err != nil || len(ev["report"]) == 0 || string(ev["report"]) == "null" {
+		return nil
+	}
+	var updated map[string]any
+	if err := json.Unmarshal(ev["report"], &updated); err != nil {
+		return nil
+	}
+	if _, ok := updated["candidates"]; !ok {
+		return nil
+	}
+	return updated
 }
 
 func buildVerificationReview(has bool, vr scanFlowVerifyResult) map[string]any {

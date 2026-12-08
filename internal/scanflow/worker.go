@@ -76,20 +76,25 @@ func (w *Worker) ProcessTask(ctx context.Context, task *asynq.Task) error {
 	if err != nil {
 		return messageError(err)
 	}
-	log.Printf("scanflow: owner=%s work_id=%s generation=%d attempt=%d fencing_token=%d",
-		w.ownerID, lease.WorkID, lease.Run.Generation, lease.Attempt, lease.FencingToken)
+	return messageError(w.ExecuteLease(ctx, lease))
+}
+
+// ExecuteLease 在已持有租约的工作项上运行阶段执行器，负责心跳续租、失败登记与恰好一次生效提交。
+func (w *Worker) ExecuteLease(ctx context.Context, lease Lease) error {
+	log.Printf("scanflow: owner=%s work_id=%s work_key=%s kind=%s generation=%d attempt=%d fencing_token=%d",
+		w.ownerID, lease.WorkID, lease.WorkKey, lease.Kind, lease.Run.Generation, lease.Attempt, lease.FencingToken)
 
 	execution, err := w.executeWithLease(ctx, lease)
 	if err != nil {
-		return messageError(err)
+		return err
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, workWriteLimit)
 	defer cancel()
 	if execution.Failure != nil {
-		return messageError(w.service.Fail(writeCtx, lease, execution.Failure.Error(), []byte(`{}`)))
+		return w.service.Fail(writeCtx, lease, execution.Failure.Error(), []byte(`{}`))
 	}
 	_, _, err = w.service.CommitEffect(writeCtx, lease, "work:"+lease.WorkID, execution.Result, execution.Next)
-	return messageError(err)
+	return err
 }
 
 func (w *Worker) executeWithLease(ctx context.Context, lease Lease) (Execution, error) {

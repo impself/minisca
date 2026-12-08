@@ -209,3 +209,75 @@ func TestExpandInvestigateWithSubtasksAndBatchVerify(t *testing.T) {
 	})
 	assertFinalize(t, f.load(t, run), 0, true)
 }
+
+// TestRunSingleRunLocalWithoutRedis 验证零 Redis 依赖的纯 PostgreSQL 本地 Worker 池能并发驱动
+// plan -> investigate -> batch verify + subtask -> finalize 全流程并把运行推进至 completed 终态。
+func TestRunSingleRunLocalWithoutRedis(t *testing.T) {
+	f := newFlow(t)
+	run := f.startRun(t)
+	ctx := t.Context()
+
+	var executed sync.Map
+	status, err := scanflow.RunSingleRunLocal(ctx, f.pool, "local-test", run.RunID, 2,
+		func(ctx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
+			executed.Store(lease.WorkKey, lease.Kind)
+			switch lease.Kind {
+			case "plan":
+				return scanflow.Execution{
+					Result: []byte(`{"ok":true}`),
+					Next: func(ctx context.Context, tx pgx.Tx) error {
+						return scanflow.ExpandPlan(ctx, tx, lease.Run, []scanflow.Item{
+							{Key: "I1", Payload: []byte(`{"work_id":"I1","depth":0}`)},
+							{Key: "I2", Payload: []byte(`{"work_id":"I2","depth":0}`)},
+						})
+					},
+				}, nil
+			case "investigate":
+				if lease.WorkKey == "I1" {
+					return scanflow.Execution{
+						Result: []byte(`{"work":"I1"}`),
+						Next: func(ctx context.Context, tx pgx.Tx) error {
+							return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, lease.Run, "I1",
+								[]scanflow.Item{{Key: "I1/VB-1", Payload: []byte(`{"batch":true}`)}},
+								[]scanflow.Item{{Key: "I1/S1", Payload: []byte(`{"work_id":"I1/S1","depth":1}`)}},
+							)
+						},
+					}, nil
+				}
+				return scanflow.Execution{
+					Result: []byte(`{"work":"done"}`),
+					Next: func(ctx context.Context, tx pgx.Tx) error {
+						return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, lease.Run, lease.WorkKey, nil, nil)
+					},
+				}, nil
+			case "verify":
+				return scanflow.Execution{
+					Result: []byte(`{"batch":true}`),
+					Next: func(ctx context.Context, tx pgx.Tx) error {
+						return scanflow.ReleaseFinalize(ctx, tx, lease.Run)
+					},
+				}, nil
+			case "finalize":
+				return scanflow.Execution{
+					Result: []byte(`{"stop_reason":"model_concluded"}`),
+					Next: func(ctx context.Context, tx pgx.Tx) error {
+						_, err := tx.Exec(ctx, `UPDATE review_runs SET status = 'completed', finished_at = now() WHERE id = $1::uuid`, lease.Run.RunID)
+						return err
+					},
+				}, nil
+			default:
+				return scanflow.Execution{Failure: fmt.Errorf("unexpected kind %s", lease.Kind)}, nil
+			}
+		})
+	if err != nil {
+		t.Fatalf("RunSingleRunLocal failed: %v", err)
+	}
+	if status != "completed" {
+		t.Fatalf("want completed status, got %q", status)
+	}
+	for _, key := range []string{"plan", "I1", "I2", "I1/VB-1", "I1/S1", "finalize"} {
+		if _, ok := executed.Load(key); !ok {
+			t.Errorf("expected work_key %s to be executed by local PG pool", key)
+		}
+	}
+}

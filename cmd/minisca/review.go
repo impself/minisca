@@ -14,8 +14,10 @@ import (
 	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
+	"github.com/impself/minisca/internal/scanflow"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
+	"github.com/impself/minisca/internal/workerhost"
 )
 
 // reviewCommand 实现 review run / review show。run 经 WorkerHost 执行
@@ -42,8 +44,9 @@ func reviewRun(args []string) error {
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
 	businessFile := fs.String("business-context", "", "业务规则 JSON 文件（包含 rules 字符串数组）")
-	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）、arbitrate（复核+争议仲裁）或 single（单 Agent 对照）")
-	profile := fs.Bool("profile", false, "审查前自动运行业务背景分析 Agent（--mode arbitrate 时默认开启）")
+	mode := fs.String("mode", "arbitrate", "审查模式：arbitrate/verify（默认统一走 Go ScanFlow 引擎）或 single（单 Agent 对照）")
+	workers := fs.Int("workers", 2, "ScanFlow 本地 PostgreSQL Worker 并发数")
+	profile := fs.Bool("profile", false, "审查前自动运行业务背景分析 Agent（ScanFlow 模式下默认开启）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
@@ -110,6 +113,10 @@ func reviewRun(args []string) error {
 		fmt.Printf("中断运行已登记为失败: %s\n", runID)
 	}
 
+	// 除显式 --mode single 单 Agent 对照外，CLI 与 Web 统一走 Go ScanFlow 引擎（纯 PG，无需 Redis）。
+	useScanFlow := *mode != "single"
+	service.SetScanFlowMode(useScanFlow)
+
 	var runID, goal string
 	if businessContext != nil {
 		run, err := service.CreateFollowUpRun(ctx, *id, app.FollowUpInput{
@@ -120,12 +127,33 @@ func reviewRun(args []string) error {
 		}
 		runID, goal = run.ID, run.Goal
 	} else {
-		runID, goal, err = createTechnicalRun(ctx, service, *id, *prompt, cfg.LLM.Model)
+		runID, goal, err = createTechnicalRun(ctx, service, *id, *prompt, cfg.LLM.Model, useScanFlow)
 		if err != nil {
 			return err
 		}
 	}
 	fmt.Println("run_id:", runID)
+
+	if useScanFlow {
+		hostConfig := workerhost.Config{
+			PythonPath:   app.DefaultPythonPath(),
+			WorkDir:      "data/agent-work",
+			StartTimeout: 30 * time.Second,
+		}
+		ownerPrefix := fmt.Sprintf("cli-%d", os.Getpid())
+		status, err := scanflow.RunSingleRunLocal(ctx, st.Pool(), ownerPrefix, runID, *workers,
+			func(execCtx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
+				return service.ExecuteScanFlowWork(execCtx, lease, hostConfig)
+			})
+		if err != nil {
+			return err
+		}
+		if status != "completed" {
+			return fmt.Errorf("运行结束状态为 %s；用 review show %s 查看详情", status, runID)
+		}
+		fmt.Println("运行终态已保存；用 review show 查询报告")
+		return nil
+	}
 
 	requestTimeout := 60 * time.Second
 	if service.LLM != nil {
@@ -150,7 +178,7 @@ func reviewRun(args []string) error {
 	return nil
 }
 
-func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus, model string) (runID, goal string, err error) {
+func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus, model string, useScanFlow bool) (runID, goal string, err error) {
 	details, err := service.TaskDetails(ctx, taskID)
 	if err != nil {
 		return "", "", err
@@ -171,10 +199,15 @@ func createTechnicalRun(ctx context.Context, service *app.Service, taskID, focus
 	if focus != "" {
 		goal += "\n本次重点：" + focus
 	}
-	runID, err = service.Store.StartReviewWithBudget(ctx, store.ReviewRunInput{
+	input := store.ReviewRunInput{
 		TaskID: taskID, SnapshotDigest: digest, Model: model, Focus: focus, ParentRunID: parent,
 		ComposedGoal: goal,
-	})
+	}
+	if useScanFlow {
+		runID, err = service.StartScanFlowReview(ctx, input)
+		return runID, goal, err
+	}
+	runID, err = service.Store.StartReviewWithBudget(ctx, input)
 	return runID, goal, err
 }
 

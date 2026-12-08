@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
 // spawnPython 构造命令、建立三条管道并启动进程；进程树挂接失败时终止已启动的进程并清理管道。
@@ -13,8 +15,27 @@ func spawnPython(cfg Config) (cmd *exec.Cmd, stdin io.WriteCloser, stdout, stder
 	if args == nil {
 		args = []string{"-m", "minisca_agent"}
 	}
-	cmd = exec.Command(cfg.PythonPath, args...)
-	cmd.Dir = cfg.WorkDir
+	pythonPath := cfg.PythonPath
+	// 含路径分隔符的相对解释器路径在设置 cmd.Dir 后会被 Go/Windows 相对 WorkDir 解析导致找不到文件，
+	// 这里统一相对当前工作目录转为绝对路径。
+	if strings.ContainsAny(pythonPath, `/\`) && !filepath.IsAbs(pythonPath) {
+		absPython, err := filepath.Abs(pythonPath)
+		if err != nil {
+			return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: resolve python path: %w", err)
+		}
+		pythonPath = absPython
+	}
+	workDir := cfg.WorkDir
+	if workDir != "" {
+		if absDir, err := filepath.Abs(workDir); err == nil {
+			workDir = absDir
+		}
+		if err := os.MkdirAll(workDir, 0o755); err != nil {
+			return nil, nil, nil, nil, nil, fmt.Errorf("workerhost: prepare work dir: %w", err)
+		}
+	}
+	cmd = exec.Command(pythonPath, args...)
+	cmd.Dir = workDir
 	prepareCommand(cmd)
 	// 环境变量白名单：Python 只取得运行必需项，数据库凭据与供应商密钥
 	// 不进入子进程环境（的真实权限机制之一）。

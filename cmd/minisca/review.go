@@ -17,7 +17,6 @@ import (
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
-	"github.com/impself/minisca/internal/workerhost"
 )
 
 // reviewCommand 实现 review run / review show。run 经 WorkerHost 执行
@@ -74,7 +73,6 @@ func reviewRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	// 配置了模型时不设固定单次或会话超时，仅响应中断信号；无模型时保留 10 分钟保护。
 	var llmClient *llm.Client
 	var llmCfg config.LLMConfig
 	var modelName string
@@ -83,13 +81,8 @@ func reviewRun(args []string) error {
 		llmClient = llm.New(resolved)
 		modelName = resolved.Model
 	}
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if llmClient != nil {
-		ctx, cancel = signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	} else {
-		ctx, cancel = context.WithTimeout(context.Background(), 10*time.Minute)
-	}
+	// 中断信号始终注册：模型也可以只保存在数据库（网页配置），取消流程不依赖配置来源。
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	st, err := store.Connect(ctx, cfg.ResolveDSN())
 	if err != nil {
@@ -100,6 +93,13 @@ func reviewRun(args []string) error {
 	service.LLMConfig = llmCfg
 	service.LLM = llmClient
 	service.ModelName = modelName
+	// 有可用模型时不设固定会话或单次请求超时；文件、环境和数据库都没有模型时保留 10 分钟保护。
+	modelReady := service.ScanModelAvailable(ctx)
+	if !modelReady {
+		var runCancel context.CancelFunc
+		ctx, runCancel = context.WithTimeout(ctx, 10*time.Minute)
+		defer runCancel()
+	}
 
 	// ScanFlow 模式通过 PG 事务租约与常驻 serve 安全并发协作，不再争抢 serve 实例锁，
 	// 也不调用 RecoverInterruptedRuns 以免误中断 serve 正在导入的 Web 任务；
@@ -136,10 +136,9 @@ func reviewRun(args []string) error {
 	fmt.Println("run_id:", runID)
 
 	if useScanFlow {
-		hostConfig := workerhost.Config{
-			PythonPath:   app.DefaultPythonPath(),
-			WorkDir:      "data/agent-work",
-			StartTimeout: 30 * time.Second,
+		hostConfig, err := resolveWorkerHostConfig(app.DefaultPythonPath())
+		if err != nil {
+			return err
 		}
 		ownerPrefix := fmt.Sprintf("cli-%d", os.Getpid())
 		status, err := scanflow.RunSingleRunLocal(ctx, st.Pool(), ownerPrefix, runID, *workers,
@@ -166,7 +165,7 @@ func reviewRun(args []string) error {
 	}
 
 	requestTimeout := 60 * time.Second
-	if service.LLM != nil {
+	if modelReady {
 		requestTimeout = 0
 	}
 	result, err := service.RunAgentRunWithOptions(ctx, app.DefaultPythonPath(),

@@ -19,7 +19,6 @@ import (
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/impself/minisca/internal/store"
-	"github.com/impself/minisca/internal/workerhost"
 )
 
 // runServe 默认只监听本机地址，使用统一的 Go ScanFlow 引擎执行 Web 审查任务：
@@ -66,7 +65,7 @@ func runServe(args []string) error {
 		defer cancel()
 		_ = lock.Release(relCtx)
 	}()
-	if _, err := st.RecoverInterruptedRuns(sigCtx); err != nil {
+	if _, err := svc.RecoverInterruptedRuns(sigCtx); err != nil {
 		return err
 	}
 	if err := st.RecoverInterruptedAgentCalls(sigCtx); err != nil {
@@ -92,10 +91,9 @@ func runServe(args []string) error {
 		app.StartScanFlowDispatcher(sigCtx, dispatcher)
 		close(poolDone)
 	} else {
-		hostConfig := workerhost.Config{
-			PythonPath:   *pythonPath,
-			WorkDir:      "data/agent-work",
-			StartTimeout: 30 * time.Second,
+		hostConfig, err := resolveWorkerHostConfig(*pythonPath)
+		if err != nil {
+			return err
 		}
 		ownerPrefix := fmt.Sprintf("serve-%d", os.Getpid())
 		go func() {

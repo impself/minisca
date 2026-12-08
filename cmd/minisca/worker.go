@@ -45,19 +45,12 @@ func workerCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	interpreter, err := filepath.Abs(*python)
+	hostCfg, err := resolveWorkerHostConfig(*python)
 	if err != nil {
 		return err
 	}
-	if info, err := os.Stat(interpreter); err != nil {
-		return fmt.Errorf("检查 Python 解释器: %w", err)
-	} else if !info.Mode().IsRegular() {
-		return fmt.Errorf("Python 解释器路径必须指向文件: %s", interpreter)
-	}
-	workDir := filepath.Join("data", "agent-work")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		return err
-	}
+	interpreter := hostCfg.PythonPath
+	workDir := hostCfg.WorkDir
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -180,4 +173,30 @@ func runWorkerSubmit(taskID string, targets []app.SourceReviewTarget) error {
 	}
 	fmt.Println(runID)
 	return nil
+}
+
+// resolveWorkerHostConfig 将相对 Python 解释器路径转为绝对路径、核对文件存在并确保工作目录就绪，
+// 避免设置 cmd.Dir 后 Windows/Go 相对工作目录查找解释器失败。
+func resolveWorkerHostConfig(pythonPath string) (workerhost.Config, error) {
+	interpreter, err := filepath.Abs(pythonPath)
+	if err != nil {
+		return workerhost.Config{}, err
+	}
+	if info, err := os.Stat(interpreter); err != nil {
+		return workerhost.Config{}, fmt.Errorf("检查 Python 解释器: %w", err)
+	} else if !info.Mode().IsRegular() {
+		return workerhost.Config{}, fmt.Errorf("Python 解释器路径必须指向文件: %s", interpreter)
+	}
+	workDir, err := filepath.Abs(filepath.Join("data", "agent-work"))
+	if err != nil {
+		return workerhost.Config{}, err
+	}
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		return workerhost.Config{}, err
+	}
+	return workerhost.Config{
+		PythonPath:   interpreter,
+		WorkDir:      workDir,
+		StartTimeout: 30 * time.Second,
+	}, nil
 }

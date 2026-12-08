@@ -73,6 +73,8 @@ def _cmd_score(args: argparse.Namespace) -> int:
             return 2
         group, path = spec.split(":", 1)
         report_doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        if "export" in report_doc:
+            report_doc = report_doc["export"]
         scores.append(score_report(
             report_doc,
             labels,

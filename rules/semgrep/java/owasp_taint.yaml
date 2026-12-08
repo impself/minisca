@@ -10,17 +10,17 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
-          - pattern: "($REQ: HttpServletRequest).getParameterMap(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
-          - pattern: "($REQ: HttpServletRequest).getPathInfo(...)"
-          - pattern: "($REQ: HttpServletRequest).getRequestURI(...)"
-          - pattern: "($REQ: HttpServletRequest).getInputStream(...)"
-          - pattern: "($REQ: HttpServletRequest).getReader(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameterValues(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameterMap(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getPathInfo(...)"
+          - pattern: "(HttpServletRequest $REQ).getRequestURI(...)"
+          - pattern: "(HttpServletRequest $REQ).getInputStream(...)"
+          - pattern: "(HttpServletRequest $REQ).getReader(...)"
     pattern-sanitizers:
       - pattern-either:
           - pattern: org.owasp.esapi.ESAPI.encoder().encodeForSQL(...)
@@ -51,13 +51,13 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
-          - pattern: "($REQ: HttpServletRequest).getPathInfo(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameterValues(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getPathInfo(...)"
     pattern-sanitizers:
       - pattern-either:
           - pattern: org.owasp.esapi.ESAPI.encoder().encodeForHTML(...)
@@ -88,12 +88,12 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameterValues(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
     pattern-sanitizers:
       - pattern: org.owasp.esapi.ESAPI.encoder().encodeForOS(...)
     pattern-sinks:
@@ -112,12 +112,12 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameterValues(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
     pattern-sanitizers:
       - pattern-either:
           - pattern: org.apache.commons.io.FilenameUtils.getName(...)
@@ -144,19 +144,19 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
     pattern-sanitizers:
       - pattern-either:
           - pattern: org.owasp.esapi.ESAPI.encoder().encodeForLDAP(...)
           - pattern: org.owasp.esapi.ESAPI.encoder().encodeForDN(...)
     pattern-sinks:
       - pattern-either:
-          - pattern: "($CTX: javax.naming.directory.DirContext).search(...)"
-          - pattern: "($CTX: javax.naming.directory.InitialDirContext).search(...)"
+          - pattern: "(javax.naming.directory.DirContext $CTX).search(...)"
+          - pattern: "(javax.naming.directory.InitialDirContext $CTX).search(...)"
 
   - id: minisca.java.taint.cwe643-xpathi
     mode: taint
@@ -169,17 +169,17 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
     pattern-sanitizers:
       - pattern: org.owasp.esapi.ESAPI.encoder().encodeForXPath(...)
     pattern-sinks:
       - pattern-either:
-          - pattern: "($XP: javax.xml.xpath.XPath).compile(...)"
-          - pattern: "($XP: javax.xml.xpath.XPath).evaluate(...)"
+          - pattern: "(javax.xml.xpath.XPath $XP).compile(...)"
+          - pattern: "(javax.xml.xpath.XPath $XP).evaluate(...)"
 
   - id: minisca.java.taint.cwe501-trustbound
     mode: taint
@@ -192,16 +192,16 @@ rules:
       mode: "taint"
     pattern-sources:
       - pattern-either:
-          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
-          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
-          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
-          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "(HttpServletRequest $REQ).getParameter(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeader(...)"
+          - pattern: "(HttpServletRequest $REQ).getHeaders(...)"
+          - pattern: "(HttpServletRequest $REQ).getCookies(...)"
+          - pattern: "(HttpServletRequest $REQ).getQueryString(...)"
     pattern-sinks:
       - pattern-either:
           - pattern: $REQ.getSession(...).setAttribute($K, $V)
-          - pattern: "($SESS: HttpSession).setAttribute($K, $V)"
-          - pattern: "($SESS: HttpSession).putValue($K, $V)"
+          - pattern: "(HttpSession $SESS).setAttribute($K, $V)"
+          - pattern: "(HttpSession $SESS).putValue($K, $V)"
 
   - id: minisca.java.owasp.cwe328-weak-hash
     languages: [java]

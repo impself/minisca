@@ -1010,7 +1010,10 @@ def build_arbiter_input(
 
     vr = candidate.get("verification_review") or {}
     ranges: set[tuple[str, int, int]] = set()
-    for ref in [*(candidate.get("refs") or []), *(vr.get("verifier_refs") or [])]:
+    related_refs = [*(candidate.get("refs") or []), *(candidate.get("trace_steps") or [])]
+    if not business_rules:
+        related_refs.extend(vr.get("verifier_refs") or [])
+    for ref in related_refs:
         if isinstance(ref, dict) and ref.get("path"):
             try:
                 rs = max(1, int(ref.get("start") or 1))
@@ -1161,6 +1164,17 @@ class ArbiterAgent(BaseAgent):
                 }
             if t_path != path or t_start < start or t_end > end:
                 refs.append(self._refs_for(t_path, t_start, t_end))
+        if decision == "uphold" and self._business_rules:
+            for location in self._arbiter_input.get("related_locations") or []:
+                ref = self._refs_for(location["path"], location["start"], location["end"])
+                if not ref.get("evidence_id"):
+                    return {
+                        "decision": "uncertain",
+                        "reason": f"仲裁缺少 {location['path']}:{location['start']}-{location['end']} 的独立读取凭证",
+                        "refs": refs,
+                    }
+                if ref not in refs:
+                    refs.append(ref)
         return {
             "decision": decision,
             "reason": reason or "已完成争议聚焦仲裁",

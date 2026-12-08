@@ -21,6 +21,12 @@ def path_bad(request):
     return open("/data/" + fname)
 
 
+def xss_bad(request):
+    value = request.args.get("q")
+    # ruleid: minisca.python.taint.cwe79-xss
+    return Markup(value)
+
+
 def xss_safe(request):
     val = html.escape(request.args.get("q"))
     # ok: minisca.python.taint.cwe79-xss

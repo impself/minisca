@@ -13,6 +13,32 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
+func TestArbiterBusinessCoverage(t *testing.T) {
+	target := reportRef{Path: "handler.go", Start: 3, End: 5}
+	rule := reportRef{Path: "rules.go", Start: 7, End: 8}
+	trace := reportRef{Path: "storage.go", Start: 20, End: 21}
+	finding := reportFinding{Location: target, Refs: []reportRef{target, rule}, TraceSteps: []reportTraceStep{{reportRef: trace}}}
+	for _, tc := range []struct {
+		name string
+		refs []reportRef
+		want string
+	}{
+		{"target only", []reportRef{target}, "arbiter references miss a business evidence range"},
+		{"without trace", []reportRef{target, rule}, "arbiter references miss a trace step"},
+		{"complete", []reportRef{target, rule, trace}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateIndependentCoverage(finding, tc.refs, "arbiter", true, true)
+			if tc.want == "" && err == nil {
+				return
+			}
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestBusinessReportEvidenceIntegration(t *testing.T) {
 	service := newTestService(t)
 	ctx := t.Context()
@@ -114,6 +140,11 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 	}
 	unread := step
 	unread.End++
+	arbiterTarget := read(run.ID, "arbiter", "A-C1", "handler.go", 3, 5)
+	arbitrated := finding
+	arbitrated.VerificationReview = &reportVerification{
+		Status: "arbitrated_confirmed", ArbiterWorkID: "A-C1", ArbiterRefs: []reportRef{arbiterTarget},
+	}
 	for _, tc := range []struct {
 		name       string
 		scope      tools.Scope
@@ -130,6 +161,7 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 			TraceSteps: []reportTraceStep{{reportRef: prior, Description: "核对标题"}}}}, []reportFinding{}, "trace step 1: reference outside run evidence"},
 		{"trace outside read scope", tools.Scope{Analyze: scope.Analyze, DenyRead: []string{"rules.go"}}, []reportFinding{finding}, []reportFinding{}, "trace step 1: reference outside read scope"},
 		{"incomplete verifier", scope, []reportFinding{finding}, []reportFinding{}, "verifier references miss a trace step"},
+		{"incomplete arbiter", scope, []reportFinding{arbitrated}, []reportFinding{}, "arbiter references miss a trace step"},
 		{"borrowed worker evidence", scope, []reportFinding{{Location: target, Refs: []reportRef{target}, RuleIDs: []string{"R1"},
 			VerificationReview: &reportVerification{Status: "disputed", WorkID: "V-C1", VerifierRefs: []reportRef{step}}}}, []reportFinding{}, "reference not read by verifier work item"},
 		{"wrong verifier work", scope, []reportFinding{{Location: target, Refs: []reportRef{target}, RuleIDs: []string{"R1"},
@@ -142,6 +174,11 @@ func TestBusinessReportEvidenceIntegration(t *testing.T) {
 				t.Fatalf("应拒绝报告（%s）：%v", tc.want, res)
 			}
 		})
+	}
+
+	arbitrated.VerificationReview.ArbiterRefs = append(arbitrated.VerificationReview.ArbiterRefs, read(run.ID, "arbiter", "A-C1", "rules.go", 3, 5))
+	if err := service.validateReportEvidence(ctx, scanID, run.ID, scope, []reportFinding{arbitrated}, nil, nil); err != nil {
+		t.Fatalf("补齐业务引用后应接受仲裁结论：%v", err)
 	}
 
 	finding.VerificationReview.VerifierRefs = append(finding.VerificationReview.VerifierRefs, read(run.ID, "verifier", "V-C1", "rules.go", 3, 5))

@@ -539,7 +539,7 @@ func TestDeniedScopeRejectsReadAccess(t *testing.T) {
 }
 
 func TestFirstLineOverByteLimitFails(t *testing.T) {
-	long := strings.Repeat("l", 15000)
+	long := strings.Repeat("l", ReadMaxBytes+1)
 	svc := newTestService(t, map[string]string{"long.txt": long + "\n"}, Scope{})
 	_, err := svc.Read("long.txt", 1, 1)
 	if !errors.Is(err, ErrLineTooLong) {

@@ -150,7 +150,7 @@ func TestAttackSurfaceReportIntegration(t *testing.T) {
 	t.Logf("W5_S02_MD=%s", strconv.Quote(string(md)))
 }
 
-func TestAttachAttackSurfaceBodyOverlapAndRouteDelegation(t *testing.T) {
+func TestAttachAttackSurfaceRequiresEvidenceInEachHandler(t *testing.T) {
 	cov := tools.NewCoverage([]string{"Servlet.java"}, tools.Scope{})
 	cov.Record("Servlet.java", 1, 95, 95)
 	state := &runSourceState{
@@ -172,13 +172,13 @@ func TestAttachAttackSurfaceBodyOverlapAndRouteDelegation(t *testing.T) {
 	}}
 	state.attachAttackSurface(doc, cands, nil)
 	audit := doc["attack_surface"].(reportAttackSurface)
-	if audit.Entrypoints[0].CoverageStatus != "covered" || audit.Entrypoints[1].CoverageStatus != "covered" {
-		t.Fatalf("方法体内重叠与同路由薄委托应均判 covered：%+v", audit.Entrypoints)
+	if audit.Entrypoints[0].CoverageStatus != "read_unconcluded" || audit.Entrypoints[1].CoverageStatus != "covered" {
+		t.Fatalf("同路径的 GET 和 POST 应分别核对各自处理函数中的引用：%+v", audit.Entrypoints)
 	}
 	if audit.Entrypoints[2].CoverageStatus != "read_unconcluded" {
 		t.Fatalf("其他路由未覆盖应仍为 read_unconcluded：%+v", audit.Entrypoints[2])
 	}
-	if audit.GapSummary["covered"] != 2 || audit.GapSummary["read_unconcluded"] != 1 {
+	if audit.GapSummary["covered"] != 1 || audit.GapSummary["read_unconcluded"] != 2 {
 		t.Fatalf("汇总统计不符：%+v", audit.GapSummary)
 	}
 }

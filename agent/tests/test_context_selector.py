@@ -4,6 +4,18 @@ from minisca_agent.context_selector import estimate_tokens, merge_read_spans, se
 
 
 class ContextSelectorTest(unittest.TestCase):
+    def test_child_handoff_includes_its_focus_files(self):
+        handoff = {"work_id": "I1/S1", "open_question": "核对订单状态"}
+        for path in ("orders/approve.py", "orders/cancel.py"):
+            with self.subTest(path=path):
+                result = select_materials(
+                    "检查订单流程", 1, [], [],
+                    handoff={**handoff, "scope": {"focus_files": [path]}},
+                )
+                self.assertIn(f"优先读取文件：{path}", result["materials"])
+                self.assertIn(handoff["open_question"], result["materials"])
+                self.assertEqual(result["sent_refs"], [])
+
     def test_merge_read_spans_combines_overlapping_and_adjacent_ranges(self):
         spans = [
             {"path": "a.go", "start": 10, "end": 20, "role": "primary", "evidence_id": "e1"},

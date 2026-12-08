@@ -165,26 +165,27 @@ func validateFindingEvidence(item reportFinding, candidate, business bool, scope
 				return fmt.Errorf("arbiter: %w", err)
 			}
 		}
-		if candidate && !coversReportRef(review.ArbiterRefs, loc) {
-			return errors.New("arbiter reference does not independently cover candidate location")
-		}
-		return nil
+		return validateIndependentCoverage(item, review.ArbiterRefs, "arbiter", candidate, business)
 	}
 	if !confirmed {
 		return nil
 	}
-	if candidate && !coversReportRef(review.VerifierRefs, loc) {
-		return errors.New("verifier reference does not independently cover candidate location")
+	return validateIndependentCoverage(item, review.VerifierRefs, "verifier", candidate, business)
+}
+
+func validateIndependentCoverage(item reportFinding, refs []reportRef, role string, candidate, business bool) error {
+	if candidate && !coversReportRef(refs, item.Location) {
+		return fmt.Errorf("%s reference does not independently cover candidate location", role)
 	}
 	if business {
 		for _, ref := range item.Refs {
-			if !coversReportRef(review.VerifierRefs, ref) {
-				return errors.New("verifier references miss a business evidence range")
+			if !coversReportRef(refs, ref) {
+				return fmt.Errorf("%s references miss a business evidence range", role)
 			}
 		}
 		for _, step := range item.TraceSteps {
-			if !coversReportRef(review.VerifierRefs, step.reportRef) {
-				return errors.New("verifier references miss a trace step")
+			if !coversReportRef(refs, step.reportRef) {
+				return fmt.Errorf("%s references miss a trace step", role)
 			}
 		}
 	}

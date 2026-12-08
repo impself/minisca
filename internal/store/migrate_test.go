@@ -71,8 +71,8 @@ func TestEmbeddedMigrationChecksums(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("embedded migration %03d is missing", tc.version)
 		}
-		if got := migrations[i].Checksum; got != tc.checksum {
-			t.Errorf("embedded migration %03d checksum = %s, want %s", tc.version, got, tc.checksum)
+		if !migrations[i].matchesChecksum(tc.checksum) {
+			t.Errorf("embedded migration %03d checksum = %s, does not match published checksum %s", tc.version, migrations[i].Checksum, tc.checksum)
 		}
 	}
 }

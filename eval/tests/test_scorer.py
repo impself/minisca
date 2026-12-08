@@ -125,6 +125,32 @@ class ScorerTest(unittest.TestCase):
             eval_main(["score", "--labels", str(labels), "--report", f"single_agent:{rep}", "--out-json", str(out_json)])
             self.assertEqual(first, out_json.read_text(encoding="utf-8"))
 
+    def test_cli_scores_grouped_labels_and_wrapped_export(self):
+        location = {"path": "orders.py", "start": 6, "end": 7}
+        protected = {"path": "orders.py", "start": 22, "end": 23}
+        with tempfile.TemporaryDirectory() as td:
+            labels_path = Path(td) / "labels.json"
+            archive_path = Path(td) / "archive.json"
+            output_path = Path(td) / "score.json"
+            labels_path.write_text(json.dumps({
+                "must_report": [{"id": "order-status", "locations": [location]}],
+                "protected_must_not_flag": [{"id": "order-retry", "location": protected}],
+            }), encoding="utf-8")
+            archive_path.write_text(json.dumps({"export": {"run": {
+                "status": "completed", "report": {
+                    "candidates": [{"location": location}],
+                    "excluded": [{"refs": [protected]}],
+                },
+            }}}), encoding="utf-8")
+            rc = eval_main(["score", "--labels", str(labels_path), "--report", f"scanflow:{archive_path}",
+                            "--out-json", str(output_path)])
+            self.assertEqual(rc, 0)
+            score, = json.loads(output_path.read_text(encoding="utf-8"))
+            self.assertTrue(score["run_concluded"])
+            self.assertEqual(score["recall_ratio"], "1/1")
+            self.assertEqual(score["correct_exclusions"], 1)
+            self.assertEqual(score["protected_total"], 1)
+
     def test_multi_ref_dedup_anchor_and_cross_file_dual_category(self):
         labels = load_labels({
             "case_id": "logdigest",
@@ -405,3 +431,20 @@ class ScorerTest(unittest.TestCase):
         s = score_report(doc, labels, group="multi_agent_verify")
         self.assertEqual(s["recall_ratio"], "1/2")
         self.assertEqual(s["false_negatives"], 1)
+        report = doc["run"]["report"]
+        report["candidates"].append(dict(report["candidates"][0]))
+        s = score_report(doc, labels, group="multi_agent_verify")
+        self.assertEqual(s["recall_ratio"], "1/2")
+        self.assertEqual(s["duplicate_tp_hits"], 1)
+
+        report["candidates"][1] = {
+            "title": "CWE-285 auth bypass",
+            "cwe": "CWE-285",
+            "location": {"path": "user_model.py", "start": 45, "end": 53},
+        }
+        for candidates in (report["candidates"], list(reversed(report["candidates"]))):
+            with self.subTest(candidates=candidates):
+                report["candidates"] = candidates
+                s = score_report(doc, labels, group="multi_agent_verify")
+                self.assertEqual(s["recall_ratio"], "2/2")
+                self.assertEqual(s["duplicate_tp_hits"], 0)

@@ -81,7 +81,7 @@ func TestWebScanFlowFullMultiRoleParallelPipeline(t *testing.T) {
 		switch {
 		case strings.Contains(sysPrompt, "Planner"):
 			reply = `{"plan":{"work_items":[{"work_id":"W1","open_question":"检查 alpha.go","target_paths":["alpha.go"]},{"work_id":"W2","open_question":"检查 beta.go","target_paths":["beta.go"]}]},"note":"拆分两个并行调查"}`
-		case strings.Contains(sysPrompt, "Verifier"):
+		case strings.Contains(sysPrompt, "Skeptic Verifier"):
 			for _, forbidden := range []string{"WORKER_SECRET_TITLE_A", "WORKER_SECRET_DESC_A", "WORKER_SECRET_POC_A", "WORKER_SECRET_TITLE_B"} {
 				if strings.Contains(userPrompt, forbidden) {
 					mu.Lock()

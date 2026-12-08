@@ -199,6 +199,9 @@ def _build_head(
             parts.append(f"context_revision={handoff['context_revision']}")
         if handoff.get("open_question"):
             parts.append(f"待回答问题：{handoff['open_question']}")
+        focus_files = (handoff.get("scope") or {}).get("focus_files") or []
+        if focus_files:
+            parts.append("优先读取文件：" + "、".join(focus_files))
         if handoff.get("missing_evidence_kind"):
             parts.append(f"缺失证据：{handoff['missing_evidence_kind']}")
         if parts:

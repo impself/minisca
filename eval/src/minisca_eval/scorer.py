@@ -93,7 +93,20 @@ def _parse_refs(raw_refs: object, fallback_item: dict | None = None) -> list[dic
 
 
 def load_labels(raw: dict | list) -> list[dict]:
-    items = raw.get("labels", []) if isinstance(raw, dict) else raw
+    if isinstance(raw, list):
+        items = raw
+    elif "labels" in raw:
+        items = raw["labels"]
+    elif "must_report" in raw and "protected_must_not_flag" in raw:
+        items = [
+            {**item, "category": "must_report", "references": item["locations"]}
+            for item in raw["must_report"]
+        ] + [
+            {**item, "category": "protected", "references": [item["location"]]}
+            for item in raw["protected_must_not_flag"]
+        ]
+    else:
+        raise ValueError("无法识别评测标签格式")
     out: list[dict] = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -111,6 +124,8 @@ def load_labels(raw: dict | list) -> list[dict]:
             "category": str(item.get("category") or "must_report"),
             "cross_file": bool(item.get("cross_file")),
             "title": str(item.get("title") or ""),
+            "cwe": str(item.get("cwe") or ""),
+            "note": str(item.get("note") or item.get("root_cause") or ""),
         })
     return out
 
@@ -288,7 +303,10 @@ def _label_affinity(cand: dict, lb: dict) -> int:
     cand_text = " ".join(
         str(cand.get(k) or "") for k in ("cwe", "title", "description")
     ).lower()
-    for field in ("cwe", "category_detail", "rule_id", "title", "note"):
+    cwe = str(lb.get("cwe") or "").strip().upper()
+    if cwe and cwe == str(cand.get("cwe") or "").strip().upper():
+        score += 4
+    for field in ("category_detail", "rule_id", "title", "note"):
         val = str(lb.get(field) or "").strip().lower()
         if val and len(val) >= 3 and val in cand_text:
             score += 4
@@ -301,15 +319,14 @@ def _label_affinity(cand: dict, lb: dict) -> int:
 def _select_one_label_for_candidate(
     cand: dict,
     matched_must: list[dict],
-    claimed_ids: set[str],
 ) -> list[dict]:
-    """确保单条候选至多命中 1 个必报根因标签，防止重叠行区间内一条候选同时吃掉两个不同问题的召回分。"""
+    """重叠标签必须有明确区分依据；前面候选的匹配结果不改变本候选的归属。"""
     if len(matched_must) <= 1:
         return matched_must
-    unclaimed = [lb for lb in matched_must if lb["id"] not in claimed_ids]
-    pool = unclaimed or matched_must
-    best = max(pool, key=lambda lb: (_label_affinity(cand, lb), -len(lb.get("anchor_references") or [])))
-    return [best]
+    ranked = [(_label_affinity(cand, lb), lb) for lb in matched_must]
+    best = max(score for score, _ in ranked)
+    winners = [lb for score, lb in ranked if score == best]
+    return winners if best > 0 and len(winners) == 1 else []
 
 
 def _score_candidates(
@@ -358,7 +375,8 @@ def _score_candidates(
             stats.human_false_positives += 1
         else:
             raw_matched, ambiguous = _match_candidate_labels(locs, labels, tolerance)
-            matched_must = _select_one_label_for_candidate(cand, raw_matched, stats.hit_must_ids)
+            matched_must = _select_one_label_for_candidate(cand, raw_matched)
+            ambiguous = ambiguous or (len(raw_matched) > 1 and not matched_must)
         if ambiguous:
             stats.ambiguous_hits += 1
         is_tp = bool(matched_must) or verdict == "confirmed"

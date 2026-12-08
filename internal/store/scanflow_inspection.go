@@ -68,17 +68,30 @@ type WorkItemFindings struct {
 	OpenCount     int                 `json:"open_count"`
 }
 
+type WorkItemVerdictRef struct {
+	WorkItemLocation
+	EvidenceID string `json:"evidence_id"`
+}
+
 type WorkItemVerdict struct {
-	Decision string `json:"decision"`
-	Reason   string `json:"reason"`
+	Decision string               `json:"decision"`
+	Reason   string               `json:"reason"`
+	Refs     []WorkItemVerdictRef `json:"refs,omitempty"`
+}
+
+type WorkItemBatchVerdict struct {
+	CandidateID string           `json:"candidate_id"`
+	Target      WorkItemLocation `json:"target_location"`
+	Verdict     *WorkItemVerdict `json:"verdict,omitempty"`
 }
 
 type WorkItemActivity struct {
-	OpenQuestion string            `json:"open_question,omitempty"`
-	Target       *WorkItemLocation `json:"target_location,omitempty"`
-	Assignments  []AgentAssignment `json:"assignments,omitempty"`
-	Findings     *WorkItemFindings `json:"findings,omitempty"`
-	Verdict      *WorkItemVerdict  `json:"verdict,omitempty"`
+	OpenQuestion  string                 `json:"open_question,omitempty"`
+	Target        *WorkItemLocation      `json:"target_location,omitempty"`
+	Assignments   []AgentAssignment      `json:"assignments,omitempty"`
+	Findings      *WorkItemFindings      `json:"findings,omitempty"`
+	Verdict       *WorkItemVerdict       `json:"verdict,omitempty"`
+	BatchVerdicts []WorkItemBatchVerdict `json:"batch_verdicts,omitempty"`
 }
 
 // 已读取证据按 run_id 与 work_key 归属；模型幂等编号绑定该逻辑工作项最早的编号。
@@ -154,6 +167,7 @@ func (s *Store) InspectWorkItem(ctx context.Context, scanID, runID, workID strin
 // 字段。形状不符时对应字段保持为空，不影响工作项的其余详情。
 func workItemActivity(kind string, payload, result []byte) WorkItemActivity {
 	var activity WorkItemActivity
+	var targetByCandidateIndex map[int]int
 	switch kind {
 	case "investigate":
 		var input AgentAssignment
@@ -163,9 +177,19 @@ func workItemActivity(kind string, payload, result []byte) WorkItemActivity {
 	case "verify":
 		var input struct {
 			Target *WorkItemLocation `json:"target_location"`
+			Items  []struct {
+				Index       int              `json:"candidate_index"`
+				CandidateID string           `json:"candidate_id"`
+				Target      WorkItemLocation `json:"target_location"`
+			} `json:"items"`
 		}
 		if json.Unmarshal(payload, &input) == nil {
 			activity.Target = input.Target
+			targetByCandidateIndex = make(map[int]int, len(input.Items))
+			for _, item := range input.Items {
+				targetByCandidateIndex[item.Index] = len(activity.BatchVerdicts)
+				activity.BatchVerdicts = append(activity.BatchVerdicts, WorkItemBatchVerdict{CandidateID: item.CandidateID, Target: item.Target})
+			}
 		}
 	}
 	if len(result) == 0 {
@@ -179,6 +203,10 @@ func workItemActivity(kind string, payload, result []byte) WorkItemActivity {
 		Excluded   []struct{}          `json:"excluded"`
 		OpenItems  []struct{}          `json:"open_items"`
 		Verdict    *WorkItemVerdict    `json:"verdict"`
+		Items      []struct {
+			Index   int              `json:"candidate_index"`
+			Verdict *WorkItemVerdict `json:"verdict"`
+		} `json:"items"`
 	}
 	if json.Unmarshal(result, &saved) != nil {
 		return activity
@@ -192,6 +220,11 @@ func workItemActivity(kind string, payload, result []byte) WorkItemActivity {
 		}
 	case "verify":
 		activity.Verdict = saved.Verdict
+		for _, item := range saved.Items {
+			if targetIndex, ok := targetByCandidateIndex[item.Index]; ok {
+				activity.BatchVerdicts[targetIndex].Verdict = item.Verdict
+			}
+		}
 	}
 	return activity
 }

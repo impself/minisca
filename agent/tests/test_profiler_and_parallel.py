@@ -2,7 +2,7 @@ import json
 import threading
 import unittest
 
-from fakes import FakeChannel
+from fakes import FakeChannel, request_prompt_text
 from minisca_agent.pipeline import ScanPipeline
 
 
@@ -20,7 +20,7 @@ class ThreadSafeRoutingChannel(FakeChannel):
             self.calls.append({"type": type_, **fields})
             if type_ == "model.request":
                 purpose = fields.get("purpose", "")
-                materials = fields.get("materials", "")
+                materials = request_prompt_text(fields)
                 key = f"{purpose}:{materials[:80]}"
                 step = self._round_by_key.get(key, 0) + 1
                 self._round_by_key[key] = step
@@ -235,7 +235,9 @@ class ProfilerAndParallelTest(unittest.TestCase):
         self.assertEqual(profile["summary"], "测试业务应用")
         self.assertEqual(snap["rounds_used"], 8)
         model_calls = [c for c in ch.calls if c["type"] == "model.request"]
-        self.assertEqual([t["function"]["name"] for t in model_calls[-1]["tools"]], ["submit_business_profile"])
+        # 保护供应商 Prompt Cache：最后一轮工具定义前缀必须与首轮保持完全一致，通过硬收口提示收尾。
+        self.assertEqual(model_calls[-1]["tools"], model_calls[0]["tools"])
+        self.assertIn("submit_business_profile", request_prompt_text(model_calls[-1]))
 
 
 if __name__ == "__main__":

@@ -118,58 +118,113 @@ func (s *Service) Semgrep(ctx context.Context, opts SemgrepOptions) (SemgrepResu
 		return failedSemgrepResult(err)
 	}
 
-	res := SemgrepResult{
-		RulesVersion: SemgrepRulesVersion,
-		RulesDigest:  rulesDigest,
-		Findings:     []SemgrepFinding{},
-	}
-
-	var scanEntries []workspace.FileEntry
-	fileLines := make(map[string][]string)
-	for _, entry := range targets {
-		allowed, _ := s.scope.ReadAccess(entry.Path)
-		if !allowed {
-			res.SkippedDenied++
-			continue
-		}
-		if !semgrepSupportedExts[strings.ToLower(filepath.Ext(entry.Path))] {
-			res.UnsupportedFiles++
-			continue
-		}
-		if _, err := s.readVerifiedBytes(entry); err != nil {
-			if errors.Is(err, ErrNotText) {
-				res.UnsupportedFiles++
-				continue
-			}
-			return SemgrepResult{}, err
-		}
-		// 仅登记允许扫描的路径占位，不在扫描前把所有文件全文驻留内存；
-		// 命中 finding 时再按需懒读目标文件取单行片段。
-		fileLines[entry.Path] = nil
-		scanEntries = append(scanEntries, entry)
-	}
-	res.ScannedFiles = len(scanEntries)
-	if len(scanEntries) == 0 {
-		res.Status = "unsupported"
-		res.Error = "没有可扫描的支持语言文件"
-		return res, nil
-	}
-
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = DefaultSemgrepTimeout
 	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 
-	stdout, stderr, runErr := runSemgrepProcess(runCtx, s.root.Name(), opts, ruleFiles, scanEntries)
-	if runErr != nil {
-		res.Status = "failed"
-		res.Error = formatSemgrepFailure(runErr, stderr)
+	runScan := func(runCtx context.Context, applyLimit int) (SemgrepResult, error) {
+		res := SemgrepResult{
+			RulesVersion: SemgrepRulesVersion,
+			RulesDigest:  rulesDigest,
+			Findings:     []SemgrepFinding{},
+		}
+		var scanEntries []workspace.FileEntry
+		fileLines := make(map[string][]string)
+		for _, entry := range targets {
+			allowed, _ := s.scope.ReadAccess(entry.Path)
+			if !allowed {
+				res.SkippedDenied++
+				continue
+			}
+			if !semgrepSupportedExts[strings.ToLower(filepath.Ext(entry.Path))] {
+				res.UnsupportedFiles++
+				continue
+			}
+			if _, err := s.readVerifiedBytes(entry); err != nil {
+				if errors.Is(err, ErrNotText) {
+					res.UnsupportedFiles++
+					continue
+				}
+				return SemgrepResult{}, err
+			}
+			// 仅登记允许扫描的路径占位，不在扫描前把所有文件全文驻留内存；
+			// 命中 finding 时再按需懒读目标文件取单行片段。
+			fileLines[entry.Path] = nil
+			scanEntries = append(scanEntries, entry)
+		}
+		res.ScannedFiles = len(scanEntries)
+		if len(scanEntries) == 0 {
+			res.Status = "unsupported"
+			res.Error = "没有可扫描的支持语言文件"
+			return res, nil
+		}
+
+		procCtx, cancel := context.WithTimeout(runCtx, timeout)
+		defer cancel()
+		stdout, stderr, runErr := runSemgrepProcess(procCtx, s.root.Name(), opts, ruleFiles, scanEntries)
+		if runErr != nil {
+			res.Status = "failed"
+			res.Error = formatSemgrepFailure(runErr, stderr)
+			return res, nil
+		}
+		s.applySemgrepJSON(&res, stdout, fileLines, applyLimit)
 		return res, nil
 	}
-	s.applySemgrepJSON(&res, stdout, fileLines, limit)
-	return res, nil
+
+	if s.sharedCache != nil && s.snapshotDigest != "" {
+		cacheKey := strings.Join([]string{
+			s.snapshotDigest,
+			strings.TrimSuffix(opts.Path, "/"),
+			denyScopeKey(s.scope.DenyRead),
+			rulesDigest,
+			opts.Driver,
+			opts.WSLDistro,
+			opts.BinPath,
+		}, "\x00")
+		if cached, ok := s.sharedCache.semgrep.Get(cacheKey); ok {
+			return s.filterSemgrepResult(cached, limit), nil
+		}
+		// singleflight 共享子进程与调用方个人取消信号解耦，避免某 Worker 取消连坐杀死其他并发等待者的扫描；
+		// 当前调用方取消时 DoContext 立即返回，不阻塞等待子进程。
+		cached, err := s.sharedCache.getOrLoadSemgrep(ctx, cacheKey, func() (SemgrepResult, error) {
+			return runScan(context.WithoutCancel(ctx), 0)
+		})
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				res := SemgrepResult{
+					Status:       "failed",
+					RulesVersion: SemgrepRulesVersion,
+					RulesDigest:  rulesDigest,
+					Findings:     []SemgrepFinding{},
+					Error:        formatSemgrepFailure(err, nil),
+				}
+				return res, nil
+			}
+			return SemgrepResult{}, err
+		}
+		return s.filterSemgrepResult(cached, limit), nil
+	}
+
+	return runScan(ctx, limit)
+}
+
+// filterSemgrepResult 对共享缓存的 Semgrep 结果执行二次 Scope 权限过滤并按 limit 裁剪返回副本。
+func (s *Service) filterSemgrepResult(src SemgrepResult, limit int) SemgrepResult {
+	out := src
+	out.Findings = make([]SemgrepFinding, 0, min(len(src.Findings), limit))
+	out.Truncated = src.Truncated
+	for _, f := range src.Findings {
+		if allowed, _ := s.scope.ReadAccess(f.Path); !allowed {
+			continue
+		}
+		if len(out.Findings) >= limit {
+			out.Truncated = true
+			break
+		}
+		out.Findings = append(out.Findings, f)
+	}
+	return out
 }
 
 // applySemgrepJSON 解析 semgrep 的 JSON 输出并填充结果。scanned_files 以
@@ -209,7 +264,7 @@ func (s *Service) applySemgrepJSON(res *SemgrepResult, stdout []byte, fileLines 
 		if !ok {
 			continue
 		}
-		if len(res.Findings) >= limit {
+		if limit > 0 && len(res.Findings) >= limit {
 			res.Truncated = true
 			continue
 		}

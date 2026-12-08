@@ -19,7 +19,7 @@ func (s *Service) SourceTools(ctx context.Context, taskID string, scope tools.Sc
 		return nil, err
 	}
 	coveragePath := TaskCoveragePath(s.DataDir, taskID)
-	return openSourceTools(details, scope, coveragePath)
+	return s.openSourceTools(details, scope, coveragePath)
 }
 
 // TaskCoveragePath 返回任务级覆盖产物的路径；源码工具与 CLI 导出报告共用同一布局。
@@ -37,7 +37,7 @@ func effectiveScope(task store.Task, scope tools.Scope) tools.Scope {
 	return scope
 }
 
-func openSourceTools(details TaskDetails, scope tools.Scope, coveragePath string) (*tools.Service, error) {
+func (s *Service) openSourceTools(details TaskDetails, scope tools.Scope, coveragePath string) (*tools.Service, error) {
 	if details.Task.ImportStatus != "ready" || details.Task.SourcePath == nil {
 		return nil, fmt.Errorf("任务 %s 的源码尚未就绪", details.Task.ID)
 	}
@@ -50,6 +50,9 @@ func openSourceTools(details TaskDetails, scope tools.Scope, coveragePath string
 	if err != nil {
 		_ = root.Close()
 		return nil, err
+	}
+	if details.Task.SourceDigest != nil && *details.Task.SourceDigest != "" {
+		service.WithSharedCache(s.toolsCache(), *details.Task.SourceDigest)
 	}
 	return service, nil
 }

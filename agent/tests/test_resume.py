@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from fakes import request_prompt_text  # noqa: E402
 from minisca_agent.base_agent import BaseAgent  # noqa: E402
 from minisca_agent.dispatcher import ToolDispatcher  # noqa: E402
 from minisca_agent.llm_client import LLMClient  # noqa: E402
@@ -116,8 +117,9 @@ class ResumeCheckpointTests(unittest.TestCase):
         report = agent.run()
         self.assertEqual(report["stop_reason"], "model_concluded")
         model_req = next(c for c in ch.calls if c["type"] == "model.request")
-        self.assertIn("os.system(user_cmd)", model_req["materials"])
-        self.assertIn("第 2 轮：发现 os.system", model_req["materials"])
+        prompt_text = request_prompt_text(model_req)
+        self.assertIn("os.system(user_cmd)", prompt_text)
+        self.assertIn("第 2 轮：发现 os.system", prompt_text)
         round_evt = next(c for c in ch.calls if c["type"] == "round.report")
         self.assertEqual(round_evt["round"], 3)
         self.assertEqual([c for c in ch.calls if c.get("tool") == "read"], [])
@@ -363,7 +365,7 @@ class ResumeCheckpointTests(unittest.TestCase):
         reads = [(c["role"], c["work_id"]) for c in ch2.calls if c.get("tool") == "read"]
         self.assertEqual(reads, [])
         verify_req = next(c for c in ch2.calls if c["type"] == "model.request")
-        self.assertIn("eval(y)", verify_req["materials"])
+        self.assertIn("eval(y)", request_prompt_text(verify_req))
         submit = next(c for c in ch2.calls if c["type"] == "report.submit")["report"]
         self.assertEqual(submit["stop_reason"], "model_concluded")
         self.assertEqual(submit["candidates"][0]["verification_review"]["work_id"], "V-C1")
@@ -422,9 +424,10 @@ class ResumeCheckpointTests(unittest.TestCase):
         self.assertEqual(plan_rounds, [(2, "ok"), (3, "concluded")])
         # 材料沿用已保存的快照布局与第 1 轮取证：不重读文件树，也不重复布局。
         plan_req = next(c for c in ch2.calls if c.get("purpose") == "plan")
-        self.assertIn("os.system(user_cmd)", plan_req["materials"])
-        self.assertIn("规划探测", plan_req["materials"])
-        self.assertEqual(plan_req["materials"].count("快照布局："), 1)
+        plan_text = request_prompt_text(plan_req)
+        self.assertIn("os.system(user_cmd)", plan_text)
+        self.assertIn("规划探测", plan_text)
+        self.assertEqual(plan_text.count("快照布局："), 1)
         self.assertEqual([c.get("tool") for c in ch2.calls if c.get("tool") == "tree"], [])
         cp2 = next(c for c in ch2.calls if c["type"] == "checkpoint.save")["params"]["state"]
         self.assertEqual(cp2["handoffs"][0]["work_id"], "W1")

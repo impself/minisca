@@ -112,6 +112,10 @@ func finishRunReportTx(ctx context.Context, tx pgx.Tx, runID, status, controlSta
 	if err := emitEvent(ctx, tx, runScanID, "run.finished", payload); err != nil {
 		return RunReportResult{}, err
 	}
+	// 通知 ScanFlow 本地池与单次运行等待器立即感知终态，避免等待兜底轮询。
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, scanFlowWorkChannel, runID); err != nil {
+		return RunReportResult{}, err
+	}
 	return RunReportResult{Status: status, Report: report}, nil
 }
 
@@ -150,6 +154,9 @@ func (s *Store) PauseRunReport(ctx context.Context, runID, pauseReason string, r
 	}
 	if err := emitEvent(ctx, tx, runScanID, "run.paused",
 		map[string]any{"run_id": runID, "status": "paused", "reason": pauseReason}); err != nil {
+		return RunReportResult{}, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, scanFlowWorkChannel, runID); err != nil {
 		return RunReportResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

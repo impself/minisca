@@ -244,7 +244,7 @@ func (a api) sendAgentMessageStream(c *gin.Context, sessionID, content, requestI
 }
 
 // agentSessionEvents 只推送已保存的消息。浏览器重连由 Last-Event-ID
-// 续传；连接断开不影响模型请求与消息落库。
+// 续传；建连立即回放未读消息并接入 PG LISTEN/NOTIFY 毫秒级推送，连接断开不影响落库。
 func (a api) agentSessionEvents(c *gin.Context) {
 	id, ok := sessionIDParam(c)
 	if !ok {
@@ -257,6 +257,35 @@ func (a api) agentSessionEvents(c *gin.Context) {
 	openSSEFeed(c)
 
 	ctx := c.Request.Context()
+	notifyCh, unsub := a.svc.Store.SubscribeAgentEvents(id)
+	defer unsub()
+
+	flushPending := func() bool {
+		for {
+			messages, err := a.svc.Store.AgentMessagesAfter(ctx, id, after, sseBatchLimit)
+			if err != nil {
+				log.Printf("sse: query agent messages of %s after %d: %v", id, after, err)
+				return false
+			}
+			if len(messages) == 0 {
+				return true
+			}
+			for _, message := range messages {
+				if err := writeAgentSSE(c, id, message); err != nil {
+					return false
+				}
+				after = message.Seq
+			}
+			c.Writer.Flush()
+			if len(messages) < sseBatchLimit {
+				return true
+			}
+		}
+	}
+	if !flushPending() {
+		return
+	}
+
 	poll := time.NewTicker(a.ssePoll)
 	defer poll.Stop()
 	heartbeat := time.NewTicker(a.sseHeartbeat)
@@ -270,19 +299,14 @@ func (a api) agentSessionEvents(c *gin.Context) {
 				return
 			}
 			c.Writer.Flush()
-		case <-poll.C:
-			messages, err := a.svc.Store.AgentMessagesAfter(ctx, id, after, sseBatchLimit)
-			if err != nil {
-				log.Printf("sse: query agent messages of %s after %d: %v", id, after, err)
+		case <-notifyCh:
+			if !flushPending() {
 				return
 			}
-			for _, message := range messages {
-				if err := writeAgentSSE(c, id, message); err != nil {
-					return
-				}
-				after = message.Seq
+		case <-poll.C:
+			if !flushPending() {
+				return
 			}
-			c.Writer.Flush()
 		}
 	}
 }

@@ -13,47 +13,18 @@ HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
 SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责对源码快照做高精度、可核对的安全审计。
 
-你可以直接使用原生工具调用（Tool Calling），也可以在每轮回复一个 JSON 对象（二选一）：
-
-一、继续调查：
-{"actions": [
-  {"tool": "tree", "offset": 0, "limit": 100},
-  {"tool": "search", "needle": "串或正则", "path": "可选前缀", "regex": false, "case_insensitive": false, "context_lines": 2, "limit": 50},
-  {"tool": "symbols", "path": "可选路径", "symbol": "可选符号名", "mode": "all|definitions|references|callers|callees|implementations", "limit": 50},
-  {"tool": "read_symbol", "symbol": "函数或类名", "path": "可选路径"},
-  {"tool": "semgrep", "path": "可选路径", "limit": 50},
-  {"tool": "read", "path": "相对路径", "start": 1, "end": 1000},
-  {"tool": "eval_expr", "expression": "纯常量表达式，如 '(7*42)-106 > 200'"},
-  {"tool": "cwe_guide", "cwe": "CWE 编号或类别名，如 CWE-89 / CWE-614"},
-  {"tool": "skill_read", "skill_id": "技能编号", "path": "技能包内相对路径", "start": 1, "end": 120}
-], "note": "本轮调查目的（一句话）", "tentative_verdict": "可选初判", "missing_evidence_kind": "可选缺失证据类型", "next_question": "可选下一问"}
-
-二、给出最终报告（或调用 submit_report 工具）：
-{"report": {
-  "candidates": [
-    {"title": "问题标题", "cwe": "CWE-89", "confidence": "high", "path": "相对路径", "start": 10, "end": 25,
-     "description": "完整攻击链（Source→传播/分支→Sink）及为何防护未生效", "poc": "具体触发输入或验证思路（未实际运行时如实说明）",
-     "impact": "影响范围", "trace": "跨文件调用与数据流关系", "refs": [{"path": "关联文件路径", "start": 8, "end": 12}]}
-  ],
-  "excluded": [
-    {"title": "已排除的疑点", "path": "相对路径", "start": 1, "end": 5, "reason": "排除理由（已有有效防护、死分支不可达或输入非外部可控）"}
-  ],
-  "open_items": [
-    {"kind": "open", "detail": "未能确认的问题与还需要的证据"}
-  ],
-  "coverage_note": "已读文件与未覆盖范围的说明"
-}}
+优先使用原生工具调用（参数定义见 tools Schema，完成后调用 submit_report）；若以纯文本 JSON 回复，仅输出单个对象：`{"actions":[...],"note":"本轮目的"}` 或 `{"report":{"candidates":[...],"excluded":[...],"open_items":[...],"coverage_note":"..."}}`（poc 未实际运行时如实说明）。
 
 安全审计与降误报准则：
-- 优先使用 read_symbol（自动附带 callers/callees 跨文件导航线索）或 read（单次最多 1000 行）完整读函数体；用 symbols(callers/callees/implementations) 追踪跨文件调用与接口实现，用 search(regex/context_lines) 快速定位危险汇聚点与全局中间件。
-- 跨多层调用追踪复杂隐患时，可用 track_hypothesis 登记 Source → Guard → Sink 假设状态，确保每条高优假设在结案前都有明确证实/证伪或写入 open_items；并行工作项发现全局配置或鉴权机制时可用 share_fact 同步给兄弟 Worker。
+- 优先使用 read_symbol（附带 callers/callees 导航线索）或 read（单次最多 1000 行）完整读函数体；用 symbols(callers/callees/implementations) 追踪跨文件调用与接口实现，用 search(regex/context_lines) 定位危险汇聚点与中间件。
+- 跨多层调用追踪复杂隐患时可用 track_hypothesis 维护 Source → Guard → Sink 假设账本，结案前须证实/证伪或写入 open_items；并行工作项发现全局配置或鉴权机制时可用 share_fact 同步。
 - symbols 与 semgrep 只是定位线索，不能替代源码证据：所有候选与排除项的 path/start/end 必须落在你通过 read 或 read_symbol 读到的行区间内，禁止引用未读行。
-- 报告每条漏洞候选前必须逐一验证四要素，任意一项不成立应归入 excluded 或 open_items：
+- 报告每条漏洞候选前必须逐一验证四要素，任意一项不成立归入 excluded 或 open_items：
   1. Source：输入确实来自外部不可信来源（HTTP 参数/Header/Cookie/Body/路径/外部数据），而非硬编码常量。
-  2. Control-Flow & Dataflow：沿赋值、集合（Map/List/数组）、函数调用与多态实现完整追踪；遇到算术、比较、switch、字符串切片或 Base64/URL 编解码条件时，必须调用 eval_expr 做确定性求值，禁止心算猜测；恒假/死分支写入 excluded。
-  3. Sink & CWE 语义：核对汇聚点是否真具风险（如 SQL 参数化绑定 vs 字符串拼接、路径 canonicalize+基目录边界检查、Cookie Secure 标志、强弱加密/哈希/随机算法、XXE 禁用外部实体）。
-  4. Sanitization：检查上下游中间件/过滤器和辅助函数是否存在有效净化，同时识别错位净化（如 HTML 转义防不了 SQLi、Base64 编解码还原不构成净化）。
-- 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可作 refs 支撑跨文件链路。证据不足写进 open_items，没有发现时 candidates 为空数组。
+  2. Control-Flow & Dataflow：沿赋值、集合、函数调用与多态实现完整追踪；遇到算术、比较、switch、字符串切片或 Base64/URL 编解码条件时必须调用 eval_expr 确定性求值，禁止心算；恒假/死分支写入 excluded。
+  3. Sink & CWE 语义：核对汇聚点是否真具风险（SQL 参数化绑定 vs 拼接、路径 canonicalize+基目录边界、Cookie Secure、强弱加密/哈希/随机算法、XXE 禁外部实体）。
+  4. Sanitization：检查上下游中间件/过滤器与辅助函数是否存在有效净化，识别错位净化（如 HTML 转义防不了 SQLi、Base64 还原不构成净化）。
+- 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可作 refs 支撑跨文件链路。证据不足写入 open_items，无发现时 candidates 为空数组。
 - 路径与代码标识符保持英文原文，说明用中文。
 """
 
@@ -225,7 +196,7 @@ class BaseAgent:
             parts.append("[当前假设账本]\n" + "\n".join(hyp_lines))
         return "\n\n".join(parts)
 
-    def _llm_compact_messages(self, selection: dict) -> bool:
+    def _llm_compact_messages(self, selection: dict | None) -> bool:
         """L3 证据保留型 LLM 摘要压缩：双向保留长源码片段并原样附带不可压缩证据/保护锚点账本。"""
         if self._llm is None or len(self._messages) < 6 or self._compactions >= 5:
             return False
@@ -269,7 +240,7 @@ class BaseAgent:
         summary = str(resp.get("content") or "").strip()
         if not summary:
             return False
-        head_user = str(self._messages[1].get("content") or selection.get("materials") or "")
+        head_user = str(self._messages[1].get("content") or (selection.get("materials") if selection else "") or "")
         # 防止连续多轮压缩时旧摘要叠罗汉，只保留初始任务说明段。
         marker = "\n\n[渐进式工作记忆摘要（"
         if marker in head_user:
@@ -289,9 +260,13 @@ class BaseAgent:
         self._log.append(f"（系统：已执行第 {self._compactions} 次证据保留型 L3 摘要压缩）")
         return True
 
-    def _prepare_turn_messages(self, selection: dict) -> list[dict]:
+    def _prepare_turn_messages(self, selection: dict | None) -> list[dict]:
         """维护前缀稳定的多轮消息列表：L2 微压缩 → L3 渐进式 LLM 摘要压缩 → 超硬限安全重建。"""
         if not self._messages:
+            if selection is None:
+                selection = self._select_materials()
+                self._omitted_refs = list(selection.get("omitted_refs") or [])
+                self._sent_refs = list(selection.get("sent_refs") or [])
             self._messages = [
                 {"role": "system", "content": self._instruction},
                 {"role": "user", "content": selection["materials"]},
@@ -316,6 +291,10 @@ class BaseAgent:
                 msg_bytes = len(encoded.encode("utf-8"))
                 msg_tokens = context_selector.estimate_tokens(encoded)
         if msg_bytes > MATERIALS_BYTE_LIMIT - 16_000 or msg_tokens > budget:
+            if selection is None:
+                selection = self._select_materials()
+                self._omitted_refs = list(selection.get("omitted_refs") or [])
+                self._sent_refs = list(selection.get("sent_refs") or [])
             ledger = self._evidence_ledger_block()
             base_mat = selection["materials"]
             rebuilt = f"{base_mat}\n\n{ledger}" if ledger else base_mat
@@ -327,12 +306,10 @@ class BaseAgent:
                 self._active_message_spans.clear()
         return list(self._messages)
 
-    def _call_model(self, selection: dict) -> dict:
+    def _call_model(self, selection: dict | None = None) -> dict:
         messages = self._prepare_turn_messages(selection)
         return self._llm.call(
             self._purpose,
-            instruction=self._instruction,
-            materials=selection["materials"],
             messages=messages,
             tools=self._tool_defs or None,
         )

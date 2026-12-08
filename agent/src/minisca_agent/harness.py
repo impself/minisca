@@ -41,32 +41,35 @@ def run_agent_loop(agent, cfg: LoopConfig) -> LoopOutcome:
     consecutive_format_errors = 0
     recent_signatures: list[str] = []
     stagnant_rounds = 0
-    submit_only_tools = [
-        t for t in (agent._tool_defs or [])
-        if (t.get("function") or {}).get("name") == cfg.finish_tool
-    ]
+    final_grace_used = False
 
-    while cfg.max_rounds is None or agent._round < cfg.max_rounds:
+    while cfg.max_rounds is None or agent._round < cfg.max_rounds or final_grace_used:
         if agent._is_cancelled():
             agent._report_round(status="denied", error="user_cancelled")
             return LoopOutcome(status="cancelled", error="user_cancelled")
 
+        is_grace_turn = final_grace_used
+        final_grace_used = False
         agent._round += 1
         if cfg.on_before_turn is not None:
             cfg.on_before_turn()
 
-        if cfg.max_rounds is not None:
+        final_round = is_grace_turn or (cfg.max_rounds is not None and agent._round >= cfg.max_rounds)
+        if cfg.max_rounds is not None and not is_grace_turn:
             if agent._round == cfg.max_rounds - 1 and cfg.soft_nudge:
                 _inject_nudge(agent, cfg.soft_nudge)
             elif agent._round == cfg.max_rounds:
-                if submit_only_tools:
-                    agent._tool_defs = submit_only_tools
+                # 保持 agent._tool_defs 前缀稳定以保护供应商 Prompt Cache，仅通过硬收口提示与温和拦截收尾。
                 if cfg.hard_nudge:
                     _inject_nudge(agent, cfg.hard_nudge)
 
-        selection = agent._select_materials()
-        agent._omitted_refs = list(selection.get("omitted_refs") or [])
-        agent._sent_refs = list(selection.get("sent_refs") or [])
+        # 第 2 轮起已有增量 self._messages，跳过无用的全量 select_materials() 重建；
+        # 仅首轮或未启用 _messages 的兼容路径调用 _select_materials()。
+        selection = None
+        if not getattr(agent, "_messages", None):
+            selection = agent._select_materials()
+            agent._omitted_refs = list(selection.get("omitted_refs") or [])
+            agent._sent_refs = list(selection.get("sent_refs") or [])
         response = agent._call_model(selection)
         if not response.get("ok"):
             reason = str(response.get("reason") or "unknown")
@@ -78,15 +81,21 @@ def run_agent_loop(agent, cfg: LoopConfig) -> LoopOutcome:
         spans_before = len(agent._read_spans)
 
         if isinstance(raw_tool_calls, list) and raw_tool_calls:
-            outcome, action_sig = _handle_native_turn(agent, cfg, content, raw_tool_calls, response.get("usage"))
+            outcome, action_sig, intercepted = _handle_native_turn(
+                agent, cfg, content, raw_tool_calls, response.get("usage"), final_round=final_round,
+            )
             if outcome is not None:
                 if outcome.status == "concluded":
                     return outcome
                 if outcome.status == "format_error":
                     consecutive_format_errors += 1
                     if consecutive_format_errors < cfg.max_format_errors:
+                        if final_round and not is_grace_turn:
+                            final_grace_used = True
                         continue
                     return outcome
+            if intercepted and not is_grace_turn:
+                final_grace_used = True
             consecutive_format_errors = 0
             stagnant_rounds = _track_stagnation(
                 agent, cfg.finish_tool, action_sig, spans_before, recent_signatures, stagnant_rounds,
@@ -144,6 +153,17 @@ def run_agent_loop(agent, cfg: LoopConfig) -> LoopOutcome:
             return LoopOutcome(status="format_error", error=f"回复缺少 actions 或 {cfg.finish_json_key}", note=note)
 
         consecutive_format_errors = 0
+        if final_round:
+            intercept_msg = (
+                f"（系统：已到达最后收口轮次，不再执行调查工具；"
+                f"请立即基于已读源码证据输出 {cfg.finish_json_key} 或调用 {cfg.finish_tool} 提交结论。）"
+            )
+            agent._log.append(intercept_msg)
+            agent._append_assistant_and_tool_results(content, None, [("", intercept_msg)])
+            agent._report_round(status="ok", note=note or "最后轮次收口拦截", usage=response.get("usage"))
+            if not is_grace_turn:
+                final_grace_used = True
+            continue
         agent._log.append(f"—— 第 {agent._round} 轮：{note or cfg.round_label}")
         outputs = _execute_actions(agent, actions, parallel=cfg.parallel_tools)
         agent._append_assistant_and_tool_results(content, None, [("", out) for out in outputs])
@@ -162,10 +182,11 @@ def _handle_native_turn(
     content: str,
     tool_calls: list[dict],
     usage: dict | None,
-) -> tuple[LoopOutcome | None, str]:
+    *,
+    final_round: bool = False,
+) -> tuple[LoopOutcome | None, str, bool]:
     parsed_actions: list[tuple[str, dict]] = []
-    submit_call_id = ""
-    submit_payload = None
+    submit_calls: list[tuple[str, dict]] = []
     parse_err = ""
 
     for idx, tc in enumerate(tool_calls):
@@ -184,24 +205,44 @@ def _handle_native_turn(
             parsed_actions.append((call_id, {"tool": "__invalid__", "error": parse_err}))
             continue
         if name == cfg.finish_tool:
-            submit_call_id = call_id
-            submit_payload = args
+            submit_calls.append((call_id, args))
         else:
             parsed_actions.append((call_id, {"tool": name, **args}))
 
-    if submit_payload is not None and not parsed_actions:
+    submit_payload = submit_calls[-1][1] if submit_calls else None
+
+    if submit_payload is not None and (not parsed_actions or final_round):
         validated, err = cfg.validate_finish(submit_payload)
         if err is None and validated is not None:
             note = content.strip()[:120]
             agent._report_round(status="concluded", note=note, usage=usage)
-            return LoopOutcome(status="concluded", result=validated, note=note), ""
+            return LoopOutcome(status="concluded", result=validated, note=note), "", False
         err_msg = f"{cfg.finish_tool} 校验未通过（{err}），请修正后重新调用 {cfg.finish_tool}。"
         agent._log.append(f"（系统：{err_msg}）")
-        agent._append_assistant_and_tool_results(content, tool_calls, [(submit_call_id, err_msg)])
+        intercept_results = [
+            (cid, f"（系统：最后收口轮次已跳过非提交工具调用，请专注修正 {cfg.finish_tool}。）")
+            for cid, _ in parsed_actions
+        ]
+        # 为本轮每个 finish_tool 调用都回写 tool_call_id 应答，保持与 assistant.tool_calls 严格 1:1 匹配。
+        for cid, _ in submit_calls:
+            intercept_results.append((cid, err_msg))
+        agent._append_assistant_and_tool_results(content, tool_calls, intercept_results)
         agent._report_round(status="format_error", note=content.strip()[:120], usage=usage, error=err_msg)
-        return LoopOutcome(status="format_error", error=err_msg), ""
+        return LoopOutcome(status="format_error", error=err_msg), "", False
 
     note = content.strip()[:120]
+    if final_round and parsed_actions:
+        intercept_msg = (
+            f"（系统：已到达最后收口轮次，不再执行调查工具；"
+            f"请立即基于已读源码证据调用 {cfg.finish_tool} 提交最终结论。）"
+        )
+        agent._log.append(f"—— 第 {agent._round} 轮：最后轮次收口拦截")
+        agent._log.append(intercept_msg)
+        tool_results = [(cid, intercept_msg) for cid, _ in parsed_actions]
+        agent._append_assistant_and_tool_results(content, tool_calls, tool_results)
+        agent._report_round(status="ok", note=note or "最后轮次收口拦截", usage=usage)
+        return None, "", True
+
     agent._log.append(f"—— 第 {agent._round} 轮：{note or cfg.round_label}")
 
     valid_indices: list[int] = []
@@ -224,17 +265,17 @@ def _handle_native_turn(
         (call_id, out) for (call_id, _action), out in zip(parsed_actions, raw_outputs)
     ]
 
-    if submit_payload is not None:
+    for cid, _ in submit_calls:
         tool_results.append((
-            submit_call_id,
+            cid,
             f"（系统：请勿在同一轮混用调查工具与 {cfg.finish_tool}，请审阅本轮结果后再提交结论。）",
         ))
 
     agent._append_assistant_and_tool_results(content, tool_calls, tool_results)
     agent._report_round(status="ok", note=note, actions=executed_actions, usage=usage)
     if parse_err and not executed_actions:
-        return LoopOutcome(status="format_error", error=parse_err), ""
-    return None, _actions_signature(executed_actions)
+        return LoopOutcome(status="format_error", error=parse_err), "", False
+    return None, _actions_signature(executed_actions), False
 
 
 def _execute_actions(agent, actions: list[dict], *, parallel: bool) -> list[str]:

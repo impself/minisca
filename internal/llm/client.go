@@ -133,9 +133,38 @@ func (c *Client) FetchGatewayActiveModel(ctx context.Context) (GatewayModelMeta,
 }
 
 // Usage 是服务端报告的一次调用 token 用量，字段语义见 Reply.Usage。
+// CachedTokens 统一收敛 OpenAI/GLM 的 prompt_tokens_details.cached_tokens 与
+// DeepSeek 的 prompt_cache_hit_tokens，便于观测 Prompt Cache 命中率。
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
+	CachedTokens     int `json:"cached_tokens,omitzero"`
+}
+
+func (u *Usage) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		PromptTokens         int `json:"prompt_tokens"`
+		CompletionTokens     int `json:"completion_tokens"`
+		CachedTokens         int `json:"cached_tokens"`
+		PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+		PromptTokensDetails  *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	cached := raw.CachedTokens
+	if cached == 0 && raw.PromptTokensDetails != nil && raw.PromptTokensDetails.CachedTokens > 0 {
+		cached = raw.PromptTokensDetails.CachedTokens
+	}
+	if cached == 0 && raw.PromptCacheHitTokens > 0 {
+		cached = raw.PromptCacheHitTokens
+	}
+	u.PromptTokens = raw.PromptTokens
+	u.CompletionTokens = raw.CompletionTokens
+	u.CachedTokens = cached
+	return nil
 }
 
 // StreamDelta 表示流式响应中的一次增量输出（思考过程或正文片段）。

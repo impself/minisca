@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from fakes import FakeChannel
+from fakes import FakeChannel, request_prompt_text
 from minisca_agent.dispatcher import ToolDispatcher
 from minisca_agent.llm_client import LLMClient
 from minisca_agent.pipeline import ScanPipeline
@@ -61,8 +61,9 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         model_reqs = [c for c in ch.calls if c["type"] == "model.request"]
         self.assertEqual([m["purpose"] for m in model_reqs], ["plan", "investigate", "investigate", "verify", "verify"])
         for vr in model_reqs[3:]:
-            self.assertNotIn("WORKER_SECRET_TITLE", vr["materials"])
-            self.assertNotIn("WORKER_SECRET_DESC", vr["materials"])
+            vr_text = request_prompt_text(vr)
+            self.assertNotIn("WORKER_SECRET_TITLE", vr_text)
+            self.assertNotIn("WORKER_SECRET_DESC", vr_text)
 
         cp_calls = [c for c in ch.calls if c["type"] == "checkpoint.save"]
         self.assertEqual(cp_calls[0]["params"]["version"], "2")
@@ -100,11 +101,12 @@ class V2PipelineAndRolesTest(unittest.TestCase):
         model_reqs = [c for c in ch.calls if c["type"] == "model.request"]
         self.assertEqual([m["purpose"] for m in model_reqs], ["plan", "investigate", "investigate", "verify", "verify"])
         for req in model_reqs[:3]:
-            self.assertIn("PRIOR_TITLE_命令注入", req["materials"])
+            self.assertIn("PRIOR_TITLE_命令注入", request_prompt_text(req))
         for req in model_reqs[3:]:
-            self.assertNotIn("PRIOR_TITLE", req["materials"])
-            self.assertNotIn("上一轮审查线索", req["materials"])
-            self.assertIn("审查目标：审查 cli.py", req["materials"])
+            req_text = request_prompt_text(req)
+            self.assertNotIn("PRIOR_TITLE", req_text)
+            self.assertNotIn("上一轮审查线索", req_text)
+            self.assertIn("审查目标：审查 cli.py", req_text)
 
     def test_no_grant_stops_after_single_model_request(self):
         ch = FakeChannel([{"ok": False, "reason": "no_grant", "error": "no key"}], {"a.go": ["package a"]})

@@ -94,11 +94,26 @@ type WorkItemActivity struct {
 	BatchVerdicts []WorkItemBatchVerdict `json:"batch_verdicts,omitempty"`
 }
 
-// 已读取证据按 run_id 与 work_key 归属；模型幂等编号绑定该逻辑工作项最早的编号。
-// 恢复后仍能回查原有记录，当前代次的时间则由该代次的 work_items 提供。
+// 已读取证据按 run_id 与 work_key 归属；允许包含内部子工作项前缀（如 finalize/A-1），
+// 但排除已作为独立 work_items 存在的下游工作项（如 I1/V-C1、I1/S1），避免跨工作项重复归属。
+// 模型幂等编号绑定该逻辑工作项最早的编号。恢复后仍能回查原有记录，当前代次的时间由该代次 work_items 提供。
 const workItemEvidenceFrom = `FROM run_evidence re
 	JOIN evidence_reads e ON e.evidence_id = re.evidence_id AND e.snapshot_digest = r.snapshot_digest
-	WHERE re.run_id = w.run_id AND re.work_id = w.work_key`
+	WHERE re.run_id = w.run_id
+	  AND (
+		re.work_id = w.work_key
+		OR (
+			starts_with(re.work_id, w.work_key || '/')
+			AND NOT EXISTS (
+				SELECT 1 FROM work_items other
+				WHERE other.run_id = w.run_id
+				  AND other.generation = w.generation
+				  AND other.id <> w.id
+				  AND (other.work_key = re.work_id OR starts_with(re.work_id, other.work_key || '/'))
+				  AND length(other.work_key) > length(w.work_key)
+			)
+		)
+	  )`
 
 const workItemCallsFrom = `FROM model_calls m
 	WHERE m.scan_id = w.scan_id AND m.run_id = w.run_id

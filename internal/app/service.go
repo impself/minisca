@@ -9,6 +9,7 @@ import (
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/store"
+	"github.com/impself/minisca/internal/tools"
 )
 
 type Service struct {
@@ -42,8 +43,22 @@ type Service struct {
 		mu sync.Mutex
 		m  map[string]context.CancelFunc
 	}
+	// ToolsCache 可选外部注入进程级快照只读共享缓存；未设置时按需懒初始化默认有界缓存。
+	ToolsCache        *tools.SharedCache
+	toolsCacheOnce    sync.Once
+	defaultToolsCache *tools.SharedCache
 	// runWg 跟踪后台异步执行的审查任务，供服务优雅退出时等待进程回收。
 	runWg sync.WaitGroup
+}
+
+func (s *Service) toolsCache() *tools.SharedCache {
+	if s.ToolsCache != nil {
+		return s.ToolsCache
+	}
+	s.toolsCacheOnce.Do(func() {
+		s.defaultToolsCache = tools.NewSharedCache(tools.SharedCacheConfig{})
+	})
+	return s.defaultToolsCache
 }
 
 // ErrRunNotRunning 表示目标运行未处于 running 状态，不能执行手动中止。
@@ -155,8 +170,8 @@ func (s *Service) PauseRun(ctx context.Context, taskID, runID string) error {
 // SetAutoRun 开启导入后自动执行。
 func (s *Service) SetAutoRun(on bool) { s.autoRun = on }
 
-// SetScanFlowMode 开启 ScanFlow 队列模式：Web 导入与续审将原子创建运行与 plan 工作项，
-// 交由独立 Worker 进程经 Redis/Asynq 并行执行，不在 serve 进程内拉起 Python。
+// SetScanFlowMode 开启 ScanFlow 引擎模式：导入与续审原子创建运行与 plan 工作项，
+// 默认由进程内 PostgreSQL Worker 池并发执行，或在 --external-worker 模式下经 Redis/Asynq 派发给独立 Worker。
 func (s *Service) SetScanFlowMode(on bool) { s.scanFlow = on }
 
 // ScanFlowMode 返回当前服务是否使用 ScanFlow 队列执行。

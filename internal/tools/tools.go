@@ -39,15 +39,25 @@ var (
 // Service 面向一份固定快照提供查询；files 必须是清单的字典序副本。
 // coveragePath 非空时读取记录跨进程持久化到该文件（加载并集，读取后写回）。
 type Service struct {
-	root        *os.Root
-	files       []workspace.FileEntry
-	byPath      map[string]workspace.FileEntry
-	scope       Scope
-	cov         *Coverage
-	covPath     string
-	covWriteMu  sync.Mutex
-	symbolMu    sync.RWMutex
-	symbolCache map[string][]SymbolItem
+	root           *os.Root
+	files          []workspace.FileEntry
+	byPath         map[string]workspace.FileEntry
+	scope          Scope
+	cov            *Coverage
+	covPath        string
+	covWriteMu     sync.Mutex
+	symbolMu       sync.RWMutex
+	symbolCache    map[string][]SymbolItem
+	sharedCache    *SharedCache
+	snapshotDigest string
+}
+
+// WithSharedCache 绑定进程级只读共享缓存与不可变快照摘要，供跨阶段并发 Worker 复用解析结果。
+// 返回自身便于链式装配；cache 为 nil 或 snapshotDigest 为空时保持直读行为。
+func (s *Service) WithSharedCache(cache *SharedCache, snapshotDigest string) *Service {
+	s.sharedCache = cache
+	s.snapshotDigest = strings.TrimSpace(snapshotDigest)
+	return s
 }
 
 // NewService 装配查询服务。范围条目必须能在快照清单中定位（精确文件
@@ -419,7 +429,19 @@ func (s *Service) isDirPrefix(path string) bool {
 }
 
 // readVerifiedBytes 读取并校验快照文件原始字节与 UTF-8 有效性。
+// 启用 SharedCache 时按 (snapshotDigest, path, sha256) 复用已校验字节，调用方不得修改返回切片。
 func (s *Service) readVerifiedBytes(entry workspace.FileEntry) ([]byte, error) {
+	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
+		cf, err := s.loadCachedFile(entry)
+		if err != nil {
+			return nil, err
+		}
+		return cf.raw, nil
+	}
+	return s.readVerifiedBytesUncached(entry)
+}
+
+func (s *Service) readVerifiedBytesUncached(entry workspace.FileEntry) ([]byte, error) {
 	f, err := s.root.Open(entry.Path)
 	if err != nil {
 		return nil, err
@@ -439,20 +461,30 @@ func (s *Service) readVerifiedBytes(entry workspace.FileEntry) ([]byte, error) {
 	return raw, nil
 }
 
+func (s *Service) loadCachedFile(entry workspace.FileEntry) (cachedFile, error) {
+	key := s.snapshotDigest + "\x00" + entry.Path + "\x00" + entry.SHA256
+	return s.sharedCache.getOrLoadFile(key, func() (cachedFile, error) {
+		raw, err := s.readVerifiedBytesUncached(entry)
+		if err != nil {
+			return cachedFile{}, err
+		}
+		return cachedFile{raw: raw, lines: splitLines(raw)}, nil
+	})
+}
+
 // readLines 校验内容摘要与文本有效性后按行拆分；\r\n 归一为无 \r 文本。
 // 单文件解压上限 50 MiB，经 os.Root 打开后整读即可。
 func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
-	raw, err := s.readVerifiedBytes(entry)
+	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
+		cf, err := s.loadCachedFile(entry)
+		if err != nil {
+			return nil, err
+		}
+		return cf.lines, nil
+	}
+	raw, err := s.readVerifiedBytesUncached(entry)
 	if err != nil {
 		return nil, err
 	}
-	text := strings.TrimSuffix(string(raw), "\n")
-	if text == "" {
-		return []string{}, nil
-	}
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimSuffix(line, "\r")
-	}
-	return lines, nil
+	return splitLines(raw), nil
 }

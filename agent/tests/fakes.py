@@ -47,3 +47,11 @@ class FakeChannel:
 
     def reply(self, request, type_, **fields):
         self.replies.append({"type": type_, "request_id": request.get("request_id"), **fields})
+
+
+def request_prompt_text(req: dict) -> str:
+    """提取 model.request 实际发送给模型的用户/上下文文本（兼容 messages 与 legacy materials）。"""
+    messages = req.get("messages")
+    if isinstance(messages, list) and messages:
+        return "\n".join(str(m.get("content") or "") for m in messages if m.get("role") != "system")
+    return str(req.get("materials") or "")

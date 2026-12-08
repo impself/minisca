@@ -345,7 +345,7 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	executorID := newExecutorID()
 	host, err := workerhost.Start(ctx, workerhost.Config{
 		PythonPath: python, WorkDir: service.DataDir,
-		StartTimeout: time.Second, RequestTimeout: time.Second,
+		StartTimeout: 5 * time.Second, RequestTimeout: 5 * time.Second,
 	}, executorID, imported.Task.ID, *imported.Task.SourceDigest, "run", imported.Task.Goal, runID,
 		func(message map[string]jsonv1.RawMessage) map[string]any {
 			requestsMu.Lock()
@@ -386,6 +386,19 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 		}
 		if wantType == "model.request" {
 			materials := rawString(message, "materials")
+			if materials == "" {
+				var msgs []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				}
+				if err := json.Unmarshal(message["messages"], &msgs); err == nil {
+					for _, m := range msgs {
+						if m.Role == "user" {
+							materials += "\n" + m.Content
+						}
+					}
+				}
+			}
 			_, inventory, found := strings.Cut(materials, "入口清单（只读结构线索）：")
 			if !found || !strings.Contains(inventory, "/notes/{id}") || strings.Contains(inventory, "main.go") {
 				t.Fatalf("Planner 的入口清单与允许范围不符：%s", materials)

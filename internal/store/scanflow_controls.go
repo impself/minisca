@@ -106,6 +106,9 @@ func (s *Store) ControlScanFlow(ctx context.Context, scanID, runID, action strin
 	}); err != nil {
 		return ScanFlowControl{}, err
 	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, scanFlowWorkChannel, runID); err != nil {
+		return ScanFlowControl{}, err
+	}
 	return state, tx.Commit(ctx)
 }
 

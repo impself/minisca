@@ -21,13 +21,13 @@ class LLMClient:
         if purpose not in ("plan", "investigate", "verify", "arbitrate", "summarize", "format"):
             raise protocol.ProtocolError(f"unknown purpose {purpose!r}")
         # 不设置单次模型请求超时上限，等待 Go 侧返回结果或进程/通道关闭。
-        payload: dict = {
-            "purpose": purpose,
-            "instruction": instruction,
-            "materials": materials,
-        }
+        # 多轮 messages 非空时不再重复传输全量 instruction 与 materials，消除 JSONL 双倍载荷。
+        payload: dict = {"purpose": purpose}
         if messages:
             payload["messages"] = messages
+        else:
+            payload["instruction"] = instruction
+            payload["materials"] = materials
         if tools:
             payload["tools"] = tools
         return self._channel.call("model.request", timeout=None, **payload)

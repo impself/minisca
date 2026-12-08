@@ -104,8 +104,13 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	var promptTokens, completionTokens *int
 	if reply.Usage != nil {
 		promptTokens, completionTokens = &reply.Usage.PromptTokens, &reply.Usage.CompletionTokens
-		usage = map[string]any{"prompt_tokens": reply.Usage.PromptTokens,
-			"completion_tokens": reply.Usage.CompletionTokens}
+		usage = map[string]any{
+			"prompt_tokens":     reply.Usage.PromptTokens,
+			"completion_tokens": reply.Usage.CompletionTokens,
+		}
+		if reply.Usage.CachedTokens > 0 {
+			usage["cached_tokens"] = reply.Usage.CachedTokens
+		}
 	}
 	if err := gate.Complete(settleCtx, decision.CallID, promptTokens, completionTokens); err != nil {
 		return failResult(err.Error())

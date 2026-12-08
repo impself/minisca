@@ -571,6 +571,7 @@ class ScanPipeline:
                     scope=scope,
                     business_rules=business_rules,
                     cancel_event=self._cancel_event,
+                    parallel_workers=parallel_workers,
                 )
                 verifier_snapshots.extend(arb_snaps)
             return report, _stage_after("verifier", report), handoff_dicts, planner_snapshot, investigation_snapshot, verifier_snapshots
@@ -659,6 +660,7 @@ class ScanPipeline:
                     scope=scope,
                     business_rules=business_rules,
                     cancel_event=self._cancel_event,
+                    parallel_workers=parallel_workers,
                 )
                 verifier_snapshots.extend(arb_snaps)
             enable_synth = self._start.get("enable_synthesizer")

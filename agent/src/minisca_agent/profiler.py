@@ -7,40 +7,13 @@ from . import harness, protocol, tool_schemas
 from .base_agent import MAX_CONSECUTIVE_FORMAT_ERRORS, BaseAgent, parse_decision
 
 PROFILER_INSTRUCTION = """你是软件业务架构与威胁建模分析师（BusinessProfiler）。
-在深入漏洞审查前，你的职责是在 2-4 轮内通过只读工具（tree / search / symbols / read / read_symbol）快速摸清该项目的真实业务背景，产出结构化《业务背景画像》，帮助下游安全审计员结合实际业务发现越权、逻辑缺陷与高危漏洞。
+请在 2-4 轮内通过只读工具快速摸清项目真实业务背景，产出结构化《业务背景画像》（summary、domain、roles、core_flows、trust_boundaries、security_assumptions、audit_priorities），帮助下游审计员结合业务定位越权与逻辑缺陷。
 
-你可以使用原生工具调用（submit_business_profile 及只读探索工具），也可以每轮回复一个 JSON 对象：
-一、读取 README、目录、路由、数据模型或鉴权中间件：
-{"actions": [
-  {"tool": "read", "path": "相对路径", "start": 1, "end": 300},
-  {"tool": "search", "needle": "关键字或正则", "regex": false, "context_lines": 2, "limit": 30},
-  {"tool": "symbols", "path": "可选路径", "mode": "definitions", "limit": 50}
-], "note": "业务摸底目的"}
-
-二、提交业务背景画像：
-{"business_profile": {
-  "summary": "2-4 句概括项目定位、服务对象与核心业务功能（中文）",
-  "domain": "业务域与技术栈（如：多租户订单与支付系统 / Python Flask + SQLite）",
-  "roles": [
-    {"name": "角色名（如匿名访客/普通用户/管理员）", "permissions": "该角色可执行的操作与边界", "basis": "source|inferred", "refs": [{"path": "相对路径", "start": 1, "end": 20}]}
-  ],
-  "core_flows": [
-    {"name": "核心业务流程（如注册登录/下单支付/文件导出）", "assets": "涉及的关键数据或资金资产", "entrypoints": ["/api/orders"], "basis": "source|inferred", "refs": [{"path": "相对路径", "start": 1, "end": 20}]}
-  ],
-  "trust_boundaries": [
-    {"boundary": "信任边界名称（如 外部HTTP请求->业务控制器->数据库）", "detail": "边界两侧的输入、鉴权或隔离说明", "basis": "source|inferred"}
-  ],
-  "security_assumptions": [
-    {"kind": "source|inferred|unknown", "detail": "源码可见防线、合理推断前提或源码未体现的未知假设", "refs": [{"path": "相对路径", "start": 1, "end": 10}]}
-  ],
-  "audit_priorities": [
-    "结合上述业务最值得优先排查的 3-6 个业务与技术高危审计重点"
-  ]
-}}
+优先使用原生工具调用（参数定义见 tools Schema，完成后调用 submit_business_profile）；若以纯文本 JSON 回复，仅输出单个对象：`{"actions":[...],"note":"摸底目的"}` 或 `{"business_profile":{...}}`。
 
 原则：
-- 严格区分源码依据（source，必须附带你在本会话亲自 read 过的 refs 行区间）、推断（inferred）与未知（unknown），禁止编造源码里不存在的业务规则或未读行号。
-- 保持精炼、速战速决（优先读 README/入口路由/核心模型/鉴权文件），不要在业务摸底阶段逐行深挖漏洞细节。
+- 严格区分源码依据（source，必须附带本会话亲自 read 过的 refs 行区间）、推断（inferred）与未知（unknown），禁止编造源码中不存在的规则或未读行号。
+- 优先读 README、入口路由、核心模型与鉴权中间件，保持精炼速战速决，不在摸底阶段深挖漏洞细节。
 - 路径、路由与代码标识符保持英文原文，说明用中文。
 """
 

@@ -32,10 +32,10 @@ const materialsByteLimit = 2_500_000
 // RunOptions 控制审查模式与检查点恢复。零值使用默认设置，不设调用或轮次上限。
 // PriorFindings 是续审带入的上一轮线索，只提供给规划与调查，不进入独立复核。
 type RunOptions struct {
-	PipelineMode     string
-	MaxContextTokens int
-	ResumeCheckpoint jsonv1.RawMessage
-	ResumeReport     []byte
+	PipelineMode          string
+	MaxContextTokens      int
+	ResumeCheckpoint      jsonv1.RawMessage
+	ResumeReport          []byte
 	PriorFindings         string
 	BusinessContext       *store.BusinessContext
 	EnableBusinessProfile bool
@@ -127,7 +127,7 @@ func (s *Service) runWorker(ctx context.Context, req workerRequest) (result *Age
 		effScope = effectiveScope(details.Task, req.Scope)
 		if runID == "" {
 			// 诊断模式将覆盖率产物写入可写工作目录，保持任务快照目录只读。
-			svc, err = openSourceTools(details, req.Scope, filepath.Join(req.WorkDir, "agent-check-coverage-"+taskID+".json"))
+			svc, err = s.openSourceTools(details, req.Scope, filepath.Join(req.WorkDir, "agent-check-coverage-"+taskID+".json"))
 		} else {
 			svc, err = s.SourceTools(ctx, taskID, req.Scope)
 		}
@@ -141,12 +141,12 @@ func (s *Service) runWorker(ctx context.Context, req workerRequest) (result *Age
 	}
 
 	cfg := workerhost.Config{
-		PythonPath:       absPython,
-		WorkDir:          req.WorkDir,
-		StartTimeout:     req.StartTimeout,
-		RequestTimeout:   req.RequestTimeout,
-		PipelineMode:     req.Options.PipelineMode,
-		MaxContextTokens: req.Options.MaxContextTokens,
+		PythonPath:            absPython,
+		WorkDir:               req.WorkDir,
+		StartTimeout:          req.StartTimeout,
+		RequestTimeout:        req.RequestTimeout,
+		PipelineMode:          req.Options.PipelineMode,
+		MaxContextTokens:      req.Options.MaxContextTokens,
 		ResumeCheckpoint:      req.Options.ResumeCheckpoint,
 		PriorFindings:         req.Options.PriorFindings,
 		EnableBusinessProfile: req.Options.EnableBusinessProfile,

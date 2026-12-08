@@ -95,6 +95,10 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 		return SymbolsResult{}, err
 	}
 
+	if s.sharedCache != nil && s.snapshotDigest != "" && q.Symbol != "" {
+		return s.symbolsFromSharedIndex(q, mode, limit, targets)
+	}
+
 	res := SymbolsResult{ToolVersion: TreeSitterVersion, Items: []SymbolItem{}}
 	defCounts := map[string]int{}
 	parsers := map[string]*sitter.Parser{}
@@ -114,35 +118,13 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 			res.UnsupportedFiles++
 			continue
 		}
-		raw, err := s.readVerifiedBytes(entry)
+		extracted, err := s.loadFileSymbols(entry, spec, parsers)
 		if err != nil {
 			if errors.Is(err, ErrNotText) {
 				res.UnsupportedFiles++
 				continue
 			}
 			return SymbolsResult{}, err
-		}
-		cacheKey := entry.Path + "\x00" + entry.SHA256
-		s.symbolMu.RLock()
-		extracted, cached := s.symbolCache[cacheKey]
-		s.symbolMu.RUnlock()
-		if !cached {
-			p := parsers[spec.name]
-			if p == nil {
-				p = sitter.NewParser()
-				if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
-					p.Close()
-					continue
-				}
-				parsers[spec.name] = p
-			}
-			extracted = extractFileSymbolsWithParser(p, entry.Path, spec, raw)
-			s.symbolMu.Lock()
-			if s.symbolCache == nil {
-				s.symbolCache = make(map[string][]SymbolItem)
-			}
-			s.symbolCache[cacheKey] = extracted
-			s.symbolMu.Unlock()
 		}
 		for _, item := range extracted {
 			if item.Role == "definition" {
@@ -155,13 +137,215 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 				res.Truncated = true
 				continue
 			}
-			res.Items = append(res.Items, item)
+			copied := item
+			if len(item.SuperTypes) > 0 {
+				copied.SuperTypes = slices.Clone(item.SuperTypes)
+			}
+			res.Items = append(res.Items, copied)
 		}
 	}
 	for _, item := range res.Items {
 		if defCounts[item.Symbol] >= 2 {
 			res.Ambiguous = true
 			break
+		}
+	}
+	return res, nil
+}
+
+func (s *Service) loadFileSymbols(entry workspace.FileEntry, spec langSpec, parsers map[string]*sitter.Parser) ([]SymbolItem, error) {
+	cacheKey := entry.Path + "\x00" + entry.SHA256
+	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
+		return s.sharedCache.getOrLoadFileSymbols(cacheKey, func() ([]SymbolItem, error) {
+			raw, err := s.readVerifiedBytes(entry)
+			if err != nil {
+				return nil, err
+			}
+			p := sitter.NewParser()
+			defer p.Close()
+			if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+				return nil, nil
+			}
+			return extractFileSymbolsWithParser(p, entry.Path, spec, raw), nil
+		})
+	}
+
+	raw, err := s.readVerifiedBytes(entry)
+	if err != nil {
+		return nil, err
+	}
+	s.symbolMu.RLock()
+	extracted, cached := s.symbolCache[cacheKey]
+	s.symbolMu.RUnlock()
+	if cached {
+		return extracted, nil
+	}
+	p := parsers[spec.name]
+	if p == nil {
+		p = sitter.NewParser()
+		if err := p.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+			p.Close()
+			return nil, nil
+		}
+		parsers[spec.name] = p
+	}
+	extracted = extractFileSymbolsWithParser(p, entry.Path, spec, raw)
+	s.symbolMu.Lock()
+	if s.symbolCache == nil {
+		s.symbolCache = make(map[string][]SymbolItem)
+	}
+	s.symbolCache[cacheKey] = extracted
+	s.symbolMu.Unlock()
+	return extracted, nil
+}
+
+func (s *Service) getOrBuildSymbolIndex() (*snapshotSymbolIndex, error) {
+	indexKey := s.snapshotDigest + "\x00" + denyScopeKey(s.scope.DenyRead)
+	return s.sharedCache.getOrLoadSymbolIndex(indexKey, func() (*snapshotSymbolIndex, error) {
+		idx := &snapshotSymbolIndex{
+			bySymbol:     make(map[string][]SymbolItem),
+			defsBySymbol: make(map[string][]SymbolItem),
+			byEnclosing:  make(map[string][]SymbolItem),
+			bySuperType:  make(map[string][]SymbolItem),
+			supported:    make(map[string]bool, len(s.files)),
+		}
+		for _, entry := range s.files {
+			allowed, _ := s.scope.ReadAccess(entry.Path)
+			if !allowed {
+				idx.deniedCount++
+				continue
+			}
+			spec, ok := symbolLanguages[strings.ToLower(filepath.Ext(entry.Path))]
+			if !ok {
+				idx.unsupportedCount++
+				continue
+			}
+			extracted, err := s.loadFileSymbols(entry, spec, nil)
+			if err != nil {
+				if errors.Is(err, ErrNotText) {
+					idx.unsupportedCount++
+					continue
+				}
+				return nil, err
+			}
+			idx.supported[entry.Path] = true
+			for _, item := range extracted {
+				idx.bySymbol[item.Symbol] = append(idx.bySymbol[item.Symbol], item)
+				if item.Role == "definition" {
+					idx.defsBySymbol[item.Symbol] = append(idx.defsBySymbol[item.Symbol], item)
+					seenSuper := make(map[string]struct{}, len(item.SuperTypes))
+					for _, st := range item.SuperTypes {
+						if _, dup := seenSuper[st]; dup {
+							continue
+						}
+						seenSuper[st] = struct{}{}
+						idx.bySuperType[st] = append(idx.bySuperType[st], item)
+					}
+				}
+				if item.Role == "reference" && item.Enclosing != "" {
+					idx.byEnclosing[item.Enclosing] = append(idx.byEnclosing[item.Enclosing], item)
+				}
+			}
+		}
+		return idx, nil
+	})
+}
+
+func (s *Service) symbolsFromSharedIndex(q SymbolsQuery, mode string, limit int, targets []workspace.FileEntry) (SymbolsResult, error) {
+	idx, err := s.getOrBuildSymbolIndex()
+	if err != nil {
+		return SymbolsResult{}, err
+	}
+	res := SymbolsResult{ToolVersion: TreeSitterVersion, Items: []SymbolItem{}}
+
+	var bucket []SymbolItem
+	switch mode {
+	case "definitions":
+		bucket = idx.defsBySymbol[q.Symbol]
+	case "callees":
+		bucket = idx.byEnclosing[q.Symbol]
+	case "implementations":
+		bucket = idx.bySuperType[q.Symbol]
+	default:
+		bucket = idx.bySymbol[q.Symbol]
+	}
+
+	filterPrefix := strings.TrimSuffix(q.Path, "/")
+	exactTarget := ""
+	if filterPrefix != "" {
+		if _, isFile := s.byPath[q.Path]; isFile {
+			exactTarget = q.Path
+		}
+	}
+	pathMatches := func(p string) bool {
+		if filterPrefix == "" {
+			return true
+		}
+		if exactTarget != "" {
+			return p == exactTarget
+		}
+		return isPrefixEntry(p, filterPrefix)
+	}
+
+	for _, item := range bucket {
+		if !pathMatches(item.Path) {
+			continue
+		}
+		// 返回前强制执行当前请求的权限过滤，杜绝跨范围泄漏。
+		if allowed, _ := s.scope.ReadAccess(item.Path); !allowed {
+			continue
+		}
+		if !symbolMatches(item, mode, q.Symbol) {
+			continue
+		}
+		if len(res.Items) >= limit {
+			res.Truncated = true
+			break
+		}
+		copied := item
+		if len(item.SuperTypes) > 0 {
+			copied.SuperTypes = slices.Clone(item.SuperTypes)
+		}
+		res.Items = append(res.Items, copied)
+	}
+
+	checkedAmbiguous := make(map[string]struct{})
+	for _, item := range res.Items {
+		if _, done := checkedAmbiguous[item.Symbol]; done {
+			continue
+		}
+		checkedAmbiguous[item.Symbol] = struct{}{}
+		defs := 0
+		for _, d := range idx.defsBySymbol[item.Symbol] {
+			if !pathMatches(d.Path) {
+				continue
+			}
+			if allowed, _ := s.scope.ReadAccess(d.Path); !allowed {
+				continue
+			}
+			defs++
+			if defs >= 2 {
+				res.Ambiguous = true
+				break
+			}
+		}
+		if res.Ambiguous {
+			break
+		}
+	}
+
+	if q.Path == "" {
+		res.SkippedDenied = idx.deniedCount
+		res.UnsupportedFiles = idx.unsupportedCount
+	} else {
+		for _, f := range targets {
+			if allowed, _ := s.scope.ReadAccess(f.Path); !allowed {
+				res.SkippedDenied++
+				continue
+			}
+			if !idx.supported[f.Path] {
+				res.UnsupportedFiles++
+			}
 		}
 	}
 	return res, nil

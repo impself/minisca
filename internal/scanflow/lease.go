@@ -284,6 +284,11 @@ func (s *Service) CommitEffect(ctx context.Context, lease Lease, effectID string
 			return nil, false, err
 		}
 	}
+	if kind == "finalize" {
+		if err := notifyWork(ctx, tx, lease.Run.RunID); err != nil {
+			return nil, false, err
+		}
+	}
 	if err := commitWorkDuration(ctx, tx, kind, "succeeded", claimedAt); err != nil {
 		return nil, false, err
 	}
@@ -418,5 +423,5 @@ func failRun(ctx context.Context, tx pgx.Tx, run Run, workID, workKey, reason st
 	if _, err := store.FinishRunReportTx(ctx, tx, run.RunID, "failed", report, &reason); err != nil {
 		return err
 	}
-	return nil
+	return notifyWork(ctx, tx, run.RunID)
 }

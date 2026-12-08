@@ -19,6 +19,10 @@ import (
 // 任务类型与队列名。
 const TopicWorkReady = "work.ready"
 
+// WorkNotifyChannel 是工作项进入 ready 或运行到达终态时通过 PostgreSQL NOTIFY 广播的频道名，
+// 供纯 PG 本地 Worker 池与单次运行等待器毫秒级唤醒，无需高频轮询数据库。
+const WorkNotifyChannel = "minisca_scanflow_work"
+
 const (
 	planKey     = "plan"
 	finalizeKey = "finalize"
@@ -178,13 +182,20 @@ func addDep(ctx context.Context, tx pgx.Tx, run Run, upstreamID, downstreamID st
 	return nil
 }
 
-// enqueue 写入工作项进入 ready 的派发事件，与状态变更同一事务提交。
+// enqueue 写入工作项进入 ready 的派发事件，并在同一事务内发 pg_notify 瞬时唤醒本地 Worker 池。
 func enqueue(ctx context.Context, tx pgx.Tx, run Run, workID string) error {
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO outbox_events (work_id, run_id, generation, topic)
 		 VALUES ($1::uuid, $2::uuid, $3, $4)`,
 		workID, run.RunID, run.Generation, TopicWorkReady); err != nil {
 		return fmt.Errorf("enqueue work %s of run %s: %w", workID, run.RunID, err)
+	}
+	return notifyWork(ctx, tx, run.RunID)
+}
+
+func notifyWork(ctx context.Context, tx pgx.Tx, runID string) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, WorkNotifyChannel, runID); err != nil {
+		return fmt.Errorf("notify run %s: %w", runID, err)
 	}
 	return nil
 }

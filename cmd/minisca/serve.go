@@ -100,7 +100,7 @@ func runServe(args []string) error {
 		ownerPrefix := fmt.Sprintf("serve-%d", os.Getpid())
 		go func() {
 			defer close(poolDone)
-			_ = scanflow.RunLocalPool(sigCtx, st.Pool(), ownerPrefix, *workers, 400*time.Millisecond,
+			_ = scanflow.RunLocalPool(sigCtx, st.Pool(), ownerPrefix, *workers, 5*time.Second,
 				func(ctx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
 					return svc.ExecuteScanFlowWork(ctx, lease, hostConfig)
 				})

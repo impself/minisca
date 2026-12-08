@@ -231,3 +231,71 @@ func TestReviewMessagesStreamWithToolCalls(t *testing.T) {
 		t.Fatalf("usage mismatch: %+v", reply.Usage)
 	}
 }
+
+func TestUsageParsesCachedTokensAcrossProviders(t *testing.T) {
+	cases := []struct {
+		name       string
+		stream     bool
+		body       string
+		wantPrompt int
+		wantComp   int
+		wantCached int
+	}{
+		{
+			name:       "OpenAI/GLM prompt_tokens_details",
+			body:       `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1200,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":960}}}`,
+			wantPrompt: 1200, wantComp: 40, wantCached: 960,
+		},
+		{
+			name:       "DeepSeek prompt_cache_hit_tokens",
+			body:       `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1500,"completion_tokens":55,"prompt_cache_hit_tokens":1280,"prompt_cache_miss_tokens":220}}`,
+			wantPrompt: 1500, wantComp: 55, wantCached: 1280,
+		},
+		{
+			name:       "Stream SSE prompt_tokens_details",
+			stream:     true,
+			body:       "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":1600}}}\n\ndata: [DONE]\n\n",
+			wantPrompt: 2000, wantComp: 30, wantCached: 1600,
+		},
+		{
+			name:       "No cache fields stays zero",
+			body:       `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":500,"completion_tokens":20}}`,
+			wantPrompt: 500, wantComp: 20, wantCached: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.stream {
+					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 5})
+			var (
+				reply llm.Reply
+				err   error
+			)
+			if tc.stream {
+				reply, err = client.ReviewMessagesStream(t.Context(), []llm.AgentMessage{{Role: "user", Content: "hi"}}, nil, nil)
+			} else {
+				reply, err = client.Chat(t.Context(), "hi")
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if reply.Usage == nil {
+				t.Fatal("expected non-nil usage")
+			}
+			if reply.Usage.PromptTokens != tc.wantPrompt || reply.Usage.CompletionTokens != tc.wantComp || reply.Usage.CachedTokens != tc.wantCached {
+				t.Fatalf("got usage %+v, want prompt=%d completion=%d cached=%d",
+					*reply.Usage, tc.wantPrompt, tc.wantComp, tc.wantCached)
+			}
+		})
+	}
+}

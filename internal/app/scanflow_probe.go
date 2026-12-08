@@ -129,7 +129,7 @@ func (s *Service) executeProbeRead(ctx context.Context, lease scanflow.Lease, co
 		return scanflow.Execution{Failure: errors.New("source probe snapshot changed")}, nil
 	}
 	// 各次复核独立记录数据库证据，不并发写入同一个任务覆盖率文件。
-	source, err := openSourceTools(details, tools.Scope{}, "")
+	source, err := s.openSourceTools(details, tools.Scope{}, "")
 	if err != nil {
 		return scanflow.Execution{Failure: err}, nil
 	}

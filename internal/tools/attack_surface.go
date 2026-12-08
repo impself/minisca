@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/impself/minisca/internal/workspace"
 	sitter "github.com/tree-sitter/go-tree-sitter"
 )
 
@@ -106,6 +107,19 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 			}
 			continue
 		}
+		if s.sharedCache != nil && s.snapshotDigest != "" && file.SHA256 != "" {
+			fs, ferr := s.loadFileSurface(file, spec)
+			if errors.Is(ferr, ErrNotText) {
+				result.UnsupportedFiles++
+				result.addReason("unsupported_files")
+				continue
+			}
+			if ferr != nil {
+				return AttackSurfaceResult{}, ferr
+			}
+			appendCachedFileSurface(&result, fs, role.String(), limit)
+			continue
+		}
 		raw, err := s.readVerifiedBytes(file)
 		if errors.Is(err, ErrNotText) {
 			result.UnsupportedFiles++
@@ -130,6 +144,64 @@ func (s *Service) AttackSurface(ctx context.Context, q AttackSurfaceQuery) (Atta
 	slices.Sort(result.IncompleteReasons)
 	result.Complete = len(result.IncompleteReasons) == 0
 	return result, nil
+}
+
+func (s *Service) loadFileSurface(file workspace.FileEntry, spec langSpec) (cachedFileSurface, error) {
+	key := file.Path + "\x00" + file.SHA256
+	return s.sharedCache.getOrLoadFileSurface(key, func() (cachedFileSurface, error) {
+		raw, err := s.readVerifiedBytes(file)
+		if err != nil {
+			return cachedFileSurface{}, err
+		}
+		parser := sitter.NewParser()
+		defer parser.Close()
+		if err := parser.SetLanguage(sitter.NewLanguage(spec.lang())); err != nil {
+			return cachedFileSurface{}, fmt.Errorf("attack_surface: %s: %w", spec.name, err)
+		}
+		localRes := AttackSurfaceResult{
+			Entrypoints:       []AttackSurfaceEntry{},
+			IncompleteReasons: []string{},
+			DynamicNotes:      []AttackSurfaceNote{},
+		}
+		// 单文件缓存不按单次 limit 提前截断，确保不同 limit 的调用方均可复用。
+		source := surfaceSource{raw: raw, path: file.Path, role: "", limit: 0, result: &localRes}
+		source.scan(parser, spec.name)
+		return cachedFileSurface{
+			entries:        localRes.Entrypoints,
+			notes:          localRes.DynamicNotes,
+			hasParseError:  slices.Contains(localRes.IncompleteReasons, "parse_error"),
+			hintsTruncated: localRes.Truncated,
+		}, nil
+	})
+}
+
+func appendCachedFileSurface(result *AttackSurfaceResult, fs cachedFileSurface, role string, limit int) {
+	if fs.hasParseError {
+		result.addReason("parse_error")
+	}
+	if fs.hintsTruncated {
+		result.markTruncated()
+	}
+	for _, ep := range fs.entries {
+		if len(result.Entrypoints) >= limit {
+			result.markTruncated()
+			break
+		}
+		copied := ep
+		copied.ID = fmt.Sprintf("EP-%02d", len(result.Entrypoints)+1)
+		copied.Role = role
+		copied.AuthHints = slices.Clone(ep.AuthHints)
+		copied.ParamHints = slices.Clone(ep.ParamHints)
+		result.Entrypoints = append(result.Entrypoints, copied)
+	}
+	for _, note := range fs.notes {
+		result.addReason("dynamic_registration")
+		if len(result.DynamicNotes) >= limit {
+			result.markTruncated()
+			continue
+		}
+		result.DynamicNotes = append(result.DynamicNotes, note)
+	}
 }
 
 func (r *AttackSurfaceResult) addReason(reason string) {
@@ -187,7 +259,7 @@ func (s *surfaceSource) scan(parser *sitter.Parser, language string) {
 }
 
 func (s *surfaceSource) entry(n *sitter.Node, kind, method, route, handler string, hints ...string) {
-	if len(s.result.Entrypoints) == s.limit {
+	if s.limit > 0 && len(s.result.Entrypoints) == s.limit {
 		s.result.markTruncated()
 		return
 	}
@@ -219,7 +291,7 @@ func (s *surfaceSource) entry(n *sitter.Node, kind, method, route, handler strin
 
 func (s *surfaceSource) note(n *sitter.Node, reason string) {
 	s.result.addReason("dynamic_registration")
-	if len(s.result.DynamicNotes) == s.limit {
+	if s.limit > 0 && len(s.result.DynamicNotes) == s.limit {
 		s.result.markTruncated()
 		return
 	}

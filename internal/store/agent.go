@@ -262,16 +262,24 @@ func (s *Store) StartAgentCall(ctx context.Context, sessionID, content, requestI
 	).Scan(&callID); err != nil {
 		return "", fmt.Errorf("authorize agent model call: %w", err)
 	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, agentEventsChannel, sessionID); err != nil {
+		return "", fmt.Errorf("notify agent session %s: %w", sessionID, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return "", err
 	}
 	return callID, nil
 }
 
-// FinishAgentCall 在同一个数据库操作内结算调用并保存助手回复。
+// FinishAgentCall 在同一个数据库事务内结算调用、保存助手回复并通知 SSE 订阅者。
 func (s *Store) FinishAgentCall(ctx context.Context, callID, status, content, reasoning string, promptTokens, completionTokens *int) (AgentMessage, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return AgentMessage{}, err
+	}
+	defer tx.Rollback(ctx)
 	var m AgentMessage
-	err := s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		WITH call AS (
 			UPDATE agent_model_calls SET status=$2, prompt_tokens=$3, completion_tokens=$4
 			WHERE call_id=$1::uuid AND status='authorized'
@@ -286,6 +294,12 @@ func (s *Store) FinishAgentCall(ctx context.Context, callID, status, content, re
 		&m.Reasoning, &m.Status, &m.RequestID, &m.CallID, &m.CreatedAt)
 	if err != nil {
 		return AgentMessage{}, fmt.Errorf("finish agent model call %s: %w", callID, err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, agentEventsChannel, m.SessionID); err != nil {
+		return AgentMessage{}, fmt.Errorf("notify agent message %s: %w", m.SessionID, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return AgentMessage{}, err
 	}
 	return m, nil
 }

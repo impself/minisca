@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,9 @@ import (
 	"github.com/impself/minisca/internal/tools"
 	"github.com/impself/minisca/internal/workerhost"
 )
+
+// 真实进程用例包含 Semgrep 预扫描，等待上限覆盖工具和 Python 的启动时间。
+const agentIntegrationTimeout = 20 * time.Second
 
 func TestImportSampleIntegration(t *testing.T) {
 	service := newTestService(t)
@@ -73,7 +77,7 @@ func TestAgentRunWithoutLLMIntegration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), agentIntegrationTimeout)
 			defer cancel()
 			goal := tc.goal
 			result, err := service.RunAgentRunWithOptions(ctx, python, filepath.Join(service.DataDir, "agent-work"),
@@ -143,7 +147,7 @@ func TestAgentRunFocusAndCoverageIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), agentIntegrationTimeout)
 	defer cancel()
 	// CLI 语义：目标 = 任务原文 + 本次重点。
 	details, err := service.TaskDetails(t.Context(), imported.Task.ID)
@@ -333,17 +337,20 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	}
 	defer source.Close()
 	gate := modelgate.New(service.Store.Pool())
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), agentIntegrationTimeout)
 	defer cancel()
 	handler := service.protocolHandler(ctx, source, *imported.Task.SourceDigest, scope, gate, imported.Task.ID, runID, "executor-identity", nil, &atomic.Bool{})
-	requests := make(chan map[string]jsonv1.RawMessage, 8)
+	var requestsMu sync.Mutex
+	var requests []map[string]jsonv1.RawMessage
 	executorID := newExecutorID()
 	host, err := workerhost.Start(ctx, workerhost.Config{
 		PythonPath: python, WorkDir: service.DataDir,
 		StartTimeout: time.Second, RequestTimeout: time.Second,
 	}, executorID, imported.Task.ID, *imported.Task.SourceDigest, "run", imported.Task.Goal, runID,
 		func(message map[string]jsonv1.RawMessage) map[string]any {
-			requests <- message
+			requestsMu.Lock()
+			requests = append(requests, message)
+			requestsMu.Unlock()
 			return handler(message)
 		})
 	if err != nil {
@@ -358,12 +365,14 @@ func TestAgentRequestIdentityIntegration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	wantTypes := []string{"tool.request", "tool.request", "model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
+	wantTypes := []string{"tool.request", "tool.request", "tool.request", "model.request", "round.report", "checkpoint.save", "report.submit", "run.finish"}
+	requestsMu.Lock()
+	defer requestsMu.Unlock()
 	if len(requests) != len(wantTypes) {
 		t.Fatalf("请求数量不符：%d，stderr=%q", len(requests), host.Stderr())
 	}
 	for i, wantType := range wantTypes {
-		message := <-requests
+		message := requests[i]
 		for key, want := range map[string]string{
 			"type": wantType, "executor_id": executorID, "scan_id": imported.Task.ID,
 			"snapshot_id": *imported.Task.SourceDigest, "run_id": runID,
@@ -444,12 +453,8 @@ func exitedWorker(t *testing.T, scanID, digest, runID string) *workerhost.Host {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 退出信号由 waitWorker 消费。
 	host.Close()
-	select {
-	case <-host.Done():
-	case <-time.After(10 * time.Second):
-		t.Fatal("握手进程未退出")
-	}
 	return host
 }
 
@@ -458,7 +463,8 @@ func exitedWorker(t *testing.T, scanID, digest, runID string) *workerhost.Host {
 // failed 或用空报告覆盖它；没有提交任何终态就退出的执行仍补写 failed。
 func TestPausedWorkerExitAfterResumeIntegration(t *testing.T) {
 	service := newTestService(t)
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), agentIntegrationTimeout)
+	defer cancel()
 	imported, err := service.ImportTask(ctx, writeSourceZip(t), ScanInput{Goal: "核对暂停后退出顺序"})
 	if err != nil {
 		t.Fatal(err)

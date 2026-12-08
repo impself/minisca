@@ -108,7 +108,7 @@ func testSourceReviewAuthorization(t *testing.T, status string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Store.Pool().Exec(ctx, `UPDATE work_items SET lease_until = clock_timestamp() - interval '1 second' WHERE id = $1::uuid`, first.WorkID); err != nil {
+	if _, err := s.Store.Pool().Exec(ctx, `UPDATE work_items SET lease_until = '-infinity'::timestamptz WHERE id = $1::uuid`, first.WorkID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := authorize(first); !errors.Is(err, scanflow.ErrStaleLeaseToken) {

@@ -30,8 +30,16 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 
 // reportExportDoc 是 ReviewExportJSON 的输出结构，只声明渲染要读取的字段。
 type reportExportDoc struct {
-	Run        reportExportRun   `json:"run"`
-	ModelCalls []reportModelCall `json:"model_calls"`
+	Run         reportExportRun          `json:"run"`
+	ModelCalls  []reportModelCall        `json:"model_calls"`
+	Annotations []reportExportAnnotation `json:"annotations"`
+}
+
+type reportExportAnnotation struct {
+	Kind      string `json:"kind"`
+	ItemIndex int    `json:"item_index"`
+	Verdict   string `json:"verdict"`
+	Note      string `json:"note"`
 }
 
 type reportExportRun struct {
@@ -100,7 +108,11 @@ type reportBusinessAssumption struct {
 
 type reportExportCandidate struct {
 	Title              string              `json:"title"`
+	CWE                string              `json:"cwe"`
+	Confidence         string              `json:"confidence"`
+	Severity           string              `json:"severity"`
 	Location           reportRef           `json:"location"`
+	Refs               []reportRef         `json:"refs"`
 	Description        string              `json:"description"`
 	PoC                string              `json:"poc"`
 	Verification       string              `json:"verification"`
@@ -108,14 +120,21 @@ type reportExportCandidate struct {
 	Trace              string              `json:"trace"`
 	RuleIDs            []string            `json:"rule_ids"`
 	TraceSteps         []reportTraceStep   `json:"trace_steps"`
+	MergedFrom         []string            `json:"merged_from"`
 	VerificationReview *reportExportReview `json:"verification_review"`
 }
 
 type reportExportReview struct {
 	Status          string      `json:"status"`
+	WorkerVerdict   string      `json:"worker_verdict"`
 	VerifierVerdict string      `json:"verifier_verdict"`
+	WorkID          string      `json:"work_id"`
 	Reason          string      `json:"reason"`
 	VerifierRefs    []reportRef `json:"verifier_refs"`
+	ArbiterVerdict  string      `json:"arbiter_verdict"`
+	ArbiterReason   string      `json:"arbiter_reason"`
+	ArbiterWorkID   string      `json:"arbiter_work_id"`
+	ArbiterRefs     []reportRef `json:"arbiter_refs"`
 }
 
 type reportExportExcluded struct {

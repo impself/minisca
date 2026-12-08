@@ -13,14 +13,16 @@ import { coverageStatusView } from '../../status';
 import { CopyButton } from '../CopyButton';
 import { SnapshotCodeViewer } from '../EvidenceCode';
 import { StatusChip } from '../StatusChip';
+import type { CodeAnchor } from './types';
 
-// SnapshotBrowserPane 渲染当前快照的文件树与只读源码视图，叠加覆盖状态与候选标记。
+// SnapshotBrowserPane 渲染当前快照的文件树与只读源码视图，叠加覆盖状态、候选标记与多段证据锚点。
 export function SnapshotBrowserPane({
   scanId,
   coverageFiles,
   candidatePaths,
   selectedPath,
   highlightRange,
+  anchors,
   onSelectPath,
 }: {
   scanId: string;
@@ -28,6 +30,7 @@ export function SnapshotBrowserPane({
   candidatePaths?: Set<string>;
   selectedPath?: string | null;
   highlightRange?: { start: number; end: number };
+  anchors?: CodeAnchor[];
   onSelectPath?: (path: string) => void;
 }) {
   const [files, setFiles] = useState<SnapshotFile[] | null>(null);
@@ -213,6 +216,7 @@ export function SnapshotBrowserPane({
               <SnapshotCodeViewer
                 lines={lines}
                 highlightRange={highlightRange}
+                anchors={anchors}
                 readRanges={activeCov?.ranges}
               />
             )}

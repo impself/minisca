@@ -6,13 +6,18 @@ import {
   ZoomInOutlined,
   ZoomOutOutlined,
 } from '@ant-design/icons';
-import type { ReportCandidate } from '../api';
+import type { CandidateAnnotation, ReportCandidate } from '../api';
 import { clipText } from '../format';
 import type { GraphFileSpec } from './GraphFileTree';
+import {
+  resolveCandidateGraphStatus,
+  type CandidateGraphStatus,
+  type ValidAttackChain,
+} from './graphModel';
 
 // 图谱画布的确定性二部布局：文件列在左（含读取状态与被引用区间），
-// 候选列在右，连边为水平贝塞尔曲线。不依赖力导向等随机布局，同一份
-// 报告永远渲染同一张图。
+// 候选列在右，连边为水平贝塞尔曲线；组合攻击链在候选列右侧以有向弧线呈现。
+// 不依赖力导向等随机布局，同一份报告永远渲染同一张图。
 
 const FILE_W = 300;
 const CAND_W = 280;
@@ -46,8 +51,22 @@ interface CandNode {
   index: number;
   title: string;
   location: string;
+  status: CandidateGraphStatus;
   x: number;
   y: number;
+}
+
+interface ChainArc {
+  chainIndex: number;
+  chainTitle: string;
+  severity: ValidAttackChain['chain']['severity'];
+  from: number;
+  to: number;
+  step: number;
+  pathD: string;
+  midX: number;
+  midY: number;
+  badgeText: string;
 }
 
 interface ViewState {
@@ -66,15 +85,32 @@ const stateStrip: Record<GraphFileSpec['state'], string> = {
   unknown: 'ms-gc-strip--unknown',
 };
 
-export function GraphCanvas({ files, candidates, edges, selectedCandidate, selectedFile, focusFile, onSelectCandidate, onSelectFile }: {
+export function GraphCanvas({
+  files,
+  candidates,
+  edges,
+  annotations,
+  attackChains = [],
+  selectedCandidate,
+  selectedFile,
+  selectedChain = null,
+  focusFile,
+  onSelectCandidate,
+  onSelectFile,
+  onSelectChain,
+}: {
   files: GraphFileSpec[];
   candidates: ReportCandidate[];
   edges: GraphEdgeSpec[];
+  annotations?: Record<string, CandidateAnnotation>;
+  attackChains?: ValidAttackChain[];
   selectedCandidate: number | null;
   selectedFile: string | null;
+  selectedChain?: number | null;
   focusFile: { path: string; nonce: number } | null;
   onSelectCandidate: (index: number | null) => void;
   onSelectFile: (path: string | null) => void;
+  onSelectChain?: (chainIndex: number | null) => void;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -94,23 +130,60 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
       cursor += h + FILE_GAP;
     }
     const filesH = Math.max(cursor - FILE_GAP - PAD, 0);
-    const candsH = candidates.length * CAND_H + (candidates.length - 1) * CAND_GAP;
+    const candsH = candidates.length * CAND_H + Math.max(candidates.length - 1, 0) * CAND_GAP;
     const contentH = Math.max(filesH, candsH);
     const candNodes: CandNode[] = candidates.map((item, index) => ({
       index,
       title: item.title,
       location: `${item.location.path}:${item.location.start}-${item.location.end}`,
+      status: resolveCandidateGraphStatus(item, annotations?.[`candidate:${index}`]),
       x: PAD + FILE_W + COL_GAP,
       // 候选列在内容高度内垂直居中，短列不会顶对齐失衡。
       y: PAD + (contentH - candsH) / 2 + index * (CAND_H + CAND_GAP),
     }));
+
+    const chainArcs: ChainArc[] = [];
+    let maxArcExtend = 0;
+    const multiChains = attackChains.filter((c) => c.hops.length > 0).length > 1;
+    attackChains.forEach((vc, order) => {
+      vc.hops.forEach((hop) => {
+        const fromNode = candNodes[hop.from];
+        const toNode = candNodes[hop.to];
+        if (!fromNode || !toNode) return;
+        const rightX = fromNode.x + CAND_W;
+        const laneShift = (order % 3 - 1) * 5;
+        const y1 = fromNode.y + CAND_H / 2 + laneShift;
+        const y2 = toNode.y + CAND_H / 2 + laneShift;
+        const span = Math.abs(hop.to - hop.from);
+        const arcOffset = 52 + Math.min(span, 5) * 22 + (order % 4) * 26;
+        const cx = rightX + arcOffset;
+        const midX = rightX + arcOffset * 0.75;
+        const midY = (y1 + y2) / 2;
+        if (arcOffset > maxArcExtend) maxArcExtend = arcOffset;
+        chainArcs.push({
+          chainIndex: vc.chainIndex,
+          chainTitle: vc.chain.title,
+          severity: vc.chain.severity,
+          from: hop.from,
+          to: hop.to,
+          step: hop.step,
+          pathD: `M ${rightX} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${rightX + 3} ${y2}`,
+          midX,
+          midY,
+          badgeText: multiChains ? `L${order + 1}·${hop.step}` : `${hop.step}`,
+        });
+      });
+    });
+
+    const chainRailW = maxArcExtend > 0 ? maxArcExtend + 28 : 0;
     return {
       fileNodes,
       candNodes,
-      worldW: PAD * 2 + FILE_W + COL_GAP + CAND_W,
+      chainArcs,
+      worldW: PAD * 2 + FILE_W + COL_GAP + CAND_W + chainRailW,
       worldH: PAD * 2 + contentH,
     };
-  }, [files, candidates]);
+  }, [files, candidates, annotations, attackChains]);
 
   const fileIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -204,28 +277,45 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
     });
   };
 
-  // 高亮集合：选中候选 → 其引用的文件与连边；选中文件 → 引用它的候选。
+  const activeChainObj = useMemo(
+    () => (selectedChain != null ? attackChains.find((c) => c.chainIndex === selectedChain) ?? null : null),
+    [attackChains, selectedChain],
+  );
+
+  // 高亮集合：选中攻击链 → 链上候选及关联文件；选中候选 → 其引用文件；选中文件 → 引用它的候选。
+  const hotCandIndexes = useMemo(() => {
+    if (selectedCandidate != null) return new Set([selectedCandidate]);
+    if (activeChainObj) return new Set(activeChainObj.validIndices);
+    if (selectedFile != null) {
+      return new Set(edges.filter((e) => e.filePath === selectedFile).map((e) => e.candIndex));
+    }
+    return null;
+  }, [edges, selectedCandidate, selectedFile, activeChainObj]);
+
   const hotFilePaths = useMemo(() => {
     if (selectedCandidate != null) {
       return new Set(edges.filter((e) => e.candIndex === selectedCandidate).map((e) => e.filePath));
     }
+    if (activeChainObj) {
+      const chainCands = new Set(activeChainObj.validIndices);
+      return new Set(edges.filter((e) => chainCands.has(e.candIndex)).map((e) => e.filePath));
+    }
     if (selectedFile != null) return new Set([selectedFile]);
     return null;
-  }, [edges, selectedCandidate, selectedFile]);
-
-  const hotCandIndexes = useMemo(() => {
-    if (selectedFile != null) {
-      return new Set(edges.filter((e) => e.filePath === selectedFile).map((e) => e.candIndex));
-    }
-    if (selectedCandidate != null) return new Set([selectedCandidate]);
-    return null;
-  }, [edges, selectedCandidate, selectedFile]);
+  }, [edges, selectedCandidate, selectedFile, activeChainObj]);
 
   const fileDimmed = (path: string) => hotFilePaths != null && !hotFilePaths.has(path);
   const candDimmed = (index: number) => hotCandIndexes != null && !hotCandIndexes.has(index);
   const edgeHot = (edge: GraphEdgeSpec) =>
     (selectedCandidate != null && edge.candIndex === selectedCandidate)
+    || (activeChainObj != null && selectedCandidate == null && activeChainObj.validIndices.includes(edge.candIndex))
     || (selectedFile != null && edge.filePath === selectedFile);
+  const arcHot = (arc: ChainArc) =>
+    selectedChain === arc.chainIndex
+    || (selectedChain == null && selectedCandidate != null && (arc.from === selectedCandidate || arc.to === selectedCandidate));
+  const arcDimmed = (arc: ChainArc) =>
+    (selectedChain != null && selectedChain !== arc.chainIndex)
+    || (selectedChain == null && hotCandIndexes != null && !hotCandIndexes.has(arc.from) && !hotCandIndexes.has(arc.to));
 
   const minimapScale = Math.min(MINIMAP_W / layout.worldW, MINIMAP_H / layout.worldH);
   const onMinimapPointer = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -257,13 +347,18 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
           touchedRef.current = true;
           setView((current) => ({ ...current, x: current.x + dx, y: current.y + dy }));
         }}
-        onPointerUp={() => {
+        onPointerUp={(event) => {
           const drag = dragRef.current;
           dragRef.current = null;
-          // 点击空白处（未拖动且不在节点上）清除选中。
+          // 仅点击空白背景（未拖动且不在节点或攻击链弧线上）才清除选中，避免 pointerup 早于 click 冲掉选中态。
           if (drag && !drag.moved) {
-            onSelectCandidate(null);
-            onSelectFile(null);
+            const hitInteractive = event.target instanceof Element
+              && Boolean(event.target.closest('.ms-gc-node, .ms-gc-chain-group'));
+            if (!hitInteractive) {
+              onSelectCandidate(null);
+              onSelectFile(null);
+              onSelectChain?.(null);
+            }
           }
         }}
         onPointerLeave={() => {
@@ -276,6 +371,28 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
           <pattern id="ms-gc-dots" width="24" height="24" patternUnits="userSpaceOnUse">
             <circle cx="1.5" cy="1.5" r="1" fill="var(--ms-dot-grid)" />
           </pattern>
+          <marker
+            id="ms-gc-chain-arrow"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="6"
+            markerHeight="6"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" className="ms-gc-chain-arrow" />
+          </marker>
+          <marker
+            id="ms-gc-chain-arrow-hot"
+            viewBox="0 0 10 10"
+            refX="8"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" className="ms-gc-chain-arrow--hot" />
+          </marker>
         </defs>
         <rect className="ms-gc-bg" width="100%" height="100%" />
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
@@ -287,22 +404,78 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
             fill="url(#ms-gc-dots)"
           />
           {edges.map((edge, i) => {
-            // 候选引用经读取范围校验必为已读文件，文件清单必含其节点。
-            const file = layout.fileNodes[fileIndex.get(edge.filePath)!];
+            const fi = fileIndex.get(edge.filePath);
+            if (fi === undefined) return null;
+            const file = layout.fileNodes[fi];
             const cand = layout.candNodes[edge.candIndex];
+            if (!file || !cand) return null;
             const x1 = file.x + FILE_W;
             const y1 = file.y + file.h / 2;
             const x2 = cand.x;
             const y2 = cand.y + CAND_H / 2;
             const mx = (x1 + x2) / 2;
+            const hot = edgeHot(edge);
+            const dim = hotCandIndexes != null && !hot;
             return (
               <path
                 key={i}
-                className={`ms-gc-edge${edgeHot(edge) ? ' ms-gc-edge--hot' : ''}${edge.hasEvidence ? '' : ' ms-gc-edge--plain'}`}
+                className={[
+                  'ms-gc-edge',
+                  hot ? 'ms-gc-edge--hot' : '',
+                  dim ? 'ms-gc-dim' : '',
+                  edge.hasEvidence ? '' : 'ms-gc-edge--plain',
+                ].filter(Boolean).join(' ')}
                 d={`M ${x2} ${y2} C ${mx} ${y2}, ${mx} ${y1}, ${x1} ${y1}`}
               >
                 <title>{`${cand.location} ↔ ${edge.filePath}${edge.hasEvidence ? '' : '（无证据编号，虚线）'}`}</title>
               </path>
+            );
+          })}
+          {layout.chainArcs.map((arc, i) => {
+            const hot = arcHot(arc);
+            const dim = arcDimmed(arc);
+            const badgeW = Math.max(20, arc.badgeText.length * 7 + 8);
+            return (
+              <g
+                key={`${arc.chainIndex}:${arc.step}:${i}`}
+                role="button"
+                tabIndex={0}
+                aria-label={`组合攻击链 ${arc.chainTitle} 第 ${arc.step} 步：#C${String(arc.from + 1).padStart(2, '0')} 到 #C${String(arc.to + 1).padStart(2, '0')}`}
+                className={`ms-gc-chain-group${hot ? ' ms-gc-chain-group--hot' : ''}${dim ? ' ms-gc-dim' : ''}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectChain?.(selectedChain === arc.chainIndex ? null : arc.chainIndex);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onSelectChain?.(selectedChain === arc.chainIndex ? null : arc.chainIndex);
+                  }
+                }}
+              >
+                <path
+                  className={`ms-gc-chain-arc${hot ? ' ms-gc-chain-arc--hot' : ''}`}
+                  d={arc.pathD}
+                  markerEnd={hot ? 'url(#ms-gc-chain-arrow-hot)' : 'url(#ms-gc-chain-arrow)'}
+                />
+                <rect
+                  className={`ms-gc-chain-badge${hot ? ' ms-gc-chain-badge--hot' : ''}`}
+                  x={arc.midX - badgeW / 2}
+                  y={arc.midY - 9}
+                  width={badgeW}
+                  height={18}
+                  rx={9}
+                />
+                <text
+                  className={`ms-gc-chain-step ms-mono${hot ? ' ms-gc-chain-step--hot' : ''}`}
+                  x={arc.midX}
+                  y={arc.midY + 3.5}
+                >
+                  {arc.badgeText}
+                </text>
+                <title>{`组合攻击链：${arc.chainTitle}（第 ${arc.step} 步：#${arc.from + 1} → #${arc.to + 1}）`}</title>
+              </g>
             );
           })}
           {layout.fileNodes.map((file) => (
@@ -350,8 +523,14 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
               role="button"
               tabIndex={0}
               aria-pressed={selectedCandidate === cand.index}
-              aria-label={`候选 #C${String(cand.index + 1).padStart(2, '0')} ${cand.title}，位于 ${cand.location}`}
-              className={`ms-gc-node ms-gc-cand${candDimmed(cand.index) ? ' ms-gc-dim' : ''}${selectedCandidate === cand.index ? ' ms-gc-node--sel' : ''}`}
+              aria-label={`候选 #C${String(cand.index + 1).padStart(2, '0')} ${cand.title}，${cand.status.detail}，位于 ${cand.location}`}
+              className={[
+                'ms-gc-node',
+                'ms-gc-cand',
+                cand.status.isFalsePositive ? 'ms-gc-cand--fp' : '',
+                candDimmed(cand.index) ? 'ms-gc-dim' : '',
+                selectedCandidate === cand.index ? 'ms-gc-node--sel' : '',
+              ].filter(Boolean).join(' ')}
               onClick={(event) => {
                 event.stopPropagation();
                 onSelectCandidate(selectedCandidate === cand.index ? null : cand.index);
@@ -365,15 +544,24 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
               }}
             >
               <rect x={cand.x} y={cand.y} width={CAND_W} height={CAND_H} rx={8} />
-              <rect className="ms-gc-strip ms-gc-strip--cand" x={cand.x} y={cand.y + 6} width={3} height={CAND_H - 12} rx={1.5} />
+              <rect
+                className={`ms-gc-strip ${cand.status.stripClass}`}
+                x={cand.x}
+                y={cand.y + 6}
+                width={3}
+                height={CAND_H - 12}
+                rx={1.5}
+              />
               <text className="ms-gc-title" x={cand.x + 12} y={cand.y + 24}>
-                {clipText(cand.title, 20)}
+                {`#${String(cand.index + 1).padStart(2, '0')} ${clipText(cand.title, 18)}`}
               </text>
               <text className="ms-gc-path ms-mono" x={cand.x + 12} y={cand.y + 44}>
                 {clipText(cand.location, 34)}
               </text>
-              <text className="ms-gc-status" x={cand.x + 12} y={cand.y + 62}>待人工核查</text>
-              <title>{cand.title}</title>
+              <text className={`ms-gc-status ${cand.status.statusClass}`} x={cand.x + 12} y={cand.y + 62}>
+                {cand.status.label}
+              </text>
+              <title>{`#${String(cand.index + 1).padStart(2, '0')} ${cand.title}（${cand.status.detail}）`}</title>
             </g>
           ))}
         </g>
@@ -381,13 +569,17 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
 
       <div className="ms-gc-legend" aria-label="图例">
         <div className="ms-gc-legend-title">图例</div>
-        <span><i className="ms-gc-strip ms-gc-strip--cand" />候选节点</span>
+        <span><i className="ms-gc-strip ms-gc-strip--confirmed" />确认 / 双重确认</span>
+        <span><i className="ms-gc-strip ms-gc-strip--disputed" />复核分歧 / 证据不足</span>
+        <span><i className="ms-gc-strip ms-gc-strip--fp" />人工标误报</span>
         <span><i className="ms-gc-strip ms-gc-strip--full" />文件 · 已读</span>
         <span><i className="ms-gc-strip ms-gc-strip--partial" />部分读取</span>
-        <span><i className="ms-gc-strip ms-gc-strip--unread" />未读</span>
-        <span><i className="ms-gc-strip ms-gc-strip--denied" />禁止读取</span>
+        <span><i className="ms-gc-strip ms-gc-strip--unread" />未读 / 禁读</span>
         <span><i className="ms-gc-legend-line" />引用 · 有证据</span>
         <span><i className="ms-gc-legend-line ms-gc-legend-line--dash" />引用 · 无证据编号</span>
+        {layout.chainArcs.length > 0 && (
+          <span><i className="ms-gc-legend-line ms-gc-legend-line--chain" />组合攻击链</span>
+        )}
       </div>
 
       <div className="ms-gc-controls">
@@ -422,7 +614,11 @@ export function GraphCanvas({ files, candidates, edges, selectedCandidate, selec
         {layout.candNodes.map((cand) => (
           <rect
             key={cand.index}
-            className={selectedCandidate === cand.index ? 'ms-gc-mm-cand ms-gc-mm--hot' : 'ms-gc-mm-cand'}
+            className={
+              selectedCandidate === cand.index || (activeChainObj?.validIndices.includes(cand.index))
+                ? 'ms-gc-mm-cand ms-gc-mm--hot'
+                : 'ms-gc-mm-cand'
+            }
             x={cand.x * minimapScale}
             y={cand.y * minimapScale}
             width={CAND_W * minimapScale}

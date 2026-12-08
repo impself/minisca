@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntApp, Button, Collapse, Dropdown, Empty, Input, Segmented, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
@@ -16,7 +16,6 @@ import { entrypointFollowUp } from './AttackSurfacePanel';
 import { AttackChainsPanel } from './AttackChainsPanel';
 import { BusinessProfilePanel } from './BusinessProfilePanel';
 import { BusinessRuleList } from './BusinessRuleList';
-import { SkillDraftDialog } from './SkillDraftDialog';
 import { triggerDownload } from '../download';
 import { candidatePaths } from '../reportFields';
 import { buildConfirmedJson, buildConfirmedMarkdown, buildFixPrompt, isConfirmed } from '../reportExport';
@@ -28,6 +27,10 @@ import { CoverageMap, coverageLine } from './report/CoverageMap';
 import { RefLink } from './report/RefLink';
 
 export type { CodeInspectionTarget } from './report/types';
+
+const SkillDraftDialog = lazy(() =>
+  import('./SkillDraftDialog').then((m) => ({ default: m.SkillDraftDialog })),
+);
 
 type TriageFilter = 'all' | 'candidates' | 'pending' | 'confirmed' | 'false_positive' | 'excluded' | 'open';
 
@@ -512,14 +515,18 @@ export function ReportView({
           }]}
         />
       )}
-      <SkillDraftDialog
-        open={draftIndex !== null}
-        scanId={scanId}
-        runId={runId}
-        findingIndex={draftIndex}
-        onClose={() => setDraftIndex(null)}
-        onSaved={() => onSkillSaved?.()}
-      />
+      {draftIndex !== null && (
+        <Suspense fallback={null}>
+          <SkillDraftDialog
+            open
+            scanId={scanId}
+            runId={runId}
+            findingIndex={draftIndex}
+            onClose={() => setDraftIndex(null)}
+            onSaved={() => onSkillSaved?.()}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

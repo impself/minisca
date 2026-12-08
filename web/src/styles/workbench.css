@@ -1,5 +1,99 @@
 /* ── 图谱工作台 ───────────────────────────────── */
 
+.ms-graph-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 8px;
+}
+
+.ms-graph-chains-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface);
+}
+
+.ms-graph-chains-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ms-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  margin-right: 2px;
+}
+
+.ms-graph-chain-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.ms-graph-chain-pill:hover {
+  border-color: var(--ms-border-strong);
+  color: var(--ms-text);
+}
+
+.ms-graph-chain-pill--active {
+  border-color: var(--ms-signal);
+  background: var(--ms-accent-tint);
+  color: var(--ms-on-tint);
+}
+
+.ms-graph-chain-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ms-graph-chain-seq {
+  flex: none;
+  font-size: 10.5px;
+  opacity: 0.85;
+}
+
+.ms-graph-chain-sev {
+  flex: none;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid var(--ms-border);
+  background: var(--ms-surface);
+}
+
+.ms-graph-chain-sev--critical {
+  color: var(--ms-error-text);
+  border-color: color-mix(in srgb, var(--ms-error-text) 40%, var(--ms-border));
+}
+
+.ms-graph-chain-sev--high {
+  color: var(--ms-signal);
+  border-color: color-mix(in srgb, var(--ms-signal) 40%, var(--ms-border));
+}
+
+.ms-graph-chain-sev--medium {
+  color: var(--ms-warning-text);
+  border-color: color-mix(in srgb, var(--ms-warning-text) 40%, var(--ms-border));
+}
+
 .ms-graph {
   display: flex;
   flex: 1;
@@ -244,20 +338,49 @@ button.ms-ft-row--dir {
 
 .ms-gc-strip--full {
   fill: var(--ms-text);
+  background: var(--ms-text);
 }
 
 .ms-gc-strip--partial {
   fill: color-mix(in srgb, var(--ms-text) 50%, transparent);
+  background: color-mix(in srgb, var(--ms-text) 50%, transparent);
 }
 
 .ms-gc-strip--unread,
 .ms-gc-strip--denied,
 .ms-gc-strip--unknown {
   fill: var(--ms-text-4);
+  background: var(--ms-text-4);
 }
 
 .ms-gc-strip--cand {
   fill: var(--ms-error-text);
+  background: var(--ms-error-text);
+}
+
+.ms-gc-strip--confirmed,
+.ms-gc-strip--verified {
+  fill: var(--ms-error-text);
+  background: var(--ms-error-text);
+}
+
+.ms-gc-strip--disputed {
+  fill: var(--ms-warning-text);
+  background: var(--ms-warning-text);
+}
+
+.ms-gc-strip--fp {
+  fill: var(--ms-text-4);
+  background: var(--ms-text-4);
+}
+
+.ms-gc-cand--fp rect {
+  stroke-dasharray: 4 3;
+}
+
+.ms-gc-cand--fp .ms-gc-title {
+  fill: var(--ms-text-3);
+  text-decoration: line-through;
 }
 
 .ms-gc-path {
@@ -281,6 +404,72 @@ button.ms-ft-row--dir {
 .ms-gc-status {
   fill: var(--ms-text-3);
   font-size: 10.5px;
+}
+
+.ms-gc-status--confirmed,
+.ms-gc-status--verified {
+  fill: var(--ms-error-text);
+  font-weight: 500;
+}
+
+.ms-gc-status--disputed {
+  fill: var(--ms-warning-text);
+  font-weight: 500;
+}
+
+.ms-gc-status--fp {
+  fill: var(--ms-text-4);
+}
+
+.ms-gc-chain-group {
+  cursor: pointer;
+}
+
+.ms-gc-chain-arc {
+  fill: none;
+  stroke: var(--ms-warning-text);
+  stroke-width: 1.8;
+  stroke-dasharray: 6 3;
+  transition: stroke 120ms ease, stroke-width 120ms ease;
+}
+
+.ms-gc-chain-arc--hot,
+.ms-gc-chain-group:hover .ms-gc-chain-arc {
+  stroke: var(--ms-signal);
+  stroke-width: 2.4;
+  stroke-dasharray: none;
+}
+
+.ms-gc-chain-arrow {
+  fill: var(--ms-warning-text);
+}
+
+.ms-gc-chain-arrow--hot {
+  fill: var(--ms-signal);
+}
+
+.ms-gc-chain-badge {
+  fill: var(--ms-surface);
+  stroke: var(--ms-warning-text);
+  stroke-width: 1.2;
+}
+
+.ms-gc-chain-badge--hot,
+.ms-gc-chain-group:hover .ms-gc-chain-badge {
+  fill: var(--ms-signal);
+  stroke: var(--ms-signal);
+}
+
+.ms-gc-chain-step {
+  fill: var(--ms-warning-text);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.ms-gc-chain-step--hot,
+.ms-gc-chain-group:hover .ms-gc-chain-step {
+  fill: var(--ms-on-solid);
 }
 
 .ms-gc-flag {
@@ -398,6 +587,38 @@ button.ms-ft-row--dir {
   margin: 16px 0;
   color: var(--ms-text-3);
   font-size: 12px;
+}
+
+.ms-gd-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ms-gd-chain-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.ms-gd-chain-steps {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ms-text-2);
+}
+
+.ms-gd-evidence-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* 人工判定操作组与状态徽章 */
@@ -1113,6 +1334,10 @@ button.ms-ft-row--dir {
 
 .ms-gc-legend-line--dash {
   border-top-style: dashed;
+}
+
+.ms-gc-legend-line--chain {
+  border-top: 2px dashed var(--ms-warning-text);
 }
 
 @container ms-graph-canvas (max-width: 620px) {

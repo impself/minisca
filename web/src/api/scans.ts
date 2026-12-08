@@ -100,6 +100,22 @@ export interface AgentAssignment {
   open_question: string;
 }
 
+export interface WorkItemVerdictRef extends AttackSurfaceLocation {
+  evidence_id?: string;
+}
+
+export interface WorkItemVerdict {
+  decision: string;
+  reason: string;
+  refs: WorkItemVerdictRef[];
+}
+
+export interface WorkItemBatchVerdict {
+  candidate_id: string;
+  target_location?: AttackSurfaceLocation;
+  verdict?: WorkItemVerdict;
+}
+
 export interface WorkItemActivity {
   open_question?: string;
   target_location?: AttackSurfaceLocation;
@@ -109,7 +125,8 @@ export interface WorkItemActivity {
     excluded_count: number;
     open_count: number;
   };
-  verdict?: { decision: string; reason: string };
+  verdict?: WorkItemVerdict;
+  batch_verdicts: WorkItemBatchVerdict[];
 }
 
 export interface WorkItemDetail {
@@ -335,8 +352,48 @@ function parseAgentAssignments(data: unknown): AgentAssignment[] {
   });
 }
 
-function parseWorkItemActivity(data: unknown): WorkItemActivity {
-  if (data === undefined) return { assignments: [] };
+function parseWorkItemVerdictRefs(data: unknown): WorkItemVerdictRef[] {
+  if (!Array.isArray(data)) return [];
+  const refs: WorkItemVerdictRef[] = [];
+  for (const item of data) {
+    if (!isSourceLocation(item)) continue;
+    refs.push({
+      path: item.path,
+      start: item.start,
+      end: item.end,
+      evidence_id: optionalString(item, 'evidence_id'),
+    });
+  }
+  return refs;
+}
+
+function parseWorkItemVerdict(data: unknown, invalid: string): WorkItemVerdict | undefined {
+  if (data === undefined || data === null) return undefined;
+  if (!isObject(data)) throw new ApiError('invalid_response', invalid, 0);
+  return {
+    decision: requireString(data, 'decision', invalid),
+    reason: optionalString(data, 'reason') ?? '',
+    refs: parseWorkItemVerdictRefs(data.refs),
+  };
+}
+
+function parseWorkItemBatchVerdicts(data: unknown, invalid: string): WorkItemBatchVerdict[] {
+  if (data === undefined || data === null) return [];
+  if (!Array.isArray(data)) throw new ApiError('invalid_response', invalid, 0);
+  return data.map((item) => {
+    if (!isObject(item)) throw new ApiError('invalid_response', invalid, 0);
+    return {
+      candidate_id: requireString(item, 'candidate_id', invalid),
+      target_location: isSourceLocation(item.target_location)
+        ? { path: item.target_location.path, start: item.target_location.start, end: item.target_location.end }
+        : undefined,
+      verdict: parseWorkItemVerdict(item.verdict, invalid),
+    };
+  });
+}
+
+export function parseWorkItemActivity(data: unknown): WorkItemActivity {
+  if (data === undefined) return { assignments: [], batch_verdicts: [] };
   const invalid = 'Agent 工作项结果响应无效';
   if (!isObject(data)) throw new ApiError('invalid_response', invalid, 0);
   const summary = data.findings;
@@ -351,7 +408,9 @@ function parseWorkItemActivity(data: unknown): WorkItemActivity {
         if (!isObject(candidate)) throw new ApiError('invalid_response', invalid, 0);
         return {
           title: requireString(candidate, 'title', invalid),
-          location: isSourceLocation(candidate.location) ? candidate.location : undefined,
+          location: isSourceLocation(candidate.location)
+            ? { path: candidate.location.path, start: candidate.location.start, end: candidate.location.end }
+            : undefined,
         };
       }),
       excluded_count: summary.excluded_count,
@@ -360,13 +419,13 @@ function parseWorkItemActivity(data: unknown): WorkItemActivity {
   }
   return {
     open_question: optionalString(data, 'open_question'),
-    target_location: isSourceLocation(data.target_location) ? data.target_location : undefined,
+    target_location: isSourceLocation(data.target_location)
+      ? { path: data.target_location.path, start: data.target_location.start, end: data.target_location.end }
+      : undefined,
     assignments: data.assignments === undefined ? [] : parseAgentAssignments(data.assignments),
     findings,
-    verdict: isObject(data.verdict) ? {
-      decision: requireString(data.verdict, 'decision', invalid),
-      reason: requireString(data.verdict, 'reason', invalid),
-    } : undefined,
+    verdict: parseWorkItemVerdict(data.verdict, invalid),
+    batch_verdicts: parseWorkItemBatchVerdicts(data.batch_verdicts, invalid),
   };
 }
 

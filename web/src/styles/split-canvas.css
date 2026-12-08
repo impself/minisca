@@ -1124,6 +1124,167 @@
   white-space: pre;
 }
 
+.ms-snapshot-viewer-wrap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ms-anchor-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ms-border);
+  background: var(--ms-code-bar-bg);
+  color: var(--ms-code-bar-text);
+  font-size: 11px;
+}
+
+.ms-anchor-step {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.ms-anchor-step .ant-btn {
+  color: var(--ms-code-text);
+}
+
+.ms-anchor-counter {
+  font-size: 11px;
+  color: var(--ms-code-text);
+  margin-right: 2px;
+}
+
+.ms-anchor-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ms-anchor-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--ms-code-bar-text) 35%, transparent);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ms-code-text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ms-anchor-pill:hover {
+  border-color: var(--ms-code-text);
+}
+
+.ms-anchor-pill--primary {
+  border-left: 2px solid var(--ms-signal);
+}
+
+.ms-anchor-pill--trace {
+  border-left: 2px solid var(--ms-info-text);
+}
+
+.ms-anchor-pill--verifier {
+  border-left: 2px solid var(--ms-warning-text);
+}
+
+.ms-anchor-pill--arbiter {
+  border-left: 2px solid var(--ms-error-text);
+}
+
+.ms-anchor-pill--active {
+  background: var(--ms-code-selection-bg);
+  border-color: var(--ms-signal);
+}
+
+.ms-snapshot-line--anchor-primary {
+  background: color-mix(in srgb, var(--ms-signal) 12%, transparent);
+}
+
+.ms-snapshot-line--anchor-trace {
+  background: color-mix(in srgb, var(--ms-info-text) 14%, transparent);
+}
+
+.ms-snapshot-line--anchor-verifier {
+  background: color-mix(in srgb, var(--ms-warning-text) 14%, transparent);
+}
+
+.ms-snapshot-line--anchor-arbiter {
+  background: color-mix(in srgb, var(--ms-error-text) 14%, transparent);
+}
+
+/* 当前聚焦行/锚点优先于普通锚点底色，防止后声明的锚点背景盖掉选中态。 */
+.ms-snapshot-line.ms-evidence-line--selected {
+  background: color-mix(in srgb, var(--ms-signal) 22%, transparent);
+  box-shadow: inset 2px 0 var(--ms-signal);
+}
+
+.ms-anchor-tags {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  margin-left: 12px;
+  user-select: none;
+}
+
+.ms-anchor-tag {
+  padding: 0 5px;
+  border-radius: 2px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--ms-code-text);
+  background: color-mix(in srgb, var(--ms-code-bar-text) 30%, transparent);
+}
+
+.ms-anchor-tag--primary {
+  background: color-mix(in srgb, var(--ms-signal) 45%, transparent);
+}
+
+.ms-anchor-tag--trace {
+  background: color-mix(in srgb, var(--ms-info-text) 45%, transparent);
+}
+
+.ms-anchor-tag--verifier {
+  background: color-mix(in srgb, var(--ms-warning-text) 45%, transparent);
+}
+
+.ms-anchor-tag--arbiter {
+  background: color-mix(in srgb, var(--ms-error-text) 45%, transparent);
+}
+
+.ms-inline-preview-host {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+
+.ms-inline-preview-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ms-inline-preview-dock {
+  flex: 0 0 42%;
+  min-height: 200px;
+  max-height: 460px;
+  display: flex;
+  flex-direction: column;
+}
+
 /* ── 画布内嵌快照文件与覆盖浏览器 ───────────── */
 
 .ms-canvas-code-tab {

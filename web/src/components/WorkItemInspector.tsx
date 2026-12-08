@@ -9,6 +9,7 @@ import {
   type WorkEdge,
   type WorkItem,
   type WorkItemDetail,
+  type WorkItemVerdictRef,
 } from '../api';
 import { formatClock, formatTime } from '../format';
 import {
@@ -25,10 +26,13 @@ import { effectiveWorkStatus, formatWorkDuration } from './workItemView';
 import './WorkItemDag.css';
 
 const evidenceRoleLabels: Record<string, string> = {
+  profiler: '业务分析',
   planner: '规划',
   worker: '调查',
-  verifier: '独立复核',
   investigator: '调查',
+  verifier: '独立复核',
+  arbiter: '争议仲裁',
+  synthesizer: '归约研判',
 };
 
 export function WorkItemInspector({
@@ -109,21 +113,23 @@ export function WorkItemInspector({
     ? detail.model_calls.filter((c) => c.prompt_tokens === null || c.completion_tokens === null).length
     : 0;
 
-  const openEvidence = async (evidenceId: string) => {
+  const openEvidence = async (evidenceId: string, range?: { start: number; end: number }) => {
     if (!scanId || !runId || !onInspectTarget) return;
     setOpeningEvidenceId(evidenceId);
     try {
       const ev = await getEvidence(scanId, runId, evidenceId);
+      const start = range?.start ?? ev.start;
+      const end = range?.end ?? ev.end;
       onInspectTarget({
         path: ev.path,
-        start: ev.start,
-        end: ev.end,
+        start,
+        end,
         evidenceId,
         evidenceDetail: ev,
         reference: {
           path: ev.path,
-          start: ev.start,
-          end: ev.end,
+          start,
+          end,
           evidence_id: evidenceId,
         },
       });
@@ -132,6 +138,20 @@ export function WorkItemInspector({
     } finally {
       setOpeningEvidenceId(null);
     }
+  };
+
+  const inspectVerdictRef = (ref: WorkItemVerdictRef) => {
+    if (!onInspectTarget) return;
+    if (ref.evidence_id && scanId && runId) {
+      void openEvidence(ref.evidence_id, { start: ref.start, end: ref.end });
+      return;
+    }
+    onInspectTarget({
+      path: ref.path,
+      start: ref.start,
+      end: ref.end,
+      reference: ref,
+    });
   };
 
   return (
@@ -256,7 +276,12 @@ export function WorkItemInspector({
 
       {detail && (
         <div className="ms-dag-inspector-sections">
-          <AgentWorkResult activity={detail.activity} kind={current.kind} />
+          <AgentWorkResult
+            activity={detail.activity}
+            kind={current.kind}
+            openingEvidenceId={openingEvidenceId}
+            onInspectRef={onInspectTarget ? inspectVerdictRef : undefined}
+          />
           <div className="ms-dag-inspector-block">
             <div className="ms-dag-inspector-subhead">
               <span>读取证据</span>

@@ -61,6 +61,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	r.GET("/api/scans/:id/runs/:run_id/report", a.runReport)
 	r.GET("/api/scans/:id/runs/:run_id/report.json", a.runDownload("json"))
 	r.GET("/api/scans/:id/runs/:run_id/report.md", a.runDownload("md"))
+	r.GET("/api/scans/:id/runs/:run_id/report.sarif", a.runDownload("sarif"))
 	r.POST("/api/scans/:id/runs/:run_id/annotations", limitBody(smallJSONBodyBytes), a.annotateRunItem)
 	r.POST("/api/scans/:id/runs/:run_id/findings/:index/skill-draft", limitBody(smallJSONBodyBytes), a.createFindingSkillDraft)
 	r.GET("/api/scans/:id/runs/:run_id/evidence/:evidence_id", a.scanEvidence)

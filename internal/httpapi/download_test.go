@@ -83,6 +83,26 @@ func TestRunDownloadIntegration(t *testing.T) {
 		t.Fatal("JSON 重复下载内容不一致")
 	}
 
+	// SARIF 2.1.0 导出头与内容校验。
+	sarifResp := get("report.sarif")
+	if sarifResp.Code != http.StatusOK {
+		t.Fatalf("SARIF 导出失败: %d %s", sarifResp.Code, sarifResp.Body.String())
+	}
+	if ct := sarifResp.Header().Get("Content-Type"); ct != "application/sarif+json; charset=utf-8" {
+		t.Fatalf("SARIF Content-Type 不符: %q", ct)
+	}
+	if disp := sarifResp.Header().Get("Content-Disposition"); disp != `attachment; filename="minisca-run-`+runID[:8]+`.sarif"` {
+		t.Fatalf("SARIF 文件名不符: %q", disp)
+	}
+	for _, want := range []string{`"version": "2.1.0"`, `"name": "MiniSCA"`, `"令牌比较弱"`, `"uri": "main.go"`} {
+		if !strings.Contains(sarifResp.Body.String(), want) {
+			t.Fatalf("SARIF 缺少 %q:\n%s", want, sarifResp.Body.String())
+		}
+	}
+	if sarifAgain := get("report.sarif"); sarifAgain.Body.String() != sarifResp.Body.String() {
+		t.Fatal("SARIF 重复下载内容不一致")
+	}
+
 	// 会话与运行不匹配 404（同款约束）。
 	mismatch := httptest.NewRecorder()
 	r.ServeHTTP(mismatch, httptest.NewRequest(http.MethodGet,
@@ -91,7 +111,7 @@ func TestRunDownloadIntegration(t *testing.T) {
 		t.Fatalf("不匹配会话应 404: %d", mismatch.Code)
 	}
 
-	// 未完成运行（report 为 null）的 md 按 404 处理，不渲染空报告。
+	// 未完成运行（report 为 null）的 md 与 sarif 按 404 处理，不渲染空报告。
 	pendingRun, err := svc.Store.StartReview(t.Context(), scanID, *task.SourceDigest, "download-test", "", "", store.RunIdempotency{})
 	if err != nil {
 		t.Fatal(err)
@@ -101,5 +121,11 @@ func TestRunDownloadIntegration(t *testing.T) {
 		"/api/scans/"+scanID+"/runs/"+pendingRun+"/report.md", nil))
 	if pending.Code != http.StatusNotFound {
 		t.Fatalf("未完成运行应 404: %d %s", pending.Code, pending.Body.String())
+	}
+	pendingSarif := httptest.NewRecorder()
+	r.ServeHTTP(pendingSarif, httptest.NewRequest(http.MethodGet,
+		"/api/scans/"+scanID+"/runs/"+pendingRun+"/report.sarif", nil))
+	if pendingSarif.Code != http.StatusNotFound {
+		t.Fatalf("未完成运行 SARIF 应 404: %d %s", pendingSarif.Code, pendingSarif.Body.String())
 	}
 }

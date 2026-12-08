@@ -313,6 +313,56 @@
   overflow-x: auto;
 }
 
+.ms-batch-verdicts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-batch-verdict-single {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ms-batch-verdict-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-batch-verdict-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+}
+
+.ms-batch-verdict-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ms-batch-verdict-reason {
+  margin: 0;
+  color: var(--ms-text-2);
+}
+
+.ms-batch-verdict-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ms-dag-edge,
   .ms-dag-node-box {

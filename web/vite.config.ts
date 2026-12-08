@@ -9,12 +9,24 @@ export default defineConfig(({ mode }) => ({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return;
-          if (id.includes('@ant-design/') || id.includes('antd') || id.includes('rc-')) return 'vendor-antd';
-          if (id.includes('react-markdown') || id.includes('remark-') || id.includes('unified') || id.includes('mdast') || id.includes('micromark')) {
-            return 'vendor-markdown';
-          }
-          if (id.includes('/react-dom/') || id.includes('/react/') || id.includes('\\react-dom\\') || id.includes('\\react\\')) {
+          if (
+            id.includes('/react-dom/') || id.includes('\\react-dom\\')
+            || id.includes('/react/') || id.includes('\\react\\')
+            || id.includes('/scheduler/') || id.includes('\\scheduler\\')
+          ) {
             return 'vendor-react';
+          }
+          if (
+            id.includes('react-markdown')
+            || id.includes('remark-')
+            || id.includes('unified')
+            || id.includes('mdast')
+            || id.includes('micromark')
+            || id.includes('hast')
+            || id.includes('unist')
+            || id.includes('vfile')
+          ) {
+            return 'vendor-markdown';
           }
         },
       },

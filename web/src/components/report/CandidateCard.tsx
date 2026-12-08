@@ -14,6 +14,7 @@ import { traceNodes } from '../../format';
 import { candidateRefs, verificationText } from '../../reportFields';
 import { buildFixPrompt } from '../../reportExport';
 import { ApiError, annotateRunItem, type CandidateAnnotation, type ReportCandidate } from '../../api';
+import { collectCandidateAnchorsForPath } from './codeAnchors';
 import type { CodeInspectionTarget } from './types';
 
 function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }: {
@@ -204,6 +205,10 @@ export function CandidateCard({
   cardRef?: (el: HTMLLIElement | null) => void;
 }) {
   const refs = candidateRefs(item);
+  const inspectWithAnchors = (target: CodeInspectionTarget) => {
+    const anchors = collectCandidateAnchorsForPath(item, target.path, index);
+    onInspectTarget(anchors.length > 0 ? { ...target, anchors } : target);
+  };
   const hasVerifiedEvidence = Boolean(item.refs?.some((r) => Boolean(r.evidence_id)));
   const isFP = annotation?.verdict === 'false_positive';
   const isConfirmed = annotation?.verdict === 'confirmed';
@@ -289,7 +294,7 @@ export function CandidateCard({
         )}
       </div>
 
-      <BusinessEvidence item={item} scanId={scanId} runId={runId} onInspectTarget={onInspectTarget} />
+      <BusinessEvidence item={item} scanId={scanId} runId={runId} onInspectTarget={inspectWithAnchors} />
 
       {/* ① 漏洞位置与引用 */}
       <div className="ms-cand-section">
@@ -309,7 +314,7 @@ export function CandidateCard({
                 runId={runId}
                 ref={ref}
                 active={isActive}
-                onInspectTarget={onInspectTarget}
+                onInspectTarget={inspectWithAnchors}
               />
             );
           })}
@@ -379,7 +384,7 @@ export function CandidateCard({
                     && activeTarget.start === ref.start
                     && activeTarget.end === ref.end,
                   )}
-                  onInspectTarget={onInspectTarget}
+                  onInspectTarget={inspectWithAnchors}
                 />
               ))}
             </div>
@@ -411,7 +416,7 @@ export function CandidateCard({
                       && activeTarget.start === ref.start
                       && activeTarget.end === ref.end,
                     )}
-                    onInspectTarget={onInspectTarget}
+                    onInspectTarget={inspectWithAnchors}
                   />
                 ))}
               </div>
@@ -430,7 +435,7 @@ export function CandidateCard({
                       && activeTarget.start === ref.start
                       && activeTarget.end === ref.end,
                     )}
-                    onInspectTarget={onInspectTarget}
+                    onInspectTarget={inspectWithAnchors}
                   />
                 ))}
               </div>

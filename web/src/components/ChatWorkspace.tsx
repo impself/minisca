@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert, App as AntApp, Button, Segmented, Spin, Tooltip } from 'antd';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { Alert, App as AntApp, Button, Segmented, Skeleton, Spin, Tooltip } from 'antd';
 import {
   BranchesOutlined,
   CheckCircleOutlined,
@@ -7,14 +7,10 @@ import {
   CodeOutlined,
   DatabaseOutlined,
   DiffOutlined,
-  FileSearchOutlined,
-  FileTextOutlined,
   FileZipOutlined,
   LoadingOutlined,
   MessageOutlined,
   SafetyCertificateOutlined,
-  SearchOutlined,
-  ThunderboltOutlined,
   VerticalAlignBottomOutlined,
 } from '@ant-design/icons';
 import { Bubble } from '@ant-design/x';
@@ -36,17 +32,17 @@ import {
 } from '../api';
 import { CopyButton } from './CopyButton';
 import type { CodeInspectionTarget } from './ReportView';
-import { ReportSwitcher, type ReportTab } from './ReportSwitcher';
+import type { ReportTab } from './ReportSwitcher';
 import { MsLoader } from './MsLoader';
 import { ReasoningBlock } from './ReasoningBlock';
-import { formatRoundAction, parseRoundActions, roundErrorLabels } from './roundEvent';
-import { LiveAuditCanvas } from './LiveAuditCanvas';
 import { PauseRunBanner, controlRun, isScanFlowRun } from './PauseRunBanner';
 import { createAgentSession, sendAgentMessage } from '../agentApi';
 import { type ScanEventMsg } from '../events';
 import { type QueuedFollowUp } from '../followUpQueue';
 import type { PromptTemplate } from '../promptTemplates';
-import { roundRoleLabels, roundStatusLabels, runStateKey, runStatusView, scanEventView } from '../status';
+import { runStateKey, runStatusView } from '../status';
+import { StreamEventItem } from './chat/StreamEventItem';
+import { QueuedFollowUpBar, RecommendedSkillsBar } from './chat/FollowUpPanels';
 import type { SendKey } from './SettingsPanel';
 import {
   useWorkbenchLayout,
@@ -63,6 +59,19 @@ export interface CarriedDraft {
   prompt: string;
   skillIds: string[];
 }
+
+const ReportSwitcher = lazy(() =>
+  import('./ReportSwitcher').then((m) => ({ default: m.ReportSwitcher })),
+);
+const LiveAuditCanvas = lazy(() =>
+  import('./LiveAuditCanvas').then((m) => ({ default: m.LiveAuditCanvas })),
+);
+
+const canvasLoadingFallback = (
+  <div className="ms-canvas-skeleton">
+    <Skeleton active paragraph={{ rows: 8 }} />
+  </div>
+);
 
 interface ChatWorkspaceProps {
   detail: ScanDetail | null;
@@ -648,81 +657,9 @@ export function ChatWorkspace({
     ? [...scanLevelEvents, ...(eventsByRunId.get(selectedRun.id) ?? [])].sort((a, b) => a.seq - b.seq)
     : scanLevelEvents;
 
-  const renderStreamEvent = (event: ScanEventMsg) => {
-    if (event.type !== 'run.round') {
-      const view = scanEventView(event);
-      const gen = typeof event.payload.generation === 'number' ? `第 ${event.payload.generation} 代` : '';
-      return (
-        <li key={event.seq} className="ms-milestone-event">
-          <span className="ms-mono ms-event-seq">#{event.seq}</span>
-          <span className={`ms-event-chip ms-event-chip--${view.tone}`}>
-            {view.label}
-          </span>
-          {gen && <span className="ms-milestone-detail ms-mono">{gen}</span>}
-          <time className="ms-mono" title={formatTime(event.createdAt)}>{clockOf(event.createdAt)}</time>
-        </li>
-      );
-    }
-    const payload = event.payload;
-    const round = typeof payload.round === 'number' ? payload.round : '?';
-    const roleKey = typeof payload.role === 'string' ? payload.role : '';
-    const statusKey = typeof payload.status === 'string' ? payload.status : '';
-    const note = typeof payload.note === 'string' ? payload.note : '';
-    const rawErrText = typeof payload.error === 'string' ? payload.error : '';
-    const errText = roundErrorLabels[rawErrText] ?? rawErrText;
-    const actions = parseRoundActions(payload);
-    const usage = payload.usage as { prompt_tokens?: unknown; completion_tokens?: unknown } | undefined;
-    const tokStr = usage && typeof usage.prompt_tokens === 'number' && typeof usage.completion_tokens === 'number'
-      ? `${usage.prompt_tokens + usage.completion_tokens} tok`
-      : null;
-
-    return (
-      <li key={event.seq} className={`ms-round-card${statusKey === 'denied' || statusKey === 'format_error' ? ' ms-round-card--warn' : ''}`}>
-        <div className="ms-round-card-head">
-          <span className="ms-round-badge ms-mono">第 {round} 轮</span>
-          {roleKey && (
-            <span className="ms-chip ms-chip--muted">
-              {roundRoleLabels[roleKey] ?? roleKey}
-            </span>
-          )}
-          <span className="ms-round-status">{roundStatusLabels[statusKey] ?? statusKey}</span>
-          {tokStr && <span className="ms-round-tok ms-mono">{tokStr}</span>}
-          <time className="ms-mono" title={formatTime(event.createdAt)}>{clockOf(event.createdAt)}</time>
-        </div>
-        {note && <p className="ms-round-note">{note}</p>}
-        {errText && <p className="ms-round-err">{errText}</p>}
-        {actions.length > 0 && (
-          <div className="ms-round-actions">
-            {actions.map((act, idx) => {
-              if (act.tool === 'read' && act.path) {
-                const rangeText = act.start !== undefined && act.end !== undefined
-                  ? `:${act.start}-${act.end}`
-                  : '';
-                return (
-                  <Tooltip key={idx} title="点击查看源码">
-                    <button
-                      type="button"
-                      className="ms-action-chip ms-action-chip--clickable ms-mono"
-                      onClick={() => handleInspectFileFromStream(act.path!, act.start, act.end)}
-                    >
-                      <FileTextOutlined />
-                      <span>阅读 {act.path}{rangeText}</span>
-                    </button>
-                  </Tooltip>
-                );
-              }
-              return (
-                <span key={idx} className="ms-action-chip ms-mono">
-                  {act.tool === 'search' ? <SearchOutlined /> : <FileSearchOutlined />}
-                  <span>{formatRoundAction(act)}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
-      </li>
-    );
-  };
+  const renderStreamEvent = (event: ScanEventMsg) => (
+    <StreamEventItem key={event.seq} event={event} onInspectFile={handleInspectFileFromStream} />
+  );
 
   return (
     <div className="ms-workbench">
@@ -1014,118 +951,30 @@ export function ChatWorkspace({
             </div>
 
             <div className="ms-workbench-composer">
-              {queuedFollowUps.length > 0 && (
-                <div className="ms-queue-bar" aria-label="待发送队列">
-                  <div className="ms-queue-head">
-                    <span>
-                      {queuedFollowUps[0]?.error
-                        ? `待发送队列（${queuedFollowUps.length}）· 队首提交被拒绝，请修改或重试`
-                        : `待发送队列（${queuedFollowUps.length}）· 当前轮次结束后自动发送`}
-                    </span>
-                    <button
-                      type="button"
-                      className="ms-queue-clear"
-                      disabled={queuedFollowUps.length === 1 && queuedFollowUps[0]?.id === dispatchingQueueId}
-                      onClick={() => onClearQueuedFollowUps?.(detail.id)}
-                    >
-                      清空
-                    </button>
-                  </div>
-                  <ol className="ms-queue-list">
-                    {queuedFollowUps.map((item, idx) => {
-                      const isDispatching = dispatchingQueueId === item.id;
-                      return (
-                        <li key={item.id} className={`ms-queue-item${item.error ? ' ms-queue-item--error' : ''}`}>
-                          <div className="ms-queue-row">
-                            <span className="ms-queue-idx ms-mono">#{idx + 1}</span>
-                            <span className="ms-queue-text">{item.focus}</span>
-                            {item.skillIds.length > 0 && (
-                              <span className="ms-chip ms-chip--info">{item.skillIds.length} 技能</span>
-                            )}
-                            {item.error && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="ms-queue-action"
-                                  onClick={() => {
-                                    setPrompt(item.focus);
-                                    setSelectedSkillIds(item.skillIds.filter((id) => skills.some((s) => s.id === id)));
-                                    setRestoredComposerOptions((prev) => ({
-                                      seq: (prev?.seq ?? 0) + 1,
-                                      carryContext: item.carryContext,
-                                    }));
-                                    onRemoveQueuedFollowUp?.(detail.id, item.id);
-                                    setFocusSignal((n) => n + 1);
-                                  }}
-                                >
-                                  填回编辑
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ms-queue-action"
-                                  onClick={() => onRetryQueuedFollowUp?.(detail.id, item.id)}
-                                >
-                                  重试
-                                </button>
-                              </>
-                            )}
-                            {isDispatching ? (
-                              <span className="ms-chip ms-chip--info">发送中…</span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="ms-queue-remove"
-                                aria-label={`移出队列第 ${idx + 1} 条`}
-                                onClick={() => onRemoveQueuedFollowUp?.(detail.id, item.id)}
-                              >
-                                <CloseCircleOutlined />
-                              </button>
-                            )}
-                          </div>
-                          {item.error && (
-                            <p className="ms-queue-error" role="alert">
-                              未能启动：{item.error}
-                            </p>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </div>
-              )}
-              {recommended && recommended.recommendations.length > 0 && !composerBlocked && (
-                <div className="ms-recommended-skills" role="region" aria-label="推荐审查技能">
-                  <div className="ms-recommended-skills-head">
-                    <span className="ms-recommended-skills-title">
-                      <ThunderboltOutlined /> 推荐技能
-                    </span>
-                    {recommended.detected_tags.length > 0 && (
-                      <span className="ms-recommended-tags ms-mono" title="从当前只读快照识别的技术标签">
-                        识别标签：{recommended.detected_tags.join(' / ')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="ms-recommended-skills-list">
-                    {recommended.recommendations.slice(0, 6).map((rec) => {
-                      const active = selectedSkillIds.includes(rec.skill.id);
-                      const atLimit = !active && selectedSkillIds.length >= SKILL_LIMIT;
-                      return (
-                        <button
-                          key={rec.skill.id}
-                          type="button"
-                          className={`ms-recommended-skill-btn${active ? ' ms-recommended-skill-btn--active' : ''}`}
-                          aria-pressed={active}
-                          disabled={atLimit}
-                          title={rec.skill.description || rec.skill.title}
-                          onClick={() => toggleSkill(rec.skill.id)}
-                        >
-                          <span>{active ? '✓' : '+'} {rec.skill.title}</span>
-                          <span className="ms-recommended-match ms-mono">{rec.matched_tags.join(' · ')}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+              <QueuedFollowUpBar
+                items={queuedFollowUps}
+                dispatchingQueueId={dispatchingQueueId}
+                onClear={() => onClearQueuedFollowUps?.(detail.id)}
+                onEditItem={(item) => {
+                  setPrompt(item.focus);
+                  setSelectedSkillIds(item.skillIds.filter((id) => skills.some((s) => s.id === id)));
+                  setRestoredComposerOptions((prev) => ({
+                    seq: (prev?.seq ?? 0) + 1,
+                    carryContext: item.carryContext,
+                  }));
+                  onRemoveQueuedFollowUp?.(detail.id, item.id);
+                  setFocusSignal((n) => n + 1);
+                }}
+                onRetryItem={(itemId) => onRetryQueuedFollowUp?.(detail.id, itemId)}
+                onRemoveItem={(itemId) => onRemoveQueuedFollowUp?.(detail.id, itemId)}
+              />
+              {recommended && !composerBlocked && (
+                <RecommendedSkillsBar
+                  recommended={recommended}
+                  selectedSkillIds={selectedSkillIds}
+                  skillLimit={SKILL_LIMIT}
+                  onToggleSkill={toggleSkill}
+                />
               )}
               <Composer
                 skills={skills}
@@ -1190,46 +1039,48 @@ export function ChatWorkspace({
                 }}
               />
             )}
-            {selectedRun && selectedRun.status !== 'running' ? (
-              <ReportSwitcher
-                key={`${selectedRun.id}:${selectedRun.status}:${selectedRun.control_state}:${selectedRun.generation}`}
-                scanId={detail.id}
-                runId={selectedRun.id}
-                goal={detail.goal}
-                runs={detail.runs}
-                events={selectedRunEvents}
-                activeTab={canvasTab}
-                onTabChange={onCanvasTabChange}
-                inspectTarget={inspectTarget}
-                onInspectTarget={setInspectTarget}
-                maximized={canvasMaximized}
-                onToggleMaximize={handleToggleCanvasMaximize}
-                onPrefillFollowUp={handlePrefillFollowUp}
-                onStartBusinessReview={hasTechnicalReport ? handleOpenBusinessReview : undefined}
-                businessReviewBlocked={businessReviewBlocked}
-                onSkillSaved={() => setSkillRefreshTick((n) => n + 1)}
-              />
-            ) : (
-              <LiveAuditCanvas
-                scanId={detail.id}
-                runId={selectedRun?.id}
-                goal={detail.goal}
-                runNumber={activeRunNumber}
-                running={Boolean(selectedRun?.status === 'running')}
-                events={selectedRunEvents}
-                workItems={selectedRun?.work_items ?? []}
-                workEdges={selectedRun?.work_edges ?? []}
-                stageTimings={selectedRun?.stage_timings ?? []}
-                generation={selectedRun?.generation}
-                controlState={selectedRun?.control_state}
-                activeTab={canvasTab}
-                onTabChange={onCanvasTabChange}
-                inspectTarget={inspectTarget}
-                onInspectTarget={setInspectTarget}
-                maximized={canvasMaximized}
-                onToggleMaximize={() => setCanvasMaximized((v) => !v)}
-              />
-            )}
+            <Suspense fallback={canvasLoadingFallback}>
+              {selectedRun && selectedRun.status !== 'running' ? (
+                <ReportSwitcher
+                  key={`${selectedRun.id}:${selectedRun.status}:${selectedRun.control_state}:${selectedRun.generation}`}
+                  scanId={detail.id}
+                  runId={selectedRun.id}
+                  goal={detail.goal}
+                  runs={detail.runs}
+                  events={selectedRunEvents}
+                  activeTab={canvasTab}
+                  onTabChange={onCanvasTabChange}
+                  inspectTarget={inspectTarget}
+                  onInspectTarget={setInspectTarget}
+                  maximized={canvasMaximized}
+                  onToggleMaximize={handleToggleCanvasMaximize}
+                  onPrefillFollowUp={handlePrefillFollowUp}
+                  onStartBusinessReview={hasTechnicalReport ? handleOpenBusinessReview : undefined}
+                  businessReviewBlocked={businessReviewBlocked}
+                  onSkillSaved={() => setSkillRefreshTick((n) => n + 1)}
+                />
+              ) : (
+                <LiveAuditCanvas
+                  scanId={detail.id}
+                  runId={selectedRun?.id}
+                  goal={detail.goal}
+                  runNumber={activeRunNumber}
+                  running={Boolean(selectedRun?.status === 'running')}
+                  events={selectedRunEvents}
+                  workItems={selectedRun?.work_items ?? []}
+                  workEdges={selectedRun?.work_edges ?? []}
+                  stageTimings={selectedRun?.stage_timings ?? []}
+                  generation={selectedRun?.generation}
+                  controlState={selectedRun?.control_state}
+                  activeTab={canvasTab}
+                  onTabChange={onCanvasTabChange}
+                  inspectTarget={inspectTarget}
+                  onInspectTarget={setInspectTarget}
+                  maximized={canvasMaximized}
+                  onToggleMaximize={() => setCanvasMaximized((v) => !v)}
+                />
+              )}
+            </Suspense>
           </section>
         )}
       </div>

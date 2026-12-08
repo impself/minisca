@@ -1,13 +1,25 @@
-import { useMemo } from 'react';
-import { Button, Tabs, Tooltip } from 'antd';
+import { Suspense, lazy, useMemo } from 'react';
+import { Button, Skeleton, Tabs, Tooltip } from 'antd';
 import { FullscreenExitOutlined, FullscreenOutlined } from '@ant-design/icons';
 import { type RunControlState, type StageTiming, type WorkEdge, type WorkItem } from '../api';
 import { type ScanEventMsg } from '../events';
 import type { CodeInspectionTarget } from './ReportView';
-import { SnapshotBrowserPane, type ReportTab } from './ReportSwitcher';
-import { ExecutionTimeline } from './ExecutionTimeline';
+import type { ReportTab } from './ReportSwitcher';
 import { MsLoader } from './MsLoader';
 import { parseRoundActions } from './roundEvent';
+
+const SnapshotBrowserPane = lazy(() =>
+  import('./report/SnapshotBrowserPane').then((m) => ({ default: m.SnapshotBrowserPane })),
+);
+const ExecutionTimeline = lazy(() =>
+  import('./ExecutionTimeline').then((m) => ({ default: m.ExecutionTimeline })),
+);
+
+const liveTabSkeleton = (
+  <div className="ms-canvas-skeleton">
+    <Skeleton active paragraph={{ rows: 6 }} />
+  </div>
+);
 
 // 顶栏「查看代码包源码」和流内 read 动作通过上层 activeTab='code' 切到源码页；
 // 初始默认态（list）下 ScanFlow 显示时间线、本地运行显示代码浏览。
@@ -119,16 +131,18 @@ export function LiveAuditCanvas({
             label: '代码浏览',
             children: (
               <div className="ms-canvas-code-tab">
-                <SnapshotBrowserPane
-                  scanId={scanId}
-                  selectedPath={inspectTarget?.path}
-                  highlightRange={
-                    inspectTarget?.start !== undefined && inspectTarget?.end !== undefined
-                      ? { start: inspectTarget.start, end: inspectTarget.end }
-                      : undefined
-                  }
-                  onSelectPath={(path) => onInspectTarget({ path })}
-                />
+                <Suspense fallback={liveTabSkeleton}>
+                  <SnapshotBrowserPane
+                    scanId={scanId}
+                    selectedPath={inspectTarget?.path}
+                    highlightRange={
+                      inspectTarget?.start !== undefined && inspectTarget?.end !== undefined
+                        ? { start: inspectTarget.start, end: inspectTarget.end }
+                        : undefined
+                    }
+                    onSelectPath={(path) => onInspectTarget({ path })}
+                  />
+                </Suspense>
               </div>
             ),
           },
@@ -137,20 +151,22 @@ export function LiveAuditCanvas({
             label: timelineLabel,
             children: (
               <div className="ms-canvas-scroll">
-                <ExecutionTimeline
-                  events={events}
-                  workItems={workItems}
-                  workEdges={workEdges}
-                  stageTimings={stageTimings}
-                  scanId={scanId}
-                  runId={runId}
-                  generation={generation}
-                  controlState={controlState}
-                  onInspectTarget={(next) => {
-                    onInspectTarget(next);
-                    onTabChange('code');
-                  }}
-                />
+                <Suspense fallback={liveTabSkeleton}>
+                  <ExecutionTimeline
+                    events={events}
+                    workItems={workItems}
+                    workEdges={workEdges}
+                    stageTimings={stageTimings}
+                    scanId={scanId}
+                    runId={runId}
+                    generation={generation}
+                    controlState={controlState}
+                    onInspectTarget={(next) => {
+                      onInspectTarget(next);
+                      onTabChange('code');
+                    }}
+                  />
+                </Suspense>
               </div>
             ),
           },

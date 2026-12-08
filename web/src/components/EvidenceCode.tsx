@@ -1,5 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Tooltip } from 'antd';
+import { DownOutlined, UpOutlined } from '@ant-design/icons';
 import type { EvidenceDetail, ReportRef } from '../api';
+import type { CodeAnchor, CodeAnchorKind } from './report/types';
+import { findMatchingAnchorIndex } from './report/codeAnchors';
 
 // EvidenceCode 渲染证据原文：行号按读取起始连续编号，引用区间高亮并把
 // 区间首行滚动到可视中部。供证据检视面板与图谱详情面板共用。
@@ -29,56 +33,192 @@ export function EvidenceCode({ detail, reference }: { detail: EvidenceDetail; re
 interface SnapshotCodeViewerProps {
   lines: string[];
   highlightRange?: { start: number; end: number };
+  anchors?: CodeAnchor[];
   readRanges?: [number, number][];
   ariaLabel?: string;
 }
+
+const anchorPriority: Record<CodeAnchorKind, number> = {
+  primary: 4,
+  arbiter: 3,
+  verifier: 2,
+  trace: 1,
+};
 
 function inRanges(lineNumber: number, ranges?: [number, number][]): boolean {
   if (!ranges || ranges.length === 0) return false;
   return ranges.some(([start, end]) => lineNumber >= start && lineNumber <= end);
 }
 
-// SnapshotCodeViewer 渲染完整快照文件：独立不可选中行号槽 + 已读区间标记 + 引用区间高亮定位。
+function formatAnchorRange(anchor: CodeAnchor): string {
+  return anchor.start === anchor.end ? `L${anchor.start}` : `L${anchor.start}-${anchor.end}`;
+}
+
+// SnapshotCodeViewer 渲染完整快照文件：独立不可选中行号槽 + 已读区间标记 +
+// 多段命名锚点（主位置/链路/复核/仲裁）高亮与上/下一处步进定位。
 export function SnapshotCodeViewer({
   lines,
   highlightRange,
+  anchors,
   readRanges,
   ariaLabel = '快照源码全文',
 }: SnapshotCodeViewerProps) {
-  const firstHighlight = useRef<HTMLDivElement>(null);
+  const anchorList = useMemo(() => anchors ?? [], [anchors]);
+  const [activeAnchorIdx, setActiveAnchorIdx] = useState<number>(() =>
+    findMatchingAnchorIndex(anchorList, highlightRange),
+  );
+  const [scrollTick, setScrollTick] = useState(0);
+  const targetLineRef = useRef<HTMLDivElement>(null);
+
   const highlightStart = highlightRange?.start;
   const highlightEnd = highlightRange?.end;
 
+  // 外部传入的行区间或锚点列表更新时，同步定位到对应锚点。
   useEffect(() => {
-    if (highlightStart !== undefined) {
-      firstHighlight.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    if (anchorList.length === 0) {
+      setActiveAnchorIdx(-1);
+      return;
     }
-  }, [highlightStart, highlightEnd, lines]);
+    setActiveAnchorIdx(findMatchingAnchorIndex(
+      anchorList,
+      highlightStart !== undefined && highlightEnd !== undefined
+        ? { start: highlightStart, end: highlightEnd }
+        : undefined,
+    ));
+  }, [anchorList, highlightStart, highlightEnd]);
+
+  const activeAnchor = activeAnchorIdx >= 0 && activeAnchorIdx < anchorList.length
+    ? anchorList[activeAnchorIdx]
+    : undefined;
+
+  const focusStart = activeAnchor?.start ?? highlightStart;
+  const focusEnd = activeAnchor?.end ?? highlightEnd;
+
+  useEffect(() => {
+    if (focusStart !== undefined) {
+      targetLineRef.current?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  }, [focusStart, focusEnd, lines, scrollTick]);
+
+  const anchorsStartingAt = useMemo(() => {
+    const map = new Map<number, CodeAnchor[]>();
+    for (const anchor of anchorList) {
+      const bucket = map.get(anchor.start) ?? [];
+      bucket.push(anchor);
+      map.set(anchor.start, bucket);
+    }
+    return map;
+  }, [anchorList]);
+
+  const stepAnchor = (delta: number) => {
+    if (anchorList.length === 0) return;
+    setActiveAnchorIdx((prev) => {
+      if (prev < 0) return delta >= 0 ? 0 : anchorList.length - 1;
+      return (prev + delta + anchorList.length) % anchorList.length;
+    });
+    setScrollTick((n) => n + 1);
+  };
 
   return (
-    <div className="ms-mono ms-evidence-code ms-snapshot-code" role="region" aria-label={ariaLabel}>
-      {lines.map((line, index) => {
-        const lineNumber = index + 1;
-        const selected = highlightStart !== undefined && highlightEnd !== undefined
-          && lineNumber >= highlightStart && lineNumber <= highlightEnd;
-        const isRead = inRanges(lineNumber, readRanges);
-        const cls = [
-          'ms-snapshot-line',
-          selected ? 'ms-evidence-line--selected' : '',
-          isRead ? 'ms-snapshot-line--read' : '',
-        ].filter(Boolean).join(' ');
-
-        return (
-          <div
-            key={lineNumber}
-            ref={selected && lineNumber === highlightStart ? firstHighlight : undefined}
-            className={cls}
-          >
-            <span className="ms-snapshot-gutter" aria-hidden="true">{lineNumber}</span>
-            <span className="ms-snapshot-text">{line || ' '}</span>
+    <div className="ms-snapshot-viewer-wrap">
+      {anchorList.length > 0 && (
+        <div className="ms-anchor-bar" role="toolbar" aria-label="源码证据锚点导航">
+          <div className="ms-anchor-step">
+            <span className="ms-mono ms-anchor-counter">
+              {activeAnchorIdx >= 0
+                ? `锚点 ${activeAnchorIdx + 1}/${anchorList.length}`
+                : `锚点 共 ${anchorList.length} 处`}
+            </span>
+            <Tooltip title="上一处锚点">
+              <Button
+                type="text"
+                size="small"
+                icon={<UpOutlined />}
+                disabled={anchorList.length <= 1 && activeAnchorIdx >= 0}
+                onClick={() => stepAnchor(-1)}
+                aria-label="上一处锚点"
+              />
+            </Tooltip>
+            <Tooltip title="下一处锚点">
+              <Button
+                type="text"
+                size="small"
+                icon={<DownOutlined />}
+                disabled={anchorList.length <= 1 && activeAnchorIdx >= 0}
+                onClick={() => stepAnchor(1)}
+                aria-label="下一处锚点"
+              />
+            </Tooltip>
           </div>
-        );
-      })}
+          <div className="ms-anchor-pills">
+            {anchorList.map((anchor, idx) => (
+              <button
+                key={`${anchor.kind}:${anchor.start}:${anchor.end}:${idx}`}
+                type="button"
+                className={[
+                  'ms-anchor-pill',
+                  `ms-anchor-pill--${anchor.kind}`,
+                  idx === activeAnchorIdx ? 'ms-anchor-pill--active' : '',
+                ].filter(Boolean).join(' ')}
+                onClick={() => {
+                  setActiveAnchorIdx(idx);
+                  setScrollTick((n) => n + 1);
+                }}
+              >
+                <span>{anchor.label}</span>
+                <span className="ms-mono">{formatAnchorRange(anchor)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="ms-mono ms-evidence-code ms-snapshot-code" role="region" aria-label={ariaLabel}>
+        {lines.map((line, index) => {
+          const lineNumber = index + 1;
+          const selected = focusStart !== undefined && focusEnd !== undefined
+            && lineNumber >= focusStart && lineNumber <= focusEnd;
+          let dominantKind: CodeAnchorKind | null = null;
+          if (anchorList.length > 0) {
+            for (const anchor of anchorList) {
+              if (lineNumber < anchor.start || lineNumber > anchor.end) continue;
+              if (!dominantKind || anchorPriority[anchor.kind] > anchorPriority[dominantKind]) {
+                dominantKind = anchor.kind;
+              }
+            }
+          }
+          const isRead = inRanges(lineNumber, readRanges);
+          const startTags = anchorsStartingAt.get(lineNumber);
+          const cls = [
+            'ms-snapshot-line',
+            dominantKind ? `ms-snapshot-line--anchor-${dominantKind}` : '',
+            selected ? 'ms-evidence-line--selected' : '',
+            isRead ? 'ms-snapshot-line--read' : '',
+          ].filter(Boolean).join(' ');
+
+          return (
+            <div
+              key={lineNumber}
+              ref={selected && lineNumber === focusStart ? targetLineRef : undefined}
+              className={cls}
+            >
+              <span className="ms-snapshot-gutter" aria-hidden="true">{lineNumber}</span>
+              <span className="ms-snapshot-text">{line || ' '}</span>
+              {startTags && startTags.length > 0 && (
+                <span className="ms-anchor-tags" aria-hidden="true">
+                  {startTags.map((tag, tagIdx) => (
+                    <span
+                      key={`${tag.kind}:${tagIdx}`}
+                      className={`ms-anchor-tag ms-anchor-tag--${tag.kind}`}
+                    >
+                      {tag.label}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

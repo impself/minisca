@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/run.mjs",
+    "check-bundle": "node tests/check-bundle.mjs"
   },
   "dependencies": {
     "@ant-design/icons": "^6.1.0",

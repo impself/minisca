@@ -70,9 +70,12 @@ export const workItemStatusView: Record<WorkItemStatus, StatusView> = {
 };
 
 export const modelCallPurposeLabels: Record<string, string> = {
+  profile: '业务分析',
   plan: '规划',
   investigate: '调查',
   verify: '独立复核',
+  arbitrate: '争议仲裁',
+  synthesize: '归约研判',
   summarize: '摘要',
   format: '整理',
 };

@@ -210,11 +210,13 @@ export function CandidateCard({
   const review = item.verification_review;
   const reviewBadge = review?.status === 'confirmed_both'
     ? { label: '双方独立确认', cls: 'ms-chip--ok' }
-    : review?.verifier_verdict === 'insufficient'
-      ? { label: '复核证据不足', cls: 'ms-chip--warn' }
-      : review?.status === 'disputed'
-        ? { label: '复核有分歧', cls: 'ms-chip--warn' }
-        : { label: '未经独立复核', cls: 'ms-chip--muted' };
+    : review?.status === 'arbitrated_confirmed'
+      ? { label: '争议仲裁确认', cls: 'ms-chip--ok' }
+      : review?.verifier_verdict === 'insufficient'
+        ? { label: '复核证据不足', cls: 'ms-chip--warn' }
+        : review?.status === 'disputed'
+          ? { label: '复核有分歧', cls: 'ms-chip--warn' }
+          : { label: '未经独立复核', cls: 'ms-chip--muted' };
 
   return (
     <li
@@ -384,16 +386,41 @@ export function CandidateCard({
           )}
         </div>
       )}
-      {review && review.status !== 'disputed' && (review.status === 'confirmed_both' || (review.verifier_refs && review.verifier_refs.length > 0)) && (
+      {review && review.status !== 'disputed' && (
+        review.status === 'confirmed_both'
+        || review.status === 'arbitrated_confirmed'
+        || (review.verifier_refs && review.verifier_refs.length > 0)
+        || (review.arbiter_refs && review.arbiter_refs.length > 0)
+      ) && (
         <details className="ms-review-fold">
           <summary>{reviewBadge.label} · 查看复核依据与引用</summary>
           <div className="ms-review-fold-body">
             {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
+            {review.arbiter_reason && <p className="ms-candidate-text">仲裁结论：{review.arbiter_reason}</p>}
             {review.verifier_refs && review.verifier_refs.length > 0 && (
               <div className="ms-candidate-refs">
                 {review.verifier_refs.map((ref, i) => (
                   <RefLink
                     key={`vr-${i}`}
+                    scanId={scanId}
+                    runId={runId}
+                    ref={ref}
+                    active={Boolean(
+                      activeTarget
+                      && activeTarget.path === ref.path
+                      && activeTarget.start === ref.start
+                      && activeTarget.end === ref.end,
+                    )}
+                    onInspectTarget={onInspectTarget}
+                  />
+                ))}
+              </div>
+            )}
+            {review.arbiter_refs && review.arbiter_refs.length > 0 && (
+              <div className="ms-candidate-refs">
+                {review.arbiter_refs.map((ref, i) => (
+                  <RefLink
+                    key={`ar-${i}`}
                     scanId={scanId}
                     runId={runId}
                     ref={ref}

@@ -122,6 +122,25 @@ func (s *Service) resolveScanLLM(ctx context.Context) (*llm.Client, string, stri
 	return s.resolveActiveProfileClient(active, err)
 }
 
+// resolveScanLLMForPurpose 在 resolveScanLLM 基础上按请求用途应用可选分级模型路由
+// （如 plan/verify 使用轻量快模型，investigate/arbitrate 使用强推理模型）。
+// 未配置对应路由或运行于受控网关强制模式时保持原模型不变。
+func (s *Service) resolveScanLLMForPurpose(ctx context.Context, purpose string) (*llm.Client, string, string, error) {
+	client, modelName, profileID, err := s.resolveScanLLM(ctx)
+	if err != nil || client == nil || s.ForceGatewayLLM {
+		return client, modelName, profileID, err
+	}
+	key := strings.ToLower(strings.TrimSpace(purpose))
+	if key == "" || len(s.LLMConfig.ModelRoutes) == 0 {
+		return client, modelName, profileID, nil
+	}
+	routed := strings.TrimSpace(s.LLMConfig.ModelRoutes[key])
+	if routed == "" || routed == modelName {
+		return client, modelName, profileID, nil
+	}
+	return client.WithModel(routed), routed, profileID, nil
+}
+
 func (s *Service) resolveActiveProfileClient(active *store.ModelProfile, err error) (*llm.Client, string, string, error) {
 	if err != nil {
 		return nil, "", "", err

@@ -37,25 +37,52 @@ func (state *runSourceState) attachAttackSurface(doc map[string]any, candidates,
 	}
 	// open_items 已由 handleRunFinish 校验为非空数组，这里直接断言类型。
 	openItems := doc["open_items"].([]any)
-	for _, entry := range state.surface.Entrypoints {
+	statuses := make([]string, len(state.surface.Entrypoints))
+	details := make([]string, len(state.surface.Entrypoints))
+	coveredRoutes := make(map[string]bool)
+	for i, entry := range state.surface.Entrypoints {
 		status := "unread"
 		detail := "入口定位行尚未读取"
-		// 核对注册的定位行；长处理函数的范围只用于定位，读取同文件的其他行不计入该入口。
+		// 入口首行已读即记入已读；只要候选或排除项引用落在入口函数体区间 [Start, End] 内，即视为已覆盖。
 		if state.coverage.Contains(entry.Path, entry.Start, entry.Start) {
 			status = "read_unconcluded"
 			detail = "已读取入口定位行，尚无引用该位置的结论"
-			if coversReportRef(refsByPath[entry.Path], reportRef{Path: entry.Path, Start: entry.Start, End: entry.Start}) {
+			if overlapsReportRef(refsByPath[entry.Path], entry.Start, entry.End) {
 				status = "covered"
+				if entry.Route != "" {
+					coveredRoutes[entry.Path+"\x00"+entry.Route] = true
+				}
 			}
 		}
-		audit.GapSummary[status]++
-		audit.Entrypoints = append(audit.Entrypoints, reportEntrypoint{AttackSurfaceEntry: entry, CoverageStatus: status})
-		if status != "covered" && entry.Role == tools.RolePrimary.String() {
-			openItems = append(openItems, reportOpenItem{Kind: "entrypoint_gap", Detail: detail, EntrypointID: entry.ID})
+		statuses[i] = status
+		details[i] = detail
+	}
+	// 同文件同路由的薄委托入口（如 Servlet doGet 转发至同文件 doPost）已读且主入口已覆盖时，归入已覆盖。
+	for i, entry := range state.surface.Entrypoints {
+		if statuses[i] == "read_unconcluded" && entry.Route != "" && entry.End-entry.Start <= 20 &&
+			coveredRoutes[entry.Path+"\x00"+entry.Route] {
+			statuses[i] = "covered"
+		}
+		audit.GapSummary[statuses[i]]++
+		audit.Entrypoints = append(audit.Entrypoints, reportEntrypoint{AttackSurfaceEntry: entry, CoverageStatus: statuses[i]})
+		if statuses[i] != "covered" && entry.Role == tools.RolePrimary.String() {
+			openItems = append(openItems, reportOpenItem{Kind: "entrypoint_gap", Detail: details[i], EntrypointID: entry.ID})
 		}
 	}
 	doc["attack_surface"] = audit
 	doc["open_items"] = openItems
+}
+
+func overlapsReportRef(refs []reportRef, start, end int) bool {
+	if end < start {
+		end = start
+	}
+	for _, ref := range refs {
+		if ref.Start <= end && ref.End >= start {
+			return true
+		}
+	}
+	return false
 }
 
 func (audit reportAttackSurface) writeMarkdown(b *strings.Builder) {

@@ -17,24 +17,43 @@ import (
 type authorizeModelRequest func(context.Context, string, string, string, string, int, string, string) (modelgate.Decision, error)
 
 func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Service, scanID, runID, executorID string, msg map[string]jsonv1.RawMessage, authorize authorizeModelRequest) map[string]any {
-	// purpose/instruction/materials 由 Python 放在消息顶层。材料内容按
-	// UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
+	// 支持多轮 messages + 原生 tools 协议，以及旧版 instruction + materials 单轮模式。
+	// 材料内容按 UTF-8 字节数设上限，超限直接拒绝，不登记不发送。
 	instruction := rawString(msg, "instruction")
 	materials := rawString(msg, "materials")
-	if len(materials) > materialsByteLimit {
+	var messages []llm.AgentMessage
+	var toolDefs []llm.ToolDef
+	if raw := msg["messages"]; len(raw) > 0 && string(raw) != "null" {
+		if len(raw)+len(msg["tools"]) > materialsByteLimit {
+			return failResult("materials_too_large")
+		}
+		if err := jsonv1.Unmarshal(raw, &messages); err != nil {
+			return failResult("bad messages payload")
+		}
+		if rawTools := msg["tools"]; len(rawTools) > 0 && string(rawTools) != "null" {
+			if err := jsonv1.Unmarshal(rawTools, &toolDefs); err != nil {
+				return failResult("bad tools payload")
+			}
+		}
+	} else if len(materials) > materialsByteLimit {
 		return failResult("materials_too_large")
 	}
-	// 发送前按输入估算预留预算，并取回按剩余预算允许的输出上限。
-	estInput := modelgate.EstimateTokens(instruction + materials)
+	// 发送前按输入估算预留预算。
+	var estInput int
+	if len(messages) > 0 {
+		estInput = modelgate.EstimateTokens(string(msg["messages"]) + string(msg["tools"]))
+	} else {
+		estInput = modelgate.EstimateTokens(instruction + materials)
+	}
 	// 用户请求暂停：与预算耗尽同样不登记、不发送，由 Python 按暂停收尾并保存检查点。
 	if ctrl := s.runControlOf(runID); ctrl != nil && ctrl.pause.Load() {
 		return map[string]any{"type": "model.result", "ok": false, "reason": "user_paused",
 			"error": "用户请求暂停，本次模型请求未发送"}
 	}
-	// 每次请求都读取当前生效模型并随调用登记：运行中途切换模型后，
-	// 后续用量记在实际使用的模型名下。生效配置不可用时直接拒绝，绝不回退默认服务。
-	client, modelName, profileID, resolveErr := s.resolveScanLLM(ctx)
-	decision, err := authorize(ctx, scanID, runID, rawString(msg, "request_id"), rawString(msg, "purpose"), estInput, modelName, profileID)
+	// 每次请求都读取当前生效模型并按 purpose 应用可选分级路由，实际模型名随调用记入账本。
+	purpose := rawString(msg, "purpose")
+	client, modelName, profileID, resolveErr := s.resolveScanLLMForPurpose(ctx, purpose)
+	decision, err := authorize(ctx, scanID, runID, rawString(msg, "request_id"), purpose, estInput, modelName, profileID)
 	if err != nil {
 		reason := "send_failed"
 		if errors.Is(err, modelgate.ErrDuplicateRequest) {
@@ -54,18 +73,23 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 		return map[string]any{"type": "model.result", "ok": false, "reason": "no_grant",
 			"error": errMsg, "call_id": decision.CallID}
 	}
-	purpose := rawString(msg, "purpose")
 	live := s.liveRun(scanID, runID, executorID)
 	live.start(purpose)
 	defer live.finish()
-	reply, err := client.ReviewStream(ctx, instruction, materials, func(d llm.StreamDelta) {
+	onDelta := func(d llm.StreamDelta) {
 		if d.Reasoning != "" {
 			live.append(d.Reasoning)
 		}
 		if d.Content != "" {
 			live.appendContent(purpose, len(d.Content))
 		}
-	})
+	}
+	var reply llm.Reply
+	if len(messages) > 0 {
+		reply, err = client.ReviewMessagesStream(ctx, messages, toolDefs, onDelta)
+	} else {
+		reply, err = client.ReviewStream(ctx, instruction, materials, onDelta)
+	}
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err != nil {
@@ -86,6 +110,10 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 	if err := gate.Complete(settleCtx, decision.CallID, promptTokens, completionTokens); err != nil {
 		return failResult(err.Error())
 	}
-	return map[string]any{"type": "model.result", "ok": true,
+	res := map[string]any{"type": "model.result", "ok": true,
 		"content": reply.Content, "call_id": decision.CallID, "usage": usage}
+	if len(reply.ToolCalls) > 0 {
+		res["tool_calls"] = reply.ToolCalls
+	}
+	return res
 }

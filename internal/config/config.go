@@ -19,10 +19,23 @@ const DefaultLLMTimeoutSeconds = 0
 
 // LLMConfig holds settings for the LLM API client.
 type LLMConfig struct {
-	BaseURL string `json:"base_url"`
-	APIKey  string `json:"api_key"`
-	Model   string `json:"model"`
-	Timeout int    `json:"timeout_seconds"`
+	BaseURL     string            `json:"base_url"`
+	APIKey      string            `json:"api_key"`
+	Model       string            `json:"model"`
+	Timeout     int               `json:"timeout_seconds"`
+	ModelRoutes map[string]string `json:"model_routes,omitempty"`
+}
+
+// ModelForPurpose returns the role-specific model override when configured,
+// falling back to the default Model.
+func (c LLMConfig) ModelForPurpose(purpose string) string {
+	key := strings.ToLower(strings.TrimSpace(purpose))
+	if key != "" && len(c.ModelRoutes) > 0 {
+		if routed := strings.TrimSpace(c.ModelRoutes[key]); routed != "" {
+			return routed
+		}
+	}
+	return strings.TrimSpace(c.Model)
 }
 
 // DatabaseConfig holds Postgres connection settings.
@@ -95,6 +108,29 @@ func (c Config) ResolveLLM() (LLMConfig, error) {
 	}
 	if llm.Timeout < 0 {
 		llm.Timeout = DefaultLLMTimeoutSeconds
+	}
+	routes := make(map[string]string, len(llm.ModelRoutes))
+	for k, v := range llm.ModelRoutes {
+		nk := strings.ToLower(strings.TrimSpace(k))
+		nv := strings.TrimSpace(v)
+		if nk != "" && nv != "" {
+			routes[nk] = nv
+		}
+	}
+	for purpose, envName := range map[string]string{
+		"plan":        "MINISCA_MODEL_PLAN",
+		"investigate": "MINISCA_MODEL_INVESTIGATE",
+		"verify":      "MINISCA_MODEL_VERIFY",
+		"arbitrate":   "MINISCA_MODEL_ARBITRATE",
+	} {
+		if v := env(envName); v != "" {
+			routes[purpose] = v
+		}
+	}
+	if len(routes) > 0 {
+		llm.ModelRoutes = routes
+	} else {
+		llm.ModelRoutes = nil
 	}
 
 	type field struct{ name, envName, val string }

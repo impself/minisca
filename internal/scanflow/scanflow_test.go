@@ -158,3 +158,54 @@ func TestConcurrentReleaseReadyOnce(t *testing.T) {
 	}
 	assertFinalize(t, f.load(t, run), 0, true)
 }
+
+// TestExpandInvestigateWithSubtasksAndBatchVerify 验证调查完成时可原子创建同文件批量复核项（VB-1）
+// 与动态派生子任务（I1/S1），finalize 必须等待批量复核项与子任务及其后续复核全部完成才进入 ready。
+func TestExpandInvestigateWithSubtasksAndBatchVerify(t *testing.T) {
+	f := newFlow(t)
+	run := f.startRun(t)
+	f.commit(t, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ExpandPlan(ctx, tx, run, []scanflow.Item{
+			{Key: "I1", Payload: []byte(`{"work_id":"I1","depth":0}`)},
+		})
+	})
+	assertFinalize(t, f.load(t, run), 1, false)
+
+	// I1 完成：产生 1 个批量复核项 I1/VB-1 与 1 个动态子任务 I1/S1 → pending_deps = 1 + (1 + 1 - 1) = 2
+	f.commit(t, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, run, "I1",
+			[]scanflow.Item{{Key: "I1/VB-1", Payload: []byte(`{"batch":true,"file_path":"orders.py","items":[]}`)}},
+			[]scanflow.Item{{Key: "I1/S1", Payload: []byte(`{"work_id":"I1/S1","depth":1,"parent_work_id":"I1"}`)}},
+		)
+	})
+	g := f.load(t, run)
+	assertTemplate(t, g)
+	assertFinalize(t, g, 2, false)
+	if it := g.items["I1/VB-1"]; it.kind != "verify" || it.status != "ready" {
+		t.Fatalf("批量复核项 I1/VB-1 应为 ready，实际 %+v", it)
+	}
+	if it := g.items["I1/S1"]; it.kind != "investigate" || it.status != "ready" {
+		t.Fatalf("动态子任务 I1/S1 应为 ready，实际 %+v", it)
+	}
+
+	// 批量复核 I1/VB-1 先完成，但子任务 I1/S1 仍在执行 → pending_deps = 1，finalize 仍等待
+	f.commit(t, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ReleaseFinalize(ctx, tx, run)
+	})
+	assertFinalize(t, f.load(t, run), 1, false)
+
+	// 子任务 I1/S1 完成并产出 1 条复核 I1/S1/V-C1 → pending_deps = 1 + (1 - 1) = 1
+	f.commit(t, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, run, "I1/S1",
+			[]scanflow.Item{{Key: "I1/S1/V-C1", Payload: []byte(`{"investigate_key":"I1/S1","candidate_index":0}`)}},
+			nil,
+		)
+	})
+	assertFinalize(t, f.load(t, run), 1, false)
+
+	// 子任务的复核 I1/S1/V-C1 完成 → pending_deps 归零，finalize 恰好进入 ready 一次
+	f.commit(t, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ReleaseFinalize(ctx, tx, run)
+	})
+	assertFinalize(t, f.load(t, run), 0, true)
+}

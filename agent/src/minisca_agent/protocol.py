@@ -107,11 +107,11 @@ class Channel:
                 slot.cancel()
 
 
-MAX_MESSAGE_BYTES = 1 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 端一致）
+MAX_MESSAGE_BYTES = 4 << 20  # 单条协议消息上限（UTF-8 字节，与 Go 端一致）
 
 
 def read_message(line: str) -> dict | None:
-    """解析一行 JSONL；空行返回 None。超 1 MiB 直接拒绝。"""
+    """解析一行 JSONL；空行返回 None。超 4 MiB 直接拒绝。"""
     # 字节上限检查必须先于 strip：前导空白会使合法 JSON 绕过限制。
     if len(line.encode("utf-8")) > MAX_MESSAGE_BYTES:
         raise ProtocolError("message_too_large")

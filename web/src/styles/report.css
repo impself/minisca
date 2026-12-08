@@ -259,6 +259,121 @@
   line-height: 1.7;
 }
 
+/* 业务背景画像：纸墨取证发丝线面板，源码依据/推断/未知以既有语义芯片区分。 */
+.ms-business-profile {
+  margin-bottom: 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface);
+}
+
+.ms-business-profile-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+  border-bottom: 1px solid transparent;
+}
+
+.ms-business-profile[open] > .ms-business-profile-summary {
+  border-bottom-color: var(--ms-hairline);
+}
+
+.ms-business-profile-domain {
+  color: var(--ms-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.ms-business-profile-meta {
+  margin-left: auto;
+  color: var(--ms-text-3);
+  font-size: 11px;
+}
+
+.ms-business-profile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.ms-business-profile-text {
+  margin: 0;
+  color: var(--ms-text);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ms-business-profile-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ms-hairline);
+}
+
+.ms-business-profile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.ms-business-profile-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ms-business-profile-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--ms-text-2);
+  line-height: 1.6;
+}
+
+.ms-business-profile-row strong {
+  color: var(--ms-text);
+}
+
+.ms-business-profile-eps {
+  color: var(--ms-text-3);
+  font-size: 11.5px;
+}
+
+.ms-business-profile-priorities {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--ms-text-2);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.ms-attack-chain-item {
+  padding-top: 8px;
+  border-top: 1px solid var(--ms-hairline);
+}
+
+.ms-attack-chain-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.ms-attack-chain-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .ms-evidence-line {
   display: block;
   width: max-content;

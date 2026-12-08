@@ -181,3 +181,53 @@ func TestReviewOmitsMaxTokensAndPerRequestTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewMessagesStreamWithToolCalls(t *testing.T) {
+	var reqBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		reqBody = string(raw)
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		chunks := []string{
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.java\""}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":",\"start\":1,\"end\":120}"}}]}}]}`,
+			`{"choices":[],"usage":{"prompt_tokens":300,"completion_tokens":28}}`,
+		}
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", c)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := llm.New(config.LLMConfig{BaseURL: srv.URL, Model: "test-model", Timeout: 5})
+	msgs := []llm.AgentMessage{
+		{Role: "system", Content: "audit system"},
+		{Role: "user", Content: "check a.java"},
+	}
+	toolDefs := []llm.ToolDef{{
+		Type: "function",
+		Function: llm.ToolFunction{
+			Name:        "read",
+			Description: "read file lines",
+			Parameters:  []byte(`{"type":"object","properties":{"path":{"type":"string"}}}`),
+		},
+	}}
+	reply, err := client.ReviewMessagesStream(t.Context(), msgs, toolDefs, nil)
+	if err != nil {
+		t.Fatalf("ReviewMessagesStream error: %v", err)
+	}
+	if !strings.Contains(reqBody, `"tools"`) || !strings.Contains(reqBody, `"name":"read"`) {
+		t.Fatalf("请求体未携带工具定义: %s", reqBody)
+	}
+	if len(reply.ToolCalls) != 1 {
+		t.Fatalf("期望 1 条 tool_call，实际 %+v", reply.ToolCalls)
+	}
+	tc := reply.ToolCalls[0]
+	if tc.ID != "call_1" || tc.Function.Name != "read" || tc.Function.Arguments != `{"path":"a.java","start":1,"end":120}` {
+		t.Fatalf("tool_call 聚合不符: %+v", tc)
+	}
+	if reply.Usage == nil || reply.Usage.PromptTokens != 300 || reply.Usage.CompletionTokens != 28 {
+		t.Fatalf("usage mismatch: %+v", reply.Usage)
+	}
+}

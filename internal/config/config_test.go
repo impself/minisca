@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -16,6 +17,10 @@ func clearLLMEnv(t *testing.T) {
 		"MINISCA_BASE_URL",
 		"MINISCA_API_KEY",
 		"MINISCA_MODEL",
+		"MINISCA_MODEL_PLAN",
+		"MINISCA_MODEL_INVESTIGATE",
+		"MINISCA_MODEL_VERIFY",
+		"MINISCA_MODEL_ARBITRATE",
 		"MINISCA_TIMEOUT_SECONDS",
 		"MINISCA_PG_DSN",
 	} {
@@ -94,7 +99,7 @@ func TestLoad(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load() error = %v, want nil (env-only mode)", err)
 		}
-		if c != (Config{}) {
+		if !reflect.DeepEqual(c, Config{}) {
 			t.Errorf("Load() = %+v, want zero Config", c)
 		}
 	})
@@ -128,7 +133,7 @@ func TestEnvOnlyMode(t *testing.T) {
 		t.Fatalf("ResolveLLM() error = %v", err)
 	}
 	want := LLMConfig{BaseURL: "https://env.example.com", APIKey: "env-key", Model: "env-model", Timeout: DefaultLLMTimeoutSeconds}
-	if llm != want {
+	if !reflect.DeepEqual(llm, want) {
 		t.Errorf("ResolveLLM() = %+v, want %+v", llm, want)
 	}
 }
@@ -206,10 +211,42 @@ func TestResolveLLM(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ResolveLLM() error = %v", err)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("ResolveLLM() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestResolveLLMModelRoutes(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("MINISCA_MODEL_VERIFY", "fast-verify-model")
+	cfg := Config{
+		LLM: LLMConfig{
+			BaseURL: "https://api.example.com/v1",
+			APIKey:  "sk-test",
+			Model:   "flagship-model",
+			ModelRoutes: map[string]string{
+				"plan":      "fast-plan-model",
+				"arbitrate": "reasoning-model",
+			},
+		},
+	}
+	got, err := cfg.ResolveLLM()
+	if err != nil {
+		t.Fatalf("ResolveLLM() error = %v", err)
+	}
+	if got.ModelForPurpose("plan") != "fast-plan-model" {
+		t.Fatalf("plan route = %q, want fast-plan-model", got.ModelForPurpose("plan"))
+	}
+	if got.ModelForPurpose("verify") != "fast-verify-model" {
+		t.Fatalf("verify route = %q, want fast-verify-model", got.ModelForPurpose("verify"))
+	}
+	if got.ModelForPurpose("arbitrate") != "reasoning-model" {
+		t.Fatalf("arbitrate route = %q, want reasoning-model", got.ModelForPurpose("arbitrate"))
+	}
+	if got.ModelForPurpose("investigate") != "flagship-model" {
+		t.Fatalf("investigate fallback = %q, want flagship-model", got.ModelForPurpose("investigate"))
 	}
 }
 

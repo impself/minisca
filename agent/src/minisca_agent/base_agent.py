@@ -1,38 +1,42 @@
 import json
+import re
 import threading
 
-from . import context_selector, protocol
+from . import context_selector, cwe_playbooks, eval_expr, harness, protocol, tool_schemas
 
 REPORT_FORMAT_VERSION = "2"
 # 连续返回无法解析或缺少 actions/report 的无效协议回复上限；有效行动轮次不设上限。
 MAX_CONSECUTIVE_FORMAT_ERRORS = 3
 PAUSE_REASONS = ("user_paused",)
-MATERIALS_BYTE_LIMIT = 150_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
+MATERIALS_BYTE_LIMIT = 2_500_000  # 每轮材料 UTF-8 字节上限，与 Go 入口兜底一致
 HITS_LIMIT = 50  # search 结果进入调查记录的条数上限
 
-SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一个源码快照并给出可核对的结论。
+SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责对源码快照做高精度、可核对的安全审计。
 
-每一轮你必须只回复一个 JSON 对象（可以包裹在 markdown 代码块中），二选一：
+你可以直接使用原生工具调用（Tool Calling），也可以在每轮回复一个 JSON 对象（二选一）：
 
-一、继续调查（发起工具行动，可附带当前阶段反馈字段）：
+一、继续调查：
 {"actions": [
   {"tool": "tree", "offset": 0, "limit": 100},
-  {"tool": "search", "needle": "要找的字符串", "from_path": "", "from_line": 1, "limit": 50},
-  {"tool": "symbols", "path": "可选路径", "symbol": "可选符号名", "mode": "all|definitions|references", "limit": 50},
+  {"tool": "search", "needle": "串或正则", "path": "可选前缀", "regex": false, "case_insensitive": false, "context_lines": 2, "limit": 50},
+  {"tool": "symbols", "path": "可选路径", "symbol": "可选符号名", "mode": "all|definitions|references|callers|callees|implementations", "limit": 50},
+  {"tool": "read_symbol", "symbol": "函数或类名", "path": "可选路径"},
   {"tool": "semgrep", "path": "可选路径", "limit": 50},
-  {"tool": "read", "path": "相对路径", "start": 1, "end": 120},
-  {"tool": "skill_read", "skill_id": "目标中列出的技能编号", "path": "技能包内相对路径（如 references/checklist.md 或 scripts/helper.py）", "start": 1, "end": 120}
+  {"tool": "read", "path": "相对路径", "start": 1, "end": 1000},
+  {"tool": "eval_expr", "expression": "纯常量表达式，如 '(7*42)-106 > 200'"},
+  {"tool": "cwe_guide", "cwe": "CWE 编号或类别名，如 CWE-89 / CWE-614"},
+  {"tool": "skill_read", "skill_id": "技能编号", "path": "技能包内相对路径", "start": 1, "end": 120}
 ], "note": "本轮调查目的（一句话）", "tentative_verdict": "可选初判", "missing_evidence_kind": "可选缺失证据类型", "next_question": "可选下一问"}
 
-二、给出最终报告：
+二、给出最终报告（或调用 submit_report 工具）：
 {"report": {
   "candidates": [
-    {"title": "问题标题", "path": "相对路径", "start": 10, "end": 25,
-     "description": "漏洞描述与触发条件", "poc": "验证思路或 PoC（未实际运行时如实说明）",
-     "impact": "影响范围", "trace": "可选：跨文件调用关系", "refs": [{"path": "关联文件路径", "start": 8, "end": 12}]}
+    {"title": "问题标题", "cwe": "CWE-89", "confidence": "high", "path": "相对路径", "start": 10, "end": 25,
+     "description": "完整攻击链（Source→传播/分支→Sink）及为何防护未生效", "poc": "具体触发输入或验证思路（未实际运行时如实说明）",
+     "impact": "影响范围", "trace": "跨文件调用与数据流关系", "refs": [{"path": "关联文件路径", "start": 8, "end": 12}]}
   ],
   "excluded": [
-    {"title": "已排除的疑点", "path": "相对路径", "start": 1, "end": 5, "reason": "排除理由（如已有保护）"}
+    {"title": "已排除的疑点", "path": "相对路径", "start": 1, "end": 5, "reason": "排除理由（已有有效防护、死分支不可达或输入非外部可控）"}
   ],
   "open_items": [
     {"kind": "open", "detail": "未能确认的问题与还需要的证据"}
@@ -40,13 +44,16 @@ SYSTEM_INSTRUCTION = """你是只读源码安全审查 Agent，负责审查一�
   "coverage_note": "已读文件与未覆盖范围的说明"
 }}
 
-调查规则：
-- 先用 tree 了解文件布局，可结合 symbols（定义与调用导航）和 semgrep（固定规则线索）定位关键函数与高危位置，再用 read 核对源码；read 建议每次不超过 200 行。
-- symbols 与 semgrep 结果只是定位线索，不能替代源码证据：候选与排除的 path/start/end 必须来自你已通过 read 读到的行（调查记录里标注了行号），禁止引用未读过的行；排除项必须引用读到的保护措施。
-- search 结果超过一页时，返回的 from_path/from_line 是继续位置；下一次 search 带上这两个参数即可看到后续命中。
-- 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可以提供证据。
-- 跨文件候选和排除项使用 refs 列出支撑结论的其他已读位置（path/start/end）；候选的 trace 说明这些位置之间的关系。
-- 证据不足的问题写进 open_items，不要虚构候选；没有发现时 candidates 为空数组。
+安全审计与降误报准则：
+- 优先使用 read_symbol（自动附带 callers/callees 跨文件导航线索）或 read（单次最多 1000 行）完整读函数体；用 symbols(callers/callees/implementations) 追踪跨文件调用与接口实现，用 search(regex/context_lines) 快速定位危险汇聚点与全局中间件。
+- 跨多层调用追踪复杂隐患时，可用 track_hypothesis 登记 Source → Guard → Sink 假设状态，确保每条高优假设在结案前都有明确证实/证伪或写入 open_items；并行工作项发现全局配置或鉴权机制时可用 share_fact 同步给兄弟 Worker。
+- symbols 与 semgrep 只是定位线索，不能替代源码证据：所有候选与排除项的 path/start/end 必须落在你通过 read 或 read_symbol 读到的行区间内，禁止引用未读行。
+- 报告每条漏洞候选前必须逐一验证四要素，任意一项不成立应归入 excluded 或 open_items：
+  1. Source：输入确实来自外部不可信来源（HTTP 参数/Header/Cookie/Body/路径/外部数据），而非硬编码常量。
+  2. Control-Flow & Dataflow：沿赋值、集合（Map/List/数组）、函数调用与多态实现完整追踪；遇到算术、比较、switch、字符串切片或 Base64/URL 编解码条件时，必须调用 eval_expr 做确定性求值，禁止心算猜测；恒假/死分支写入 excluded。
+  3. Sink & CWE 语义：核对汇聚点是否真具风险（如 SQL 参数化绑定 vs 字符串拼接、路径 canonicalize+基目录边界检查、Cookie Secure 标志、强弱加密/哈希/随机算法、XXE 禁用外部实体）。
+  4. Sanitization：检查上下游中间件/过滤器和辅助函数是否存在有效净化，同时识别错位净化（如 HTML 转义防不了 SQLi、Base64 编解码还原不构成净化）。
+- 候选位置须属于分析对象（primary）；辅助文件（auxiliary）可作 refs 支撑跨文件链路。证据不足写进 open_items，没有发现时 candidates 为空数组。
 - 路径与代码标识符保持英文原文，说明用中文。
 """
 
@@ -68,6 +75,11 @@ class BaseAgent:
         resume_state: dict | None = None,
         business_rules: list[dict] | None = None,
         cancel_event: threading.Event | None = None,
+        tool_defs: list[dict] | None = None,
+        blackboard=None,
+        work_queue=None,
+        task_depth: int = 0,
+        allow_stage_spawn: bool = False,
     ) -> None:
         self._channel = channel
         self._tools = tools
@@ -80,7 +92,9 @@ class BaseAgent:
         self._max_context_tokens = max(1024, int(max_context_tokens))
         self._business_rules = business_rules or []
         self._cancel_event = cancel_event
+        self._tool_defs = tool_schemas.worker_tool_schemas() if tool_defs is None else tool_defs
         if business_rules:
+            instruction = instruction.replace("具体触发输入或验证思路（未实际运行时如实说明）", "未运行验证")
             instruction = instruction.replace("验证思路或 PoC（未实际运行时如实说明）", "未运行验证")
             instruction += (
                 "\n本次只读核对用户业务规则。优先检查适用条件、源码实际行为和允许的例外；"
@@ -92,8 +106,21 @@ class BaseAgent:
                 '"description":"这段已读源码的实际行为"}] 列出每个关键步骤。'
             )
         self._instruction = instruction
+        self._blackboard = blackboard
+        self._work_queue = work_queue
+        self._task_depth = int(task_depth)
+        self._allow_stage_spawn = bool(allow_stage_spawn)
+        self._spawned_subtasks: list[dict] = []
+        self._spawned_keys: set[str] = set()
+        self._state_lock = threading.Lock()
         self._read_spans: list[dict] = []
+        self._active_message_spans: list[dict] = []
+        self._guard_anchors: list[dict] = []
+        self._hypotheses: dict[str, dict] = {}
+        self._gap_attempts: dict[str, int] = {}
+        self._compactions = 0
         self._log: list[str] = []
+        self._messages: list[dict] = []
         self._omitted_refs: list[dict] = []
         self._sent_refs: list[dict] = []
         self._autochecker: dict = {}
@@ -104,6 +131,8 @@ class BaseAgent:
             self._log = [str(entry) for entry in raw_log]
             if isinstance(resume_state.get("autochecker"), dict):
                 self._autochecker = dict(resume_state["autochecker"])
+            if isinstance(resume_state.get("hypotheses"), dict):
+                self._hypotheses = dict(resume_state["hypotheses"])
             self._omitted_refs = [r for r in (resume_state.get("omitted_refs") or []) if isinstance(r, dict)]
             self._sent_refs = [r for r in (resume_state.get("sent_refs") or []) if isinstance(r, dict)]
             prev_rounds = int(resume_state.get("rounds_used") or 0)
@@ -112,62 +141,327 @@ class BaseAgent:
     def _is_cancelled(self) -> bool:
         return self._cancel_event is not None and self._cancel_event.is_set()
 
-    def run(self) -> dict:
-        """执行调查循环并返回报告 dict，不设固定轮次上限，由模型结论或外部控制结束。"""
-        protocol.log(f"base agent ({self._role}) run entering")
-        consecutive_format_errors = 0
-        while True:
-            if self._is_cancelled():
-                self._report_round(status="denied", error="user_cancelled")
-                return self._stopped_report("user_cancelled", "收到取消指令，调查已中止")
-            self._round += 1
-            selection = self._select_materials()
-            self._omitted_refs = list(selection.get("omitted_refs") or [])
-            self._sent_refs = list(selection.get("sent_refs") or [])
-            response = self._llm.call(
-                self._purpose,
-                instruction=self._instruction,
-                materials=selection["materials"],
+    def _micro_compact_messages(self) -> bool:
+        """温和微压缩：将较早轮次冗长的非源码导航输出（search/tree/symbols）折叠为单行摘要，保留全部 read 源码与近期对话。"""
+        if len(self._messages) <= 12:
+            return False
+        cutoff = len(self._messages) - 6
+        changed = False
+        for idx in range(2, cutoff):
+            msg = self._messages[idx]
+            if msg.get("role") != "tool":
+                continue
+            body = str(msg.get("content") or "")
+            if len(body) <= 1600 or body.startswith("read "):
+                continue
+            if body.startswith(("search ", "tree（", "symbols（", "semgrep（")):
+                first_line = body.splitlines()[0][:180]
+                msg["content"] = f"{first_line}\n（较早轮次导航输出已微压缩，如需细查请按需重新检索）"
+                changed = True
+        return changed
+
+    def spawned_subtasks(self) -> list[dict]:
+        return list(self._spawned_subtasks)
+
+    def _record_guard_anchors(self, span: dict, lines: list[str]) -> None:
+        """提取源码中的权限/校验/白名单/保护锚点，确保长程 L3 摘要后仍可凭原始行号与 evidence_id 找回。"""
+        if not lines or len(self._guard_anchors) >= 40:
+            return
+        keywords = (
+            "@preauthorize", "hasrole", "hasanyrole", "@enablemethodsecurity",
+            "algorithms=", "unauthorized", "forbidden", "accessdenied",
+            "isenabled", "isactive", "getcreatedby", "approver", "owner",
+            "bcrypt", "passwordencoder", "parseclaimsjws", "hmacsha",
+            "csrf", "sanitize", "escape", "whitelist", "allowlist",
+            "raise permission", "abort(403", "status=403", "return 403",
+        )
+        seen = {(a["path"], a["line"]) for a in self._guard_anchors}
+        start = int(span.get("start") or 1)
+        path = str(span.get("path") or "")
+        ev_id = str(span.get("evidence_id") or "")
+        for idx, raw in enumerate(lines):
+            if len(self._guard_anchors) >= 40:
+                break
+            text = str(raw).strip()
+            if not text or len(text) > 220:
+                continue
+            low = text.lower()
+            if any(k in low for k in keywords):
+                lineno = start + idx
+                if (path, lineno) in seen:
+                    continue
+                seen.add((path, lineno))
+                self._guard_anchors.append({
+                    "path": path,
+                    "line": lineno,
+                    "evidence_id": ev_id,
+                    "snippet": text[:160],
+                })
+
+    def _evidence_ledger_block(self) -> str:
+        """构造不可压缩的结构化证据与保护锚点账本，随每次 L3 压缩永久保留。"""
+        parts: list[str] = []
+        if self._read_spans:
+            seen_spans: set[tuple[str, int, int]] = set()
+            span_lines: list[str] = []
+            for s in self._read_spans:
+                key = (str(s.get("path") or ""), int(s.get("start") or 0), int(s.get("end") or 0))
+                if key in seen_spans:
+                    continue
+                seen_spans.add(key)
+                span_lines.append(f"- {key[0]}:{key[1]}-{key[2]} (evidence {s.get('evidence_id', '')})")
+            parts.append("[已读源码凭证索引（跨轮次永久保留）]\n" + "\n".join(span_lines[:30]))
+        if self._guard_anchors:
+            guard_lines = [
+                f"- {a['path']}:L{a['line']} (evidence {a['evidence_id']}): {a['snippet']}"
+                for a in self._guard_anchors[:25]
+            ]
+            parts.append("[已发现保护/权限/校验原行锚点（严禁遗忘或误报已保护路径）]\n" + "\n".join(guard_lines))
+        if self._hypotheses:
+            hyp_lines = [
+                f"- {h['id']} [{h['status']}] {h['title']} (source={h.get('source','')}, guard={h.get('guard','')}, sink={h.get('sink','')})"
+                for h in self._hypotheses.values()
+            ]
+            parts.append("[当前假设账本]\n" + "\n".join(hyp_lines))
+        return "\n\n".join(parts)
+
+    def _llm_compact_messages(self, selection: dict) -> bool:
+        """L3 证据保留型 LLM 摘要压缩：双向保留长源码片段并原样附带不可压缩证据/保护锚点账本。"""
+        if self._llm is None or len(self._messages) < 6 or self._compactions >= 5:
+            return False
+        tail_start = max(3, len(self._messages) - 4)
+        while tail_start > 2 and self._messages[tail_start].get("role") == "tool":
+            tail_start -= 1
+        if tail_start <= 2:
+            return False
+        middle = self._messages[2:tail_start]
+        tail = self._messages[tail_start:]
+        digest_parts: list[str] = []
+        ledger = self._evidence_ledger_block()
+        if ledger:
+            digest_parts.append(ledger)
+        for m in middle:
+            role = str(m.get("role") or "")
+            body = str(m.get("content") or "").strip()
+            if len(body) > 1600:
+                # 双向保留头部与尾部，避免文件后半段的权限/保护校验被单向截断丢弃。
+                body = body[:800] + "\n…（中段略）…\n" + body[-800:]
+            if body:
+                digest_parts.append(f"[{role}] {body}")
+        if not digest_parts:
+            return False
+        raw_digest = "\n".join(digest_parts)
+        if len(raw_digest) > 28_000:
+            raw_digest = raw_digest[:28_000] + "\n（更早片段已截断）"
+        compact_prompt = (
+            "请将以下较早轮次的源码安全审查记录压缩为简洁的结构化工作记忆（中文，700 字内），必须保留：\n"
+            "1. 已确认的高危线索与精确 file:start-end 坐标；\n"
+            "2. 已发现的有效防线/权限检查/白名单/校验条件及其精确行号与 evidence_id；\n"
+            "3. 尚未验证完的跨文件调用链与缺失证据。\n"
+            "禁止编造未出现过的文件或行号。"
+        )
+        try:
+            resp = self._llm.call("summarize", instruction=compact_prompt, materials=raw_digest)
+        except protocol.ProtocolError:
+            return False
+        if not resp.get("ok"):
+            return False
+        summary = str(resp.get("content") or "").strip()
+        if not summary:
+            return False
+        head_user = str(self._messages[1].get("content") or selection.get("materials") or "")
+        # 防止连续多轮压缩时旧摘要叠罗汉，只保留初始任务说明段。
+        marker = "\n\n[渐进式工作记忆摘要（"
+        if marker in head_user:
+            head_user = head_user.split(marker, 1)[0]
+        if len(head_user) > 8000:
+            head_user = head_user[:8000] + "\n…"
+        ledger_tail = f"\n\n{ledger}" if ledger else ""
+        rebuilt_user = f"{head_user}\n\n[渐进式工作记忆摘要（第 {self._compactions + 1} 次压缩）]\n{summary}{ledger_tail}"
+        self._messages = [
+            self._messages[0],
+            {"role": "user", "content": rebuilt_user},
+            *tail,
+        ]
+        self._compactions += 1
+        with self._state_lock:
+            self._active_message_spans.clear()
+        self._log.append(f"（系统：已执行第 {self._compactions} 次证据保留型 L3 摘要压缩）")
+        return True
+
+    def _prepare_turn_messages(self, selection: dict) -> list[dict]:
+        """维护前缀稳定的多轮消息列表：L2 微压缩 → L3 渐进式 LLM 摘要压缩 → 超硬限安全重建。"""
+        if not self._messages:
+            self._messages = [
+                {"role": "system", "content": self._instruction},
+                {"role": "user", "content": selection["materials"]},
+            ]
+            return list(self._messages)
+        encoded = json.dumps(self._messages, ensure_ascii=False)
+        msg_bytes = len(encoded.encode("utf-8"))
+        msg_tokens = context_selector.estimate_tokens(encoded)
+        budget = max(512, self._max_context_tokens - context_selector.DEFAULT_OUTPUT_RESERVE_TOKENS)
+        soft_tokens = int(budget * 0.7)
+        soft_bytes = int((MATERIALS_BYTE_LIMIT - 16_000) * 0.7)
+        if msg_bytes > soft_bytes or msg_tokens > soft_tokens:
+            if self._micro_compact_messages():
+                encoded = json.dumps(self._messages, ensure_ascii=False)
+                msg_bytes = len(encoded.encode("utf-8"))
+                msg_tokens = context_selector.estimate_tokens(encoded)
+        llm_compact_tokens = int(budget * 0.82)
+        llm_compact_bytes = int((MATERIALS_BYTE_LIMIT - 16_000) * 0.82)
+        if msg_bytes > llm_compact_bytes or msg_tokens > llm_compact_tokens:
+            if self._llm_compact_messages(selection):
+                encoded = json.dumps(self._messages, ensure_ascii=False)
+                msg_bytes = len(encoded.encode("utf-8"))
+                msg_tokens = context_selector.estimate_tokens(encoded)
+        if msg_bytes > MATERIALS_BYTE_LIMIT - 16_000 or msg_tokens > budget:
+            ledger = self._evidence_ledger_block()
+            base_mat = selection["materials"]
+            rebuilt = f"{base_mat}\n\n{ledger}" if ledger else base_mat
+            self._messages = [
+                {"role": "system", "content": self._instruction},
+                {"role": "user", "content": rebuilt},
+            ]
+            with self._state_lock:
+                self._active_message_spans.clear()
+        return list(self._messages)
+
+    def _call_model(self, selection: dict) -> dict:
+        messages = self._prepare_turn_messages(selection)
+        return self._llm.call(
+            self._purpose,
+            instruction=self._instruction,
+            materials=selection["materials"],
+            messages=messages,
+            tools=self._tool_defs or None,
+        )
+
+    def _append_assistant_and_tool_results(
+        self,
+        content: str,
+        tool_calls: list[dict] | None,
+        results: list[tuple[str, str]],
+    ) -> None:
+        if tool_calls:
+            self._messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            for call_id, out in results:
+                self._messages.append({"role": "tool", "tool_call_id": call_id, "content": out})
+            return
+        if content:
+            self._messages.append({"role": "assistant", "content": content})
+        if results:
+            joined = "\n\n".join(out for _, out in results)
+            self._messages.append({"role": "user", "content": joined})
+
+    def _drain_blackboard(self) -> None:
+        if self._blackboard is None:
+            return
+        fresh = self._blackboard.drain_new(self._work_id)
+        if not fresh:
+            return
+        lines = ["[并行兄弟 Worker 共享全局事实（只读线索，引用仍须亲自 read 源码）]"]
+        for item in fresh:
+            ref = f" ({item['ref']})" if item.get("ref") else ""
+            lines.append(f"- [{item['work_id']}]{ref}: {item['fact']}")
+        msg = "\n".join(lines)
+        self._log.append(msg)
+        if self._messages:
+            self._messages.append({"role": "user", "content": msg})
+
+    def _find_evidence_gaps(self, normalized: dict) -> list[str]:
+        """确定性证据缺口检查：识别未闭环假设与候选中提及但尚未读取核实的关联文件。"""
+        gaps: list[str] = []
+        open_items_blob = " ".join(
+            f"{it.get('kind', '')} {it.get('detail', '')} {it.get('note', '')}"
+            for it in (normalized.get("open_items") or [])
+            if isinstance(it, dict)
+        ).lower()
+
+        open_hyps = [h for h in self._hypotheses.values() if h.get("status") == "open"]
+        unresolved_hyps = []
+        for h in open_hyps:
+            hid = str(h.get("id") or "").lower()
+            htitle = str(h.get("title") or "").lower()
+            if (hid and hid in open_items_blob) or (htitle and htitle[:12] in open_items_blob):
+                continue
+            unresolved_hyps.append(f"{h['id']}({h['title']})")
+        if unresolved_hyps:
+            gaps.append(
+                f"假设账本仍有 {len(unresolved_hyps)} 条未闭环假设（{'；'.join(unresolved_hyps[:4])}）："
+                "请继续读取关键源码补证/证伪并更新假设状态，若缺少快照外配置请在 open_items 说明缺少什么"
             )
-            if not response.get("ok"):
-                stop_reason = self._stop_reason_for_denial(response)
-                self._report_round(status="denied", error=str(response.get("reason") or "unknown"))
-                return self._denied_report(response, stop_reason=stop_reason)
-            content = str(response.get("content") or "")
-            decision = parse_decision(content)
-            if decision is None:
-                consecutive_format_errors += 1
-                if consecutive_format_errors < MAX_CONSECUTIVE_FORMAT_ERRORS:
-                    self._log.append(
-                        "（系统：上一轮回复不是 JSON 行动对象，已忽略；每轮必须只输出一个"
-                        " JSON 对象——actions 或 report，不要输出工具结果模拟或散文。）")
+
+        read_paths = {str(s.get("path") or "") for s in self._read_spans if s.get("path")}
+        read_basenames = {p.rsplit("/", 1)[-1] for p in read_paths}
+        file_ref_re = re.compile(r"\b([A-Za-z0-9_./-]+\.(?:py|java|go|ts|tsx|js|yml|yaml|xml|sql))\b")
+        unread_mentions: list[str] = []
+        for cand in (normalized.get("candidates") or []):
+            if not isinstance(cand, dict):
+                continue
+            text = f"{cand.get('description') or ''} {cand.get('trace') or ''}"
+            for match in file_ref_re.findall(text):
+                ref_path = match.strip("./")
+                base = ref_path.rsplit("/", 1)[-1]
+                if ref_path in read_paths or base in read_basenames:
                     continue
-                self._report_round(status="format_error", error="回复不符合调查协议")
-                return self._stopped_report("format_error",
-                                            f"第 {self._round} 轮模型回复不符合调查协议")
-            note = str(decision.get("note") or "")
-            self._capture_autochecker(decision)
-            if isinstance(decision.get("report"), dict):
-                self._report_round(status="concluded", note=note,
-                                   usage=response.get("usage"))
-                return self._final_report(decision["report"])
-            actions = decision.get("actions")
-            if not isinstance(actions, list) or not actions:
-                consecutive_format_errors += 1
-                if consecutive_format_errors < MAX_CONSECUTIVE_FORMAT_ERRORS:
-                    self._log.append(
-                        f"（系统：上一轮 JSON 缺少 actions 或 report（note={note[:60]}），"
-                        "请按协议补全后重发。）")
+                if ref_path.lower() in open_items_blob or base.lower() in open_items_blob:
                     continue
-                self._report_round(status="format_error", note=note,
-                                   error="回复缺少 actions 或 report")
-                return self._stopped_report("format_error",
-                                            f"第 {self._round} 轮回复缺少 actions 或 report")
-            consecutive_format_errors = 0
-            self._log.append(f"—— 第 {self._round} 轮：{note or '（模型未注明目的）'}")
-            self._run_actions(actions)
-            self._report_round(status="ok", note=note, actions=actions,
-                               usage=response.get("usage"))
+                if ref_path not in unread_mentions:
+                    unread_mentions.append(ref_path)
+        if unread_mentions:
+            gaps.append(
+                f"候选描述/链路提及关联文件 {', '.join(unread_mentions[:4])}，但本会话尚未读取："
+                "请先 read 核实其中的权限/校验逻辑，若该文件或部署配置不在快照内请写入 open_items 说明缺失内容"
+            )
+        return gaps
+
+    def _validate_worker_report(self, raw_report: dict) -> tuple[dict | None, str | None]:
+        normalized = _normalize_submit_report(raw_report)
+        err = _report_entries_error(normalized)
+        if err is not None:
+            return None, err
+        if not isinstance(normalized.get("coverage_note"), str):
+            return None, "coverage_note 必须为字符串"
+        gaps = self._find_evidence_gaps(normalized)
+        if gaps:
+            sig = "||".join(gaps)
+            seen_count = self._gap_attempts.get(sig, 0) + 1
+            self._gap_attempts[sig] = seen_count
+            if seen_count == 1:
+                return None, "证据缺口自检未通过：" + "；".join(gaps)
+            # 同一缺口第二次仍未解决时放行，但显式记入 open_items 避免死循环或静默忽略缺口。
+            normalized.setdefault("open_items", []).append({
+                "kind": "unverified_evidence_gap",
+                "detail": "提交时仍存在未补齐的证据缺口：" + "；".join(gaps),
+            })
+        return self._final_report(normalized), None
+
+    def run(self) -> dict:
+        """经统一 AgentHarness 执行调查循环并返回报告 dict，不设固定轮次上限。"""
+        protocol.log(f"base agent ({self._role}) run entering")
+        outcome = harness.run_agent_loop(
+            self,
+            harness.LoopConfig(
+                finish_tool="submit_report",
+                finish_json_key="report",
+                validate_finish=self._validate_worker_report,
+                parse_json_decision=parse_decision,
+                max_format_errors=MAX_CONSECUTIVE_FORMAT_ERRORS,
+                round_label="工具调查",
+                on_before_turn=self._drain_blackboard,
+                on_json_decision=self._capture_autochecker,
+            ),
+        )
+        if outcome.status == "concluded":
+            return outcome.result
+        if outcome.status == "cancelled":
+            return self._stopped_report("user_cancelled", "收到取消指令，调查已中止")
+        if outcome.status == "denied":
+            resp = outcome.response or {"reason": outcome.error}
+            stop_reason = self._stop_reason_for_denial(resp)
+            return self._denied_report(resp, stop_reason=stop_reason)
+        return self._stopped_report("format_error", f"第 {self._round} 轮{outcome.error}")
 
     def snapshot(self) -> dict:
         """检查点保存的调查状态摘要。"""
@@ -177,6 +471,7 @@ class BaseAgent:
             "work_id": self._work_id,
             "rounds_used": self._round,
             "read_spans": self._read_spans,
+            "hypotheses": self._hypotheses,
             "omitted_refs": self._omitted_refs,
             "sent_refs": self._sent_refs,
             "autochecker": self._autochecker,
@@ -209,14 +504,20 @@ class BaseAgent:
 
     # -- 行动执行 --
 
-    def _run_actions(self, actions: list) -> None:
+    def _run_actions(self, actions: list) -> list[str]:
+        outputs: list[str] = []
         for action in actions:
             if self._is_cancelled():
                 break
             if not isinstance(action, dict):
-                self._log.append(f"跳过无效行动：{action!r}")
+                out = f"跳过无效行动：{action!r}"
+                self._log.append(out)
+                outputs.append(out)
                 continue
-            self._log.append(self._act(action))
+            out = self._act(action)
+            self._log.append(out)
+            outputs.append(out)
+        return outputs
 
     def _act(self, action: dict) -> str:
         tool = action.get("tool")
@@ -227,12 +528,24 @@ class BaseAgent:
                 return self._act_search(action)
             if tool == "read":
                 return self._act_read(action)
+            if tool == "read_symbol":
+                return self._act_read_symbol(action)
             if tool == "symbols":
                 return self._act_symbols(action)
             if tool == "semgrep":
                 return self._act_semgrep(action)
             if tool == "skill_read":
                 return self._act_skill_read(action)
+            if tool == "eval_expr":
+                return self._act_eval_expr(action)
+            if tool == "cwe_guide":
+                return self._act_cwe_guide(action)
+            if tool == "track_hypothesis":
+                return self._act_track_hypothesis(action)
+            if tool == "share_fact":
+                return self._act_share_fact(action)
+            if tool == "spawn_subtask":
+                return self._act_spawn_subtask(action)
         except protocol.ProtocolError as exc:
             return f"[{tool} 失败] {exc}"
         except (TypeError, ValueError):
@@ -242,24 +555,37 @@ class BaseAgent:
     def _act_tree(self, action: dict) -> str:
         result = self._tools.tree(prefix=str(action.get("prefix", "")),
                                   offset=int(action.get("offset", 0)),
-                                  limit=int(action.get("limit", 50)))
+                                  limit=int(action.get("limit", 100)))
         if not self._tools.ok(result):
             return f"[tree 失败] {result.get('error', '')}"
         listing = "\n".join(str(item.get("path", "")) for item in (result.get("files") or []))
         return f"tree（共 {result.get('total', '?')} 个文件，返回 {len(result.get('files') or [])} 条）:\n{listing}"
 
     def _act_search(self, action: dict) -> str:
-        result = self._tools.search(str(action.get("needle", "")),
-                                    from_path=str(action.get("from_path", "")),
-                                    from_line=int(action.get("from_line", 1)),
-                                    limit=int(action.get("limit", 50)))
+        result = self._tools.search(
+            str(action.get("needle", "")),
+            from_path=str(action.get("from_path", "")),
+            from_line=int(action.get("from_line", 1)),
+            limit=int(action.get("limit", 50)),
+            path=str(action.get("path", "")),
+            regex=bool(action.get("regex", False)),
+            case_insensitive=bool(action.get("case_insensitive", False)),
+            context_lines=int(action.get("context_lines", 0)),
+        )
         if not self._tools.ok(result):
             return f"[search 失败] {result.get('error', '')}"
         hits = result.get("hits") or []
         shown = hits[:HITS_LIMIT]
-        listing = "\n".join(
-            f"{hit.get('path', '')}:{hit.get('line', '?')}: {str(hit.get('snippet', ''))}"
-            for hit in shown)
+        formatted_hits = []
+        for hit in shown:
+            parts = []
+            for b in hit.get("before") or []:
+                parts.append(f"  {b}")
+            parts.append(f"{hit.get('path', '')}:{hit.get('line', '?')}: {str(hit.get('snippet', ''))}")
+            for a in hit.get("after") or []:
+                parts.append(f"  {a}")
+            formatted_hits.append("\n".join(parts))
+        listing = "\n".join(formatted_hits)
         tail = ""
         if len(hits) > len(shown):
             tail += f"\n（其余 {len(hits) - len(shown)} 条省略）"
@@ -268,28 +594,172 @@ class BaseAgent:
                      f"from_line={result.get('next_line', 1)}）")
         return f"search {str(action.get('needle', ''))!r}（{len(hits)} 处）:\n{listing}{tail}"
 
-    def _act_read(self, action: dict) -> str:
-        result = self._tools.read(str(action.get("path", "")),
-                                  int(action.get("start", 1)), int(action.get("end", 0)),
-                                  role=self._role, work_id=self._work_id)
-        if not self._tools.ok(result):
-            return f"[read {action.get('path', '')} 失败] {result.get('error', '')}"
+    def _find_active_span(self, path: str, start: int, end: int) -> dict | None:
+        if not path or start < 1 or end < start or not self._messages:
+            return None
+        with self._state_lock:
+            for span in reversed(self._active_message_spans):
+                if span["path"] == path and span["start"] <= start and span["end"] >= end:
+                    return span
+        return None
+
+    def _format_read_result(self, result: dict, extra_note: str = "") -> str:
         # 记录实际授权区间（截断后可能与请求不同），报告引用以此为准。
         span = {"path": str(result.get("path", "")),
                 "start": int(result.get("start", 0)),
                 "end": int(result.get("end", 0)),
                 "role": result["role"],
                 "evidence_id": str(result.get("evidence_id", ""))}
-        self._read_spans.append(span)
+        with self._state_lock:
+            self._read_spans.append(span)
+            self._active_message_spans.append(span)
+            self._record_guard_anchors(span, result.get("lines") or [])
         lines = result.get("lines") or []
         numbered = "\n".join(f"{span['start'] + i:>6}\t{text}"
                              for i, text in enumerate(lines))
         note = ""
         if result.get("truncated"):
             note = f"\n（结果被截断，续读起始行：{result.get('continue_line')}）"
+        if extra_note:
+            note += f"\n{extra_note}"
         return (f"read {span['path']} {span['start']}-{span['end']} [{span['role']}]"
                 f"（共 {result.get('total_lines', '?')} 行，evidence {result.get('evidence_id', '')}）:\n"
                 f"{numbered}{note}")
+
+    def _act_read(self, action: dict) -> str:
+        path = str(action.get("path", ""))
+        start = int(action.get("start", 1))
+        end = int(action.get("end", 0))
+        cached = self._find_active_span(path, start, end)
+        if cached is not None:
+            return (
+                f"[会话读缓存命中] {path}:{start}-{end} 已在当前对话上下文中完整呈现"
+                f"（{cached['path']}:{cached['start']}-{cached['end']}，evidence {cached.get('evidence_id', '')}），"
+                "请直接复用前文源码并引用该区间，无需重复读取。"
+            )
+        result = self._tools.read(path, start, end, role=self._role, work_id=self._work_id)
+        if not self._tools.ok(result):
+            return f"[read {path} 失败] {result.get('error', '')}"
+        return self._format_read_result(result)
+
+    def _act_read_symbol(self, action: dict) -> str:
+        symbol = str(action.get("symbol", "")).strip()
+        path = str(action.get("path", "")).strip()
+        include_rel = action.get("include_relations", True)
+        result = self._tools.read_symbol(
+            symbol, path=path, include_relations=bool(include_rel),
+            role=self._role, work_id=self._work_id,
+        )
+        if not self._tools.ok(result):
+            return f"[read_symbol {symbol} 失败] {result.get('error', '')}"
+        notes: list[str] = []
+        others = result.get("other_definitions") or []
+        if others:
+            locs = ", ".join(f"{o.get('path', '')}:{o.get('start', '?')}-{o.get('end', '?')}" for o in others[:5])
+            notes.append(f"（存在 {len(others)} 处同名定义：{locs}；如需核对请带 path 参数再次调用）")
+        callers = result.get("callers") or []
+        callees = result.get("callees") or []
+        if callers or callees:
+            rel_lines = ["[跨文件调用关系导航（线索，确认须回读源码）]"]
+            if callers:
+                c_txt = "；".join(
+                    f"{c.get('path', '')}:{c.get('start', '?')} {c.get('enclosing') or c.get('symbol', '')}"
+                    for c in callers[:8]
+                )
+                rel_lines.append(f"  callers({len(callers)}): {c_txt}")
+            if callees:
+                e_txt = "；".join(
+                    f"{c.get('path', '')}:{c.get('start', '?')} {c.get('symbol', '')}"
+                    for c in callees[:12]
+                )
+                rel_lines.append(f"  callees({len(callees)}): {e_txt}")
+            notes.append("\n".join(rel_lines))
+        return self._format_read_result(result, extra_note="\n".join(notes))
+
+    def _act_track_hypothesis(self, action: dict) -> str:
+        hid = str(action.get("id") or "").strip() or f"H{len(self._hypotheses) + 1}"
+        status = str(action.get("status") or "open").strip().lower()
+        if status not in ("open", "confirmed", "refuted"):
+            status = "open"
+        entry = {
+            "id": hid,
+            "title": str(action.get("title") or "").strip()[:160],
+            "status": status,
+            "source": str(action.get("source") or "").strip()[:160],
+            "guard": str(action.get("guard") or "").strip()[:160],
+            "sink": str(action.get("sink") or "").strip()[:160],
+            "next_step": str(action.get("next_step") or "").strip()[:160],
+        }
+        with self._state_lock:
+            self._hypotheses[hid] = entry
+            open_cnt = sum(1 for h in self._hypotheses.values() if h["status"] == "open")
+            conf_cnt = sum(1 for h in self._hypotheses.values() if h["status"] == "confirmed")
+            ref_cnt = sum(1 for h in self._hypotheses.values() if h["status"] == "refuted")
+        return f"假设账本已更新：{hid} [{status}] {entry['title']}（当前 open={open_cnt}, confirmed={conf_cnt}, refuted={ref_cnt}）"
+
+    def _act_share_fact(self, action: dict) -> str:
+        fact = str(action.get("fact") or "").strip()
+        ref = str(action.get("ref") or "").strip()
+        if self._blackboard is None:
+            return f"已本地记录全局事实：{fact[:160]}"
+        _ok, msg = self._blackboard.post(self._work_id, fact, ref)
+        return msg
+
+    def _act_spawn_subtask(self, action: dict) -> str:
+        title = str(action.get("title") or "").strip()
+        raw_paths = action.get("target_paths")
+        paths = [str(p).strip() for p in raw_paths if isinstance(p, str) and p.strip()] if isinstance(raw_paths, list) else []
+        open_q = str(action.get("open_question") or "").strip()
+        if self._work_queue is None:
+            if not self._allow_stage_spawn:
+                return f"当前为单工作项模式，无法动态派生；请在当前会话直接核查或将「{title}」写入 open_items。"
+            if self._task_depth >= 1:
+                return f"拒绝派生：已达最大递归深度 1（当前工作项 {self._work_id}）"
+            if len(self._spawned_subtasks) >= 3:
+                return "拒绝派生：单个调查工作项最多派生 3 条动态子任务"
+            if not title:
+                return "拒绝派生：缺少子任务 title"
+            norm_paths = sorted({p.strip() for p in paths if p.strip()})
+            topic = " ".join(title.split()).lower()
+            dedup_key = f"{'|'.join(norm_paths)}::{topic}"
+            if dedup_key in self._spawned_keys:
+                return f"忽略重复派生：针对「{title}」的子任务已登记"
+            self._spawned_keys.add(dedup_key)
+            base_scope = self._handoff.get("scope") if isinstance(self._handoff.get("scope"), dict) else {}
+            sub_scope = {k: v for k, v in base_scope.items() if k not in ("focus_files", "owned_files")}
+            if norm_paths:
+                sub_scope["focus_files"] = norm_paths
+            sub = {
+                "title": title,
+                "open_question": open_q or title,
+                "target_paths": norm_paths,
+                "scope": sub_scope,
+                "parent_work_id": self._work_id,
+                "depth": self._task_depth + 1,
+            }
+            self._spawned_subtasks.append(sub)
+            return f"已登记动态子任务（{len(self._spawned_subtasks)}/3）：{title}（将由队列独立派发调查）"
+        base_scope = self._handoff.get("scope") if isinstance(self._handoff.get("scope"), dict) else {}
+        _ok, msg = self._work_queue.spawn(
+            self._work_id,
+            self._task_depth,
+            title=title,
+            target_paths=paths,
+            open_question=open_q,
+            base_scope=base_scope,
+        )
+        return msg
+
+    def _act_eval_expr(self, action: dict) -> str:
+        expr = str(action.get("expression", "")).strip()
+        try:
+            value = eval_expr.evaluate(expr)
+        except eval_expr.EvalError as exc:
+            return f"[eval_expr 失败] {exc}"
+        return f"eval_expr({expr!r}) = {json.dumps(value, ensure_ascii=False)}"
+
+    def _act_cwe_guide(self, action: dict) -> str:
+        return cwe_playbooks.lookup(str(action.get("cwe", "")))
 
     def _act_symbols(self, action: dict) -> str:
         result = self._tools.symbols(path=str(action.get("path", "")),
@@ -300,10 +770,19 @@ class BaseAgent:
             return f"[symbols 失败] {result.get('error', '')}"
         items = result.get("items") or []
         shown = items[:HITS_LIMIT]
-        listing = "\n".join(
-            f"{it.get('path', '')}:{it.get('start', '?')}-{it.get('end', '?')} "
-            f"[{it.get('language', '')}/{it.get('role', '')}] {it.get('symbol', '')}: {it.get('snippet', '')}"
-            for it in shown)
+        lines_out = []
+        for it in shown:
+            meta = f"[{it.get('language', '')}/{it.get('role', '')}"
+            if it.get("enclosing"):
+                meta += f" in {it['enclosing']}"
+            if it.get("super_types"):
+                meta += f" extends/implements {','.join(it['super_types'])}"
+            meta += "]"
+            lines_out.append(
+                f"{it.get('path', '')}:{it.get('start', '?')}-{it.get('end', '?')} "
+                f"{meta} {it.get('symbol', '')}: {it.get('snippet', '')}"
+            )
+        listing = "\n".join(lines_out)
         notes = []
         if result.get("ambiguous"):
             notes.append("存在同名符号歧义，请通过 read 核对实际调用目标")
@@ -447,6 +926,10 @@ class BaseAgent:
             }
             if item.get("trace"):
                 entry["trace"] = str(item["trace"])
+            if isinstance(item.get("cwe"), str) and item["cwe"].strip():
+                entry["cwe"] = item["cwe"].strip().upper()
+            if isinstance(item.get("confidence"), str) and item["confidence"].strip() in ("high", "medium"):
+                entry["confidence"] = item["confidence"].strip()
             if self._business_rules:
                 fields, error = self._business_evidence(item, entry["refs"])
                 if error:
@@ -567,41 +1050,108 @@ def parse_decision(content: str) -> dict | None:
     return decision
 
 
+def _normalize_submit_report(raw: dict) -> dict:
+    """对原生 submit_report 荷载做无害归一化：补齐省略/null 的空数组、展开嵌套 location。"""
+    report = dict(raw)
+    for field in ("candidates", "excluded", "open_items"):
+        if report.get(field) is None:
+            report[field] = []
+    if report.get("coverage_note") is None:
+        report["coverage_note"] = ""
+    for field in ("candidates", "excluded"):
+        items = report.get(field)
+        if not isinstance(items, list):
+            continue
+        fixed = []
+        for item in items:
+            if not isinstance(item, dict):
+                fixed.append(item)
+                continue
+            entry = dict(item)
+            loc = entry.get("location")
+            if isinstance(loc, dict):
+                entry.setdefault("path", loc.get("path"))
+                entry.setdefault("start", loc.get("start"))
+                entry.setdefault("end", loc.get("end"))
+            if isinstance(entry.get("start"), int) and entry["start"] >= 1 and not entry.get("end"):
+                entry["end"] = entry["start"]
+            for list_key in ("rule_ids", "refs", "trace_steps"):
+                if entry.get(list_key) is None:
+                    entry[list_key] = []
+            if isinstance(entry.get("refs"), list):
+                entry["refs"] = [
+                    {**r, "end": r["start"]} if isinstance(r, dict) and isinstance(r.get("start"), int) and r["start"] >= 1 and not r.get("end") else r
+                    for r in entry["refs"]
+                ]
+            if isinstance(entry.get("trace_steps"), list):
+                entry["trace_steps"] = [
+                    {**s, "end": s["start"]} if isinstance(s, dict) and isinstance(s.get("start"), int) and s["start"] >= 1 and not s.get("end") else s
+                    for s in entry["trace_steps"]
+                ]
+            fixed.append(entry)
+        report[field] = fixed
+    if isinstance(report.get("open_items"), list):
+        fixed_open = []
+        for item in report["open_items"]:
+            if not isinstance(item, dict):
+                fixed_open.append(item)
+                continue
+            entry = dict(item)
+            if entry.get("rule_ids") is None:
+                entry["rule_ids"] = []
+            fixed_open.append(entry)
+        report["open_items"] = fixed_open
+    return report
+
+
+def _report_entries_error(report: dict) -> str | None:
+    """最终报告的结构校验，返回具体字段级错误描述；通过返回 None。"""
+    for field in ("candidates", "excluded", "open_items"):
+        if not isinstance(report.get(field), list):
+            return f"缺少列表字段 {field}"
+        for idx, item in enumerate(report[field]):
+            if not isinstance(item, dict):
+                return f"{field}[{idx}] 必须为对象"
+            rule_ids = item.get("rule_ids", [])
+            if not isinstance(rule_ids, list) or not all(isinstance(rule, str) and rule.strip() for rule in rule_ids):
+                return f"{field}[{idx}].rule_ids 必须为非空字符串列表"
+    for idx, item in enumerate(report["candidates"]):
+        for key in ("title", "path", "description", "impact"):
+            if not _has_text(item, (key,)):
+                return f"candidates[{idx}] 缺少非空 {key} 字段"
+        if not _line_span(item):
+            return f"candidates[{idx}] 行号无效（start={item.get('start')!r}, end={item.get('end')!r}，须满足 1 <= start <= end）"
+    for idx, item in enumerate(report["excluded"]):
+        for key in ("title", "path", "reason"):
+            if not _has_text(item, (key,)):
+                return f"excluded[{idx}] 缺少非空 {key} 字段"
+        if not _line_span(item):
+            return f"excluded[{idx}] 行号无效（start={item.get('start')!r}, end={item.get('end')!r}，须满足 1 <= start <= end）"
+    for field in ("candidates", "excluded"):
+        for idx, item in enumerate(report[field]):
+            refs = item.get("refs", [])
+            if not isinstance(refs, list):
+                return f"{field}[{idx}].refs 必须为列表"
+            for r_idx, ref in enumerate(refs):
+                if not (isinstance(ref, dict) and _has_text(ref, ("path",)) and _line_span(ref)):
+                    return f"{field}[{idx}].refs[{r_idx}] 缺少有效 path 或行号区间"
+            steps = item.get("trace_steps", [])
+            if not isinstance(steps, list):
+                return f"{field}[{idx}].trace_steps 必须为列表"
+            for s_idx, step in enumerate(steps):
+                if not (isinstance(step, dict) and _has_text(step, ("path", "description")) and _line_span(step)):
+                    return f"{field}[{idx}].trace_steps[{s_idx}] 缺少有效 path/description 或行号区间"
+    for idx, item in enumerate(report["open_items"]):
+        if first_nonblank(item, ("detail", "note")) is None:
+            return f"open_items[{idx}] 缺少非空 detail 或 note 字段"
+    return None
+
+
 def _report_entries_ok(report: dict) -> bool:
     """最终报告的结构校验：各列表条目必须带齐必填字段、类型正确且行号
     成序；空列表合法。缺字段的报告按协议错误处理（走纠偏轮次重发），
     而不是组装成空白条目标记完成。"""
-    for field in ("candidates", "excluded", "open_items"):
-        if not isinstance(report.get(field), list):
-            return False
-        if not all(isinstance(item, dict) for item in report[field]):
-            return False
-        for item in report[field]:
-            rule_ids = item.get("rule_ids", [])
-            if not isinstance(rule_ids, list) or not all(isinstance(rule, str) and rule.strip() for rule in rule_ids):
-                return False
-    for item in report["candidates"]:
-        if not _has_text(item, ("title", "path", "description", "impact")) or not _line_span(item):
-            return False
-    for item in report["excluded"]:
-        if not _has_text(item, ("title", "path", "reason")) or not _line_span(item):
-            return False
-    for item in [*report["candidates"], *report["excluded"]]:
-        refs = item.get("refs", [])
-        if not isinstance(refs, list) or not all(
-            isinstance(ref, dict) and _has_text(ref, ("path",)) and _line_span(ref) for ref in refs
-        ):
-            return False
-        steps = item.get("trace_steps", [])
-        if not isinstance(steps, list) or not all(
-            isinstance(step, dict) and _has_text(step, ("path", "description")) and _line_span(step)
-            for step in steps
-        ):
-            return False
-    for item in report["open_items"]:
-        if first_nonblank(item, ("detail", "note")) is None:
-            return False
-    return True
+    return _report_entries_error(report) is None
 
 
 def _has_text(item: dict, keys: tuple[str, ...]) -> bool:

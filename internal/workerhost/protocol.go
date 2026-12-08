@@ -15,7 +15,7 @@ import (
 // protocolVersion 与 Python 端 minisca_agent.PROTOCOL_VERSION 保持一致。
 const (
 	protocolVersion = "1"
-	maxMessageBytes = 1 << 20
+	maxMessageBytes = 4 << 20
 )
 
 // roundTrip 发送握手消息并等待同 request_id 的应答。
@@ -56,9 +56,9 @@ func (h *Host) roundTrip(ctx context.Context, request map[string]any, timeout ti
 // 不伪造应答，直接丢弃（Python 协议错误由超时或退出暴露）。
 func (h *Host) dispatch(stdout io.Reader) {
 	scanner := bufio.NewScanner(stdout)
-	// 单条协议消息上限 1 MiB（UTF-8 字节）：超限触发 Scan 错误，
+	// 单条协议消息上限 4 MiB（UTF-8 字节）：超限触发 Scan 错误，
 	// 终止分发并以错误结束本 Host。
-	scanner.Buffer(make([]byte, 0, maxMessageBytes), maxMessageBytes)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxMessageBytes)
 	for scanner.Scan() {
 		var head struct {
 			ProtocolVersion string `json:"protocol_version"`

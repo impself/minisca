@@ -6,11 +6,11 @@ from math import ceil
 
 from .protocol import ProtocolError
 
-DEFAULT_MAX_CONTEXT_TOKENS = 16_000
+DEFAULT_MAX_CONTEXT_TOKENS = 512_000
 DEFAULT_SYSTEM_TOKENS = 1_200
 DEFAULT_OUTPUT_RESERVE_TOKENS = 2_000
 DEFAULT_VERIFIER_RESERVE_TOKENS = 2_000
-DEFAULT_BYTE_LIMIT = 150_000
+DEFAULT_BYTE_LIMIT = 2_500_000
 
 # read 条目首行形如 "read server.go 1-10 [primary]（共 10 行，evidence e1）:"，
 # 正文每行「行号\t原文」，由 _act_read 生成，格式稳定可反向解析。

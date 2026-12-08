@@ -1,0 +1,142 @@
+rules:
+  - id: minisca.python.taint.cwe89-sqli
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: "污点线索：外部 Web 请求数据流向 SQL 执行（CWE-89），须回读是否使用参数化占位符。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.args[...]
+          - pattern: request.form.get(...)
+          - pattern: request.form[...]
+          - pattern: request.headers.get(...)
+          - pattern: request.cookies.get(...)
+          - pattern: request.GET.get(...)
+          - pattern: request.POST.get(...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: int(...)
+          - pattern: float(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $CUR.execute($SQL)
+          - pattern: $CUR.executemany($SQL, ...)
+          - pattern: sqlalchemy.text($SQL)
+
+  - id: minisca.python.taint.cwe78-cmdi
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: "污点线索：外部 Web 请求数据流向系统命令执行（CWE-78），须回读参数列表与 shell=False。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.form.get(...)
+          - pattern: request.headers.get(...)
+          - pattern: request.cookies.get(...)
+          - pattern: request.GET.get(...)
+          - pattern: request.POST.get(...)
+    pattern-sanitizers:
+      - pattern: shlex.quote(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: os.system(...)
+          - pattern: os.popen(...)
+          - pattern: subprocess.run(..., shell=True, ...)
+          - pattern: subprocess.Popen(..., shell=True, ...)
+          - pattern: subprocess.call(..., shell=True, ...)
+          - pattern: subprocess.check_output(..., shell=True, ...)
+
+  - id: minisca.python.taint.cwe22-pathtraver
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: "污点线索：外部 Web 请求数据流向文件打开或下载（CWE-22），须回读路径规范化与基目录边界校验。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.form.get(...)
+          - pattern: request.headers.get(...)
+          - pattern: request.GET.get(...)
+          - pattern: request.POST.get(...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: werkzeug.utils.secure_filename(...)
+          - pattern: os.path.basename(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: open($PATH, ...)
+          - pattern: send_file($PATH, ...)
+
+  - id: minisca.python.taint.cwe79-xss
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: "污点线索：外部 Web 请求数据流向未转义模板或 HTML 输出（CWE-79），须回读自动转义与 Content-Type。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.form.get(...)
+          - pattern: request.headers.get(...)
+          - pattern: request.cookies.get(...)
+          - pattern: request.GET.get(...)
+          - pattern: request.POST.get(...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: html.escape(...)
+          - pattern: markupsafe.escape(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: render_template_string(...)
+          - pattern: Markup(...)
+          - pattern: markupsafe.Markup(...)
+
+  - id: minisca.python.taint.cwe918-ssrf
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    message: "污点线索：外部 Web 请求数据流向出站 HTTP 请求（CWE-918），须回读目标主机白名单与内网地址拦截。"
+    metadata:
+      cwe: "CWE-918"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: request.args.get(...)
+          - pattern: request.form.get(...)
+          - pattern: request.headers.get(...)
+          - pattern: request.GET.get(...)
+          - pattern: request.POST.get(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: requests.get(...)
+          - pattern: requests.post(...)
+          - pattern: requests.request(...)
+          - pattern: urllib.request.urlopen(...)
+          - pattern: httpx.get(...)
+
+  - id: minisca.python.owasp.cwe614-insecure-cookie
+    languages: [python]
+    severity: WARNING
+    message: "检测到显式关闭 Cookie 的 secure 标志（CWE-614），须核查传输安全要求。"
+    metadata:
+      cwe: "CWE-614"
+      rules_version: "minisca-semgrep-v4.0"
+    pattern: $RESP.set_cookie(..., secure=False, ...)

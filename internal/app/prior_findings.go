@@ -79,6 +79,8 @@ func priorFindingsBlock(report []byte) (string, error) {
 				switch c.Review.Status {
 				case "confirmed_both":
 					status = "独立复核确认"
+				case "arbitrated_confirmed":
+					status = "争议仲裁确认"
 				case "disputed":
 					status = "复核有分歧"
 				}

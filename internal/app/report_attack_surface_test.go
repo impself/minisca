@@ -149,3 +149,36 @@ func TestAttackSurfaceReportIntegration(t *testing.T) {
 	t.Logf("W5_S02_JSON=%s", strconv.Quote(string(jsonReport)))
 	t.Logf("W5_S02_MD=%s", strconv.Quote(string(md)))
 }
+
+func TestAttachAttackSurfaceBodyOverlapAndRouteDelegation(t *testing.T) {
+	cov := tools.NewCoverage([]string{"Servlet.java"}, tools.Scope{})
+	cov.Record("Servlet.java", 1, 95, 95)
+	state := &runSourceState{
+		coverage: cov,
+		surface: &tools.AttackSurfaceResult{
+			ToolVersion: tools.AttackSurfaceVersion,
+			Complete:    true,
+			Entrypoints: []tools.AttackSurfaceEntry{
+				{ID: "EP-01", Kind: "http_route", Method: "GET", Route: "/sqli/test", HandlerSymbol: "doGet", Path: "Servlet.java", Start: 32, End: 40, Role: "primary"},
+				{ID: "EP-02", Kind: "http_route", Method: "POST", Route: "/sqli/test", HandlerSymbol: "doPost", Path: "Servlet.java", Start: 42, End: 90, Role: "primary"},
+				{ID: "EP-03", Kind: "http_route", Method: "POST", Route: "/other", HandlerSymbol: "other", Path: "Servlet.java", Start: 92, End: 95, Role: "primary"},
+			},
+		},
+	}
+	doc := map[string]any{"open_items": []any{}}
+	cands := []reportFinding{{
+		Location: reportRef{Path: "Servlet.java", Start: 54, End: 88, EvidenceID: "ev1"},
+		Refs:     []reportRef{{Path: "Servlet.java", Start: 54, End: 88, EvidenceID: "ev1"}},
+	}}
+	state.attachAttackSurface(doc, cands, nil)
+	audit := doc["attack_surface"].(reportAttackSurface)
+	if audit.Entrypoints[0].CoverageStatus != "covered" || audit.Entrypoints[1].CoverageStatus != "covered" {
+		t.Fatalf("方法体内重叠与同路由薄委托应均判 covered：%+v", audit.Entrypoints)
+	}
+	if audit.Entrypoints[2].CoverageStatus != "read_unconcluded" {
+		t.Fatalf("其他路由未覆盖应仍为 read_unconcluded：%+v", audit.Entrypoints[2])
+	}
+	if audit.GapSummary["covered"] != 2 || audit.GapSummary["read_unconcluded"] != 1 {
+		t.Fatalf("汇总统计不符：%+v", audit.GapSummary)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -120,13 +121,40 @@ type Checkpoint struct {
 	State   json.RawMessage
 }
 
+// sanitizePGJSON 移除 PostgreSQL jsonb 拒绝的 NUL 字节与未转义 \u0000 序列
+// （如模型在 PoC 文本中输出空字节），保留已双重转义的字面 \\u0000。
+func sanitizePGJSON(raw []byte) string {
+	s := strings.ReplaceAll(string(raw), "\x00", "")
+	if !strings.Contains(s, `\u0000`) && !strings.Contains(s, `\U0000`) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if i+6 <= len(s) && s[i] == '\\' && (s[i+1] == 'u' || s[i+1] == 'U') && s[i+2:i+6] == "0000" {
+			slashes := 0
+			for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+				slashes++
+			}
+			if slashes%2 == 0 {
+				b.WriteString(`\\u0000`)
+				i += 6
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
 // SaveCheckpoint 保存检查点并返回编号。
 func (s *Store) SaveCheckpoint(ctx context.Context, cp Checkpoint) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx,
 		`INSERT INTO checkpoints (scan_id, run_id, version, state)
 		 VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4)
-		 RETURNING id::text`, cp.ScanID, cp.RunID, cp.Version, string(cp.State)).Scan(&id)
+		 RETURNING id::text`, cp.ScanID, cp.RunID, cp.Version, sanitizePGJSON(cp.State)).Scan(&id)
 	if err != nil {
 		return "", fmt.Errorf("save checkpoint: %w", err)
 	}

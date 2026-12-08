@@ -23,12 +23,16 @@ type reportTraceStep struct {
 }
 
 type reportVerification struct {
-	Status       string      `json:"status"`
-	WorkID       string      `json:"work_id"`
-	VerifierRefs []reportRef `json:"verifier_refs"`
+	Status        string      `json:"status"`
+	WorkID        string      `json:"work_id"`
+	VerifierRefs  []reportRef `json:"verifier_refs"`
+	ArbiterWorkID string      `json:"arbiter_work_id,omitempty"`
+	ArbiterRefs   []reportRef `json:"arbiter_refs,omitempty"`
 }
 
 type reportFinding struct {
+	Title              string              `json:"title"`
+	CWE                string              `json:"cwe"`
 	Location           reportRef           `json:"location"`
 	Refs               []reportRef         `json:"refs"`
 	RuleIDs            []string            `json:"rule_ids"`
@@ -65,7 +69,7 @@ func (s *Service) validateReportEvidence(ctx context.Context, scanID, runID stri
 			}
 		}
 	}
-	check := func(ref reportRef, workID string) error {
+	check := func(ref reportRef, role, workID string) error {
 		if ref.EvidenceID == "" || ref.Start < 1 || ref.End < ref.Start {
 			return errors.New("invalid source reference")
 		}
@@ -77,12 +81,12 @@ func (s *Service) validateReportEvidence(ctx context.Context, scanID, runID stri
 			return errors.New("reference outside run evidence")
 		}
 		if workID != "" {
-			readByWork, err := s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, "verifier", workID)
+			readByWork, err := s.Store.EvidenceReadByWork(ctx, runID, ref.EvidenceID, role, workID)
 			if err != nil {
 				return err
 			}
 			if !readByWork {
-				return errors.New("reference not read by verifier work item")
+				return fmt.Errorf("reference not read by %s work item", role)
 			}
 		}
 		return nil
@@ -108,12 +112,12 @@ func (s *Service) validateReportEvidence(ctx context.Context, scanID, runID stri
 	return nil
 }
 
-func validateFindingEvidence(item reportFinding, candidate, business bool, scope tools.Scope, check func(reportRef, string) error) error {
+func validateFindingEvidence(item reportFinding, candidate, business bool, scope tools.Scope, check func(reportRef, string, string) error) error {
 	if len(item.Refs) == 0 {
 		return errors.New("requires source references")
 	}
 	for _, ref := range item.Refs {
-		if err := check(ref, ""); err != nil {
+		if err := check(ref, "", ""); err != nil {
 			return err
 		}
 	}
@@ -130,7 +134,7 @@ func validateFindingEvidence(item reportFinding, candidate, business bool, scope
 		if strings.TrimSpace(step.Description) == "" {
 			return fmt.Errorf("trace step %d requires a description", i+1)
 		}
-		if err := check(step.reportRef, ""); err != nil {
+		if err := check(step.reportRef, "", ""); err != nil {
 			return fmt.Errorf("trace step %d: %w", i+1, err)
 		}
 	}
@@ -139,6 +143,7 @@ func validateFindingEvidence(item reportFinding, candidate, business bool, scope
 		return nil
 	}
 	confirmed := review.Status == "confirmed_both"
+	arbitrated := review.Status == "arbitrated_confirmed"
 	workID := ""
 	if confirmed || (business && len(review.VerifierRefs) > 0) {
 		workID = review.WorkID
@@ -147,9 +152,23 @@ func validateFindingEvidence(item reportFinding, candidate, business bool, scope
 		}
 	}
 	for _, ref := range review.VerifierRefs {
-		if err := check(ref, workID); err != nil {
+		if err := check(ref, "verifier", workID); err != nil {
 			return fmt.Errorf("verifier: %w", err)
 		}
+	}
+	if arbitrated {
+		if review.ArbiterWorkID == "" {
+			return errors.New("requires arbiter work item")
+		}
+		for _, ref := range review.ArbiterRefs {
+			if err := check(ref, "arbiter", review.ArbiterWorkID); err != nil {
+				return fmt.Errorf("arbiter: %w", err)
+			}
+		}
+		if candidate && !coversReportRef(review.ArbiterRefs, loc) {
+			return errors.New("arbiter reference does not independently cover candidate location")
+		}
+		return nil
 	}
 	if !confirmed {
 		return nil

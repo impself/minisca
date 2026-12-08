@@ -161,9 +161,12 @@ export const stopReasonLabels: Record<string, string> = {
 
 // 轮次事件的角色与状态文案：聊天区与执行时间线共用同一份。
 export const roundRoleLabels: Record<string, string> = {
+  profiler: '业务分析',
   planner: '规划',
   worker: '调查',
   verifier: '独立复核',
+  arbiter: '争议仲裁',
+  synthesizer: '归约研判',
 };
 
 export const roundStatusLabels: Record<string, string> = {

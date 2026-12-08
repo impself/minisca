@@ -43,12 +43,59 @@ type reportExportRun struct {
 }
 
 type reportExport struct {
-	StopReason    string                  `json:"stop_reason"`
-	Candidates    []reportExportCandidate `json:"candidates"`
-	Excluded      []reportExportExcluded  `json:"excluded"`
-	OpenItems     []reportOpenItem        `json:"open_items"`
-	AttackSurface *reportAttackSurface    `json:"attack_surface"`
-	Coverage      reportExportCoverage    `json:"coverage"`
+	StopReason      string                  `json:"stop_reason"`
+	BusinessProfile *reportBusinessProfile  `json:"business_profile"`
+	AttackChains    []reportAttackChain     `json:"attack_chains"`
+	Candidates      []reportExportCandidate `json:"candidates"`
+	Excluded        []reportExportExcluded  `json:"excluded"`
+	OpenItems       []reportOpenItem        `json:"open_items"`
+	AttackSurface   *reportAttackSurface    `json:"attack_surface"`
+	Coverage        reportExportCoverage    `json:"coverage"`
+}
+
+type reportAttackChain struct {
+	Title            string   `json:"title"`
+	Severity         string   `json:"severity"`
+	CandidateIndices []int    `json:"candidate_indices"`
+	Steps            []string `json:"steps"`
+	BusinessImpact   string   `json:"business_impact"`
+}
+
+type reportBusinessProfile struct {
+	Summary             string                        `json:"summary"`
+	Domain              string                        `json:"domain"`
+	Roles               []reportBusinessRole          `json:"roles"`
+	CoreFlows           []reportBusinessFlow          `json:"core_flows"`
+	TrustBoundaries     []reportBusinessTrustBoundary `json:"trust_boundaries"`
+	SecurityAssumptions []reportBusinessAssumption    `json:"security_assumptions"`
+	AuditPriorities     []string                      `json:"audit_priorities"`
+}
+
+type reportBusinessRole struct {
+	Name        string      `json:"name"`
+	Permissions string      `json:"permissions"`
+	Basis       string      `json:"basis"`
+	Refs        []reportRef `json:"refs"`
+}
+
+type reportBusinessFlow struct {
+	Name        string      `json:"name"`
+	Assets      string      `json:"assets"`
+	Entrypoints []string    `json:"entrypoints"`
+	Basis       string      `json:"basis"`
+	Refs        []reportRef `json:"refs"`
+}
+
+type reportBusinessTrustBoundary struct {
+	Boundary string `json:"boundary"`
+	Detail   string `json:"detail"`
+	Basis    string `json:"basis"`
+}
+
+type reportBusinessAssumption struct {
+	Kind   string      `json:"kind"`
+	Detail string      `json:"detail"`
+	Refs   []reportRef `json:"refs"`
 }
 
 type reportExportCandidate struct {
@@ -103,6 +150,92 @@ func writeReportHeader(b *strings.Builder, run *reportExportRun) {
 			b.WriteByte('\n')
 		}
 	}
+	if prof := run.Report.BusinessProfile; prof != nil && strings.TrimSpace(prof.Summary) != "" {
+		writeBusinessProfileMarkdown(b, prof)
+	}
+	if len(run.Report.AttackChains) > 0 {
+		writeAttackChainsMarkdown(b, run.Report.AttackChains)
+	}
+}
+
+func writeAttackChainsMarkdown(b *strings.Builder, chains []reportAttackChain) {
+	b.WriteString("## 组合攻击链\n\n")
+	for i, ch := range chains {
+		refs := make([]string, 0, len(ch.CandidateIndices))
+		for _, idx := range ch.CandidateIndices {
+			refs = append(refs, fmt.Sprintf("#%d", idx+1))
+		}
+		fmt.Fprintf(b, "### %d. [%s] %s", i+1, strings.ToUpper(ch.Severity), ch.Title)
+		if len(refs) > 0 {
+			fmt.Fprintf(b, "（关联候选：%s）", strings.Join(refs, " → "))
+		}
+		b.WriteString("\n\n")
+		for sIdx, step := range ch.Steps {
+			fmt.Fprintf(b, "%d. %s\n", sIdx+1, step)
+		}
+		if strings.TrimSpace(ch.BusinessImpact) != "" {
+			fmt.Fprintf(b, "\n- 综合业务影响：%s\n", ch.BusinessImpact)
+		}
+		b.WriteByte('\n')
+	}
+}
+
+func writeBusinessProfileMarkdown(b *strings.Builder, prof *reportBusinessProfile) {
+	b.WriteString("## 业务背景画像\n\n")
+	if prof.Domain != "" {
+		fmt.Fprintf(b, "- 业务域与技术栈：%s\n", prof.Domain)
+	}
+	fmt.Fprintf(b, "- 概述：%s\n\n", prof.Summary)
+	if len(prof.Roles) > 0 {
+		b.WriteString("### 角色与权限\n\n")
+		for _, r := range prof.Roles {
+			fmt.Fprintf(b, "- **%s**（%s）：%s\n", r.Name, basisLabel(r.Basis), r.Permissions)
+		}
+		b.WriteString("\n")
+	}
+	if len(prof.CoreFlows) > 0 {
+		b.WriteString("### 核心业务流程与资产\n\n")
+		for _, f := range prof.CoreFlows {
+			fmt.Fprintf(b, "- **%s**（%s）：资产=%s", f.Name, basisLabel(f.Basis), f.Assets)
+			if len(f.Entrypoints) > 0 {
+				fmt.Fprintf(b, "；入口=%s", strings.Join(f.Entrypoints, ", "))
+			}
+			b.WriteString("\n")
+		}
+		b.WriteString("\n")
+	}
+	if len(prof.TrustBoundaries) > 0 {
+		b.WriteString("### 信任边界\n\n")
+		for _, t := range prof.TrustBoundaries {
+			fmt.Fprintf(b, "- **%s**（%s）：%s\n", t.Boundary, basisLabel(t.Basis), t.Detail)
+		}
+		b.WriteString("\n")
+	}
+	if len(prof.SecurityAssumptions) > 0 {
+		b.WriteString("### 安全假设与未知项\n\n")
+		for _, a := range prof.SecurityAssumptions {
+			fmt.Fprintf(b, "- [%s] %s\n", basisLabel(a.Kind), a.Detail)
+		}
+		b.WriteString("\n")
+	}
+	if len(prof.AuditPriorities) > 0 {
+		b.WriteString("### 结合业务的优先审计方向\n\n")
+		for _, p := range prof.AuditPriorities {
+			fmt.Fprintf(b, "- %s\n", p)
+		}
+		b.WriteString("\n")
+	}
+}
+
+func basisLabel(raw string) string {
+	switch raw {
+	case "source":
+		return "源码依据"
+	case "unknown":
+		return "未知"
+	default:
+		return "推断"
+	}
 }
 
 func writeCandidates(b *strings.Builder, run *reportExportRun) {
@@ -146,6 +279,8 @@ func reviewLabel(review *reportExportReview) string {
 	switch review.Status {
 	case "confirmed_both":
 		return "双方独立确认"
+	case "arbitrated_confirmed":
+		return "争议仲裁确认"
 	case "disputed":
 		if review.VerifierVerdict == "insufficient" {
 			return "复核证据不足"

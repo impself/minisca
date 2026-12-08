@@ -10,8 +10,8 @@ import (
 
 func TestInspectSemgrepRepoRules(t *testing.T) {
 	inv := InspectSemgrep(context.Background(), SemgrepOptions{})
-	if inv.RuleFilesCount != 8 || inv.RuleCount != 68 {
-		t.Fatalf("expected 8 rule files and 68 rules, got files=%d rules=%d err=%q",
+	if inv.RuleFilesCount != 10 || inv.RuleCount != 85 {
+		t.Fatalf("expected 10 rule files and 85 rules, got files=%d rules=%d err=%q",
 			inv.RuleFilesCount, inv.RuleCount, inv.Error)
 	}
 	if inv.RulesDir != DefaultSemgrepRulesDir || inv.RulesDigest == "" || inv.RulesVersion != SemgrepRulesVersion {
@@ -21,7 +21,7 @@ func TestInspectSemgrepRepoRules(t *testing.T) {
 	if !reflect.DeepEqual(inv.Languages, wantLangs) {
 		t.Fatalf("languages = %v, want %v", inv.Languages, wantLangs)
 	}
-	var foundGoRule, foundExtendedRule bool
+	var foundGoRule, foundExtendedRule, foundJavaTaint, foundPyTaint bool
 	for _, r := range inv.Rules {
 		if r.ID == "minisca.go.cwe598-token-in-query" && r.File == "go-security.yaml" && r.CWE == "CWE-598" {
 			foundGoRule = true
@@ -29,9 +29,16 @@ func TestInspectSemgrepRepoRules(t *testing.T) {
 		if r.ID == "minisca.go.cwe22-filepath-join-read" && r.File == "go/extended.yaml" && r.CWE == "CWE-22" {
 			foundExtendedRule = true
 		}
+		if r.ID == "minisca.java.taint.cwe89-sqli" && r.File == "java/owasp_taint.yaml" && r.CWE == "CWE-89" {
+			foundJavaTaint = true
+		}
+		if r.ID == "minisca.python.taint.cwe918-ssrf" && r.File == "python/owasp_taint.yaml" && r.CWE == "CWE-918" {
+			foundPyTaint = true
+		}
 	}
-	if !foundGoRule || !foundExtendedRule {
-		t.Fatalf("expected both core and extended Go rules in inventory (core=%v extended=%v)", foundGoRule, foundExtendedRule)
+	if !foundGoRule || !foundExtendedRule || !foundJavaTaint || !foundPyTaint {
+		t.Fatalf("expected core, extended and v4 taint rules in inventory (core=%v extended=%v javaTaint=%v pyTaint=%v)",
+			foundGoRule, foundExtendedRule, foundJavaTaint, foundPyTaint)
 	}
 	if _, err := resolveSemgrepBin(SemgrepOptions{}); err == nil {
 		if !inv.Available || inv.Status != "available" || inv.EngineVersion == "" {

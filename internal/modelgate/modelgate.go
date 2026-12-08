@@ -19,6 +19,7 @@ var purposes = map[string]bool{
 	"plan":        true,
 	"investigate": true,
 	"verify":      true,
+	"arbitrate":   true,
 	"summarize":   true,
 	"format":      true,
 }

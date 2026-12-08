@@ -9,10 +9,25 @@ class LLMClient:
     def __init__(self, channel: protocol.Channel) -> None:
         self._channel = channel
 
-    def call(self, purpose: str, instruction: str, materials: str) -> dict:
-        if purpose not in ("plan", "investigate", "verify", "summarize", "format"):
+    def call(
+        self,
+        purpose: str,
+        instruction: str = "",
+        materials: str = "",
+        *,
+        messages: list[dict] | None = None,
+        tools: list[dict] | None = None,
+    ) -> dict:
+        if purpose not in ("plan", "investigate", "verify", "arbitrate", "summarize", "format"):
             raise protocol.ProtocolError(f"unknown purpose {purpose!r}")
         # 不设置单次模型请求超时上限，等待 Go 侧返回结果或进程/通道关闭。
-        return self._channel.call("model.request", timeout=None,
-                                  purpose=purpose,
-                                  instruction=instruction, materials=materials)
+        payload: dict = {
+            "purpose": purpose,
+            "instruction": instruction,
+            "materials": materials,
+        }
+        if messages:
+            payload["messages"] = messages
+        if tools:
+            payload["tools"] = tools
+        return self._channel.call("model.request", timeout=None, **payload)

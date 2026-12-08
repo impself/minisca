@@ -37,7 +37,9 @@ func (s *surfaceSource) javaEntry(n *sitter.Node) {
 		}
 		if mods != nil && mods.Kind() == "modifiers" {
 			s.springRoutes(n, mods, name)
+			s.jaxRSRoutes(n, mods, name)
 		}
+		s.servletRoutes(n, name)
 	}
 }
 
@@ -201,4 +203,132 @@ func (s *surfaceSource) springList(n *sitter.Node, method bool) []string {
 		}
 	}
 	return values
+}
+
+var servletMethodVerbs = map[string]string{
+	"doGet":     "GET",
+	"doPost":    "POST",
+	"doPut":     "PUT",
+	"doDelete":  "DELETE",
+	"doHead":    "HEAD",
+	"doOptions": "OPTIONS",
+	"doPatch":   "PATCH",
+	"service":   "ANY",
+}
+
+// servletRoutes 识别 Jakarta / javax HttpServlet 入口（@WebServlet 及 doGet/doPost 等生命周期方法）。
+func (s *surfaceSource) servletRoutes(method *sitter.Node, name string) {
+	verb, ok := servletMethodVerbs[name]
+	if !ok {
+		return
+	}
+	if !strings.Contains(s.field(method, "parameters"), "HttpServletRequest") {
+		return
+	}
+	routes := s.webServletClassRoutes(method)
+	if len(routes) == 0 {
+		s.entry(method, "http_handler", verb, "", name)
+		return
+	}
+	for _, route := range routes {
+		s.entry(method, "http_route", verb, route, name)
+	}
+}
+
+func (s *surfaceSource) webServletClassRoutes(method *sitter.Node) []string {
+	parent := method.Parent()
+	if parent == nil {
+		return nil
+	}
+	owner := parent.Parent()
+	if owner == nil {
+		return nil
+	}
+	mods := owner.NamedChild(0)
+	if mods == nil || mods.Kind() != "modifiers" {
+		return nil
+	}
+	for i := range mods.NamedChildCount() {
+		ann := mods.NamedChild(i)
+		if ann.Kind() != "annotation" && ann.Kind() != "marker_annotation" {
+			continue
+		}
+		annName := s.field(ann, "name")
+		if annName != "WebServlet" && !strings.HasSuffix(annName, ".WebServlet") {
+			continue
+		}
+		var routes []string
+		for _, arg := range surfaceArguments(ann) {
+			key, val := "value", arg
+			if arg.Kind() == "element_value_pair" {
+				key, val = s.field(arg, "key"), arg.ChildByFieldName("value")
+			}
+			if key != "value" && key != "urlPatterns" {
+				continue
+			}
+			if parsed := s.springList(val, false); len(parsed) > 0 {
+				routes = append(routes, parsed...)
+			}
+		}
+		return routes
+	}
+	return nil
+}
+
+// jaxRSRoutes 识别 JAX-RS (@Path + @GET/@POST/...) 入口。
+func (s *surfaceSource) jaxRSRoutes(method, modifiers *sitter.Node, handler string) {
+	var verb string
+	var methodPath string
+	hasPath := false
+	for i := range modifiers.NamedChildCount() {
+		ann := modifiers.NamedChild(i)
+		if ann.Kind() != "annotation" && ann.Kind() != "marker_annotation" {
+			continue
+		}
+		annName := s.field(ann, "name")
+		if dot := strings.LastIndexByte(annName, '.'); dot >= 0 {
+			annName = annName[dot+1:]
+		}
+		switch annName {
+		case "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS":
+			verb = annName
+		case "Path":
+			if args := surfaceArguments(ann); len(args) > 0 {
+				if v, ok := s.literal(args[0]); ok {
+					methodPath = v
+					hasPath = true
+				}
+			}
+		}
+	}
+	if verb == "" {
+		return
+	}
+	classPath := ""
+	if owner := method.Parent(); owner != nil && owner.Parent() != nil {
+		if mods := owner.Parent().NamedChild(0); mods != nil && mods.Kind() == "modifiers" {
+			for i := range mods.NamedChildCount() {
+				ann := mods.NamedChild(i)
+				if ann.Kind() != "annotation" {
+					continue
+				}
+				annName := s.field(ann, "name")
+				if annName == "Path" || strings.HasSuffix(annName, ".Path") {
+					if args := surfaceArguments(ann); len(args) > 0 {
+						if v, ok := s.literal(args[0]); ok {
+							classPath = v
+						}
+					}
+				}
+			}
+		}
+	}
+	if !hasPath && classPath == "" {
+		return
+	}
+	url := "/" + strings.TrimLeft(classPath, "/")
+	if methodPath != "" {
+		url = strings.TrimRight(url, "/") + "/" + strings.TrimLeft(methodPath, "/")
+	}
+	s.entry(method, "http_route", verb, url, handler)
 }

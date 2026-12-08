@@ -165,6 +165,30 @@ class Methods {
 			want: []string{"GET /api", "GET /api/alpha", "GET /api/beta", "POST /api/given", "POST /methods/union", "GET /methods/union"}, dynamic: 1,
 		},
 		{
+			path: "BenchmarkTest00001.java",
+			source: `import javax.servlet.annotation.WebServlet;
+import javax.servlet.http.*;
+@WebServlet(value = "/sqli-00/BenchmarkTest00001")
+public class BenchmarkTest00001 extends HttpServlet {
+    @Override
+    public void doGet(HttpServletRequest req, HttpServletResponse resp) {}
+    @Override
+    public void doPost(HttpServletRequest req, HttpServletResponse resp) {}
+}`,
+			want: []string{"GET /sqli-00/BenchmarkTest00001", "POST /sqli-00/BenchmarkTest00001"},
+		},
+		{
+			path: "UsersResource.java",
+			source: `import jakarta.ws.rs.*;
+@Path("/users")
+public class UsersResource {
+    @GET
+    @Path("/{id}")
+    public String getUser() { return ""; }
+}`,
+			want: []string{"GET /users/{id}"},
+		},
+		{
 			path: "server.ts",
 			source: `import Fastify from 'fastify';
 const server = Fastify();

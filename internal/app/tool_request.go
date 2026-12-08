@@ -15,11 +15,11 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 	if err := jsonv1.Unmarshal(msg["tool"], &tool); err != nil {
 		return failResult("bad tool name")
 	}
-	// skill_read 只查技能库，不依赖快照服务；其余六个工具在无快照时统一拒绝。
+	// skill_read 只查技能库，不依赖快照服务；其余工具在无快照时统一拒绝。
 	switch tool {
 	case "skill_read":
 		return s.handleSkillRead(ctx, runID, msg)
-	case "tree", "search", "read", "symbols", "attack_surface", "semgrep":
+	case "tree", "search", "read", "read_symbol", "symbols", "attack_surface", "semgrep":
 		if svc == nil {
 			return failResult("no snapshot bound for tool probes")
 		}
@@ -41,19 +41,96 @@ func (s *Service) handleToolRequest(ctx context.Context, svc *tools.Service, sna
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "tree", "files": result.Files, "next": result.Next, "total": result.Total}
 	case "search":
 		var params struct {
-			Needle   string `json:"needle"`
-			FromPath string `json:"from_path"`
-			FromLine int    `json:"from_line"`
-			Limit    int    `json:"limit"`
+			Needle          string `json:"needle"`
+			FromPath        string `json:"from_path"`
+			FromLine        int    `json:"from_line"`
+			Limit           int    `json:"limit"`
+			Path            string `json:"path"`
+			Regex           bool   `json:"regex"`
+			CaseInsensitive bool   `json:"case_insensitive"`
+			ContextLines    int    `json:"context_lines"`
 		}
 		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil {
 			return failResult("bad search params")
 		}
-		result, err := svc.Search(params.Needle, params.FromPath, params.FromLine, params.Limit)
+		result, err := svc.SearchWithOptions(tools.SearchOptions{
+			Needle:          params.Needle,
+			FromPath:        params.FromPath,
+			FromLine:        params.FromLine,
+			Limit:           params.Limit,
+			PathPrefix:      params.Path,
+			Regex:           params.Regex,
+			CaseInsensitive: params.CaseInsensitive,
+			ContextLines:    params.ContextLines,
+		})
 		if err != nil {
 			return failResult(err.Error())
 		}
 		return map[string]any{"type": "tool.result", "ok": true, "tool": "search", "hits": result.Hits, "has_more": result.HasMore, "next_path": result.NextPath, "next_line": result.NextLine}
+	case "read_symbol":
+		var params struct {
+			Symbol           string `json:"symbol"`
+			Path             string `json:"path"`
+			IncludeRelations *bool  `json:"include_relations"`
+		}
+		if err := jsonv1.Unmarshal(msg["params"], &params); err != nil || strings.TrimSpace(params.Symbol) == "" {
+			return failResult("bad read_symbol params")
+		}
+		symName := strings.TrimSpace(params.Symbol)
+		found, err := svc.Symbols(tools.SymbolsQuery{
+			Path:   params.Path,
+			Symbol: symName,
+			Mode:   "definitions",
+			Limit:  10,
+		})
+		if err != nil {
+			return failResult(err.Error())
+		}
+		if len(found.Items) == 0 {
+			return failResult("symbol definition not found: " + params.Symbol)
+		}
+		target := found.Items[0]
+		result, err := svc.Read(target.Path, target.Start, target.End)
+		if err != nil {
+			return failResult(err.Error())
+		}
+		evidenceID, err := s.Store.RecordEvidence(ctx, runID, store.Evidence{
+			SnapshotDigest: snapshotDigest,
+			Path:           result.Path,
+			StartLine:      result.Start,
+			EndLine:        result.End,
+			ContentSHA256:  result.SHA256,
+			Role:           rawString(msg, "role"),
+			WorkID:         rawString(msg, "work_id"),
+		})
+		if err != nil {
+			return failResult(err.Error())
+		}
+		if sourceState != nil {
+			sourceState.coverage.Record(result.Path, result.Start, result.End, result.TotalLines)
+		}
+		res := map[string]any{
+			"type": "tool.result", "ok": true, "tool": "read_symbol",
+			"symbol": target.Symbol, "path": result.Path,
+			"start": result.Start, "end": result.End,
+			"total_lines": result.TotalLines, "sha256": result.SHA256,
+			"lines": result.Lines, "truncated": result.Truncated,
+			"continue_line": result.ContinueLine, "role": result.Role.String(),
+			"evidence_id": evidenceID,
+		}
+		if len(found.Items) > 1 {
+			res["other_definitions"] = found.Items[1:]
+		}
+		includeRel := params.IncludeRelations == nil || *params.IncludeRelations
+		if includeRel {
+			if callers, cerr := svc.Symbols(tools.SymbolsQuery{Symbol: target.Symbol, Mode: "callers", Limit: 10}); cerr == nil && len(callers.Items) > 0 {
+				res["callers"] = callers.Items
+			}
+			if callees, cerr := svc.Symbols(tools.SymbolsQuery{Path: target.Path, Symbol: target.Symbol, Mode: "callees", Limit: 15}); cerr == nil && len(callees.Items) > 0 {
+				res["callees"] = callees.Items
+			}
+		}
+		return res
 	case "read":
 		var params struct {
 			Path  string `json:"path"`

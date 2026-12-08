@@ -1,0 +1,270 @@
+rules:
+  - id: minisca.java.taint.cwe89-sqli
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向 SQL 执行汇聚点（CWE-89），须回读分支可达性与参数化绑定。"
+    metadata:
+      cwe: "CWE-89"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
+          - pattern: "($REQ: HttpServletRequest).getParameterMap(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "($REQ: HttpServletRequest).getPathInfo(...)"
+          - pattern: "($REQ: HttpServletRequest).getRequestURI(...)"
+          - pattern: "($REQ: HttpServletRequest).getInputStream(...)"
+          - pattern: "($REQ: HttpServletRequest).getReader(...)"
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForSQL(...)
+          - pattern: Integer.parseInt(...)
+          - pattern: Long.parseLong(...)
+          - pattern: java.util.UUID.fromString(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $STMT.executeQuery($SQL, ...)
+          - pattern: $STMT.executeUpdate($SQL, ...)
+          - pattern: $STMT.execute($SQL, ...)
+          - pattern: $CONN.prepareStatement($SQL, ...)
+          - pattern: $CONN.prepareCall($SQL, ...)
+          - pattern: $JDBC.query($SQL, ...)
+          - pattern: $JDBC.update($SQL, ...)
+          - pattern: $JDBC.execute($SQL)
+          - pattern: $EM.createQuery($SQL, ...)
+          - pattern: $EM.createNativeQuery($SQL, ...)
+
+  - id: minisca.java.taint.cwe79-xss
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向响应输出流（CWE-79），须回读 HTML 编码与 Content-Type。"
+    metadata:
+      cwe: "CWE-79"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+          - pattern: "($REQ: HttpServletRequest).getPathInfo(...)"
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForHTML(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForHTMLAttribute(...)
+          - pattern: org.springframework.web.util.HtmlUtils.htmlEscape(...)
+          - pattern: org.apache.commons.text.StringEscapeUtils.escapeHtml4(...)
+          - pattern: org.apache.commons.lang.StringEscapeUtils.escapeHtml(...)
+          - pattern: org.owasp.encoder.Encode.forHtml(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $RESP.getWriter().write(...)
+          - pattern: $RESP.getWriter().print(...)
+          - pattern: $RESP.getWriter().println(...)
+          - pattern: $RESP.getWriter().format(...)
+          - pattern: $RESP.getWriter().printf(...)
+          - pattern: $RESP.getOutputStream().print(...)
+          - pattern: $RESP.getOutputStream().println(...)
+          - pattern: $RESP.getOutputStream().write(...)
+
+  - id: minisca.java.taint.cwe78-cmdi
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向系统命令执行（CWE-78），须回读分支可达性与命令参数隔离。"
+    metadata:
+      cwe: "CWE-78"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+    pattern-sanitizers:
+      - pattern: org.owasp.esapi.ESAPI.encoder().encodeForOS(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec(...)
+          - pattern: new ProcessBuilder(...)
+
+  - id: minisca.java.taint.cwe22-pathtraver
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向文件系统路径构造（CWE-22），须回读路径规范化与基目录边界校验。"
+    metadata:
+      cwe: "CWE-22"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getParameterValues(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: org.apache.commons.io.FilenameUtils.getName(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: new java.io.File(...)
+          - pattern: new File(...)
+          - pattern: new java.io.FileInputStream(...)
+          - pattern: new FileInputStream(...)
+          - pattern: new java.io.FileOutputStream(...)
+          - pattern: new FileOutputStream(...)
+          - pattern: java.nio.file.Paths.get(...)
+          - pattern: Paths.get(...)
+          - pattern: Path.of(...)
+
+  - id: minisca.java.taint.cwe90-ldapi
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向 LDAP 查询过滤器或 DN（CWE-90），须回读 LDAP 转义与分支可达性。"
+    metadata:
+      cwe: "CWE-90"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForLDAP(...)
+          - pattern: org.owasp.esapi.ESAPI.encoder().encodeForDN(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: "($CTX: javax.naming.directory.DirContext).search(...)"
+          - pattern: "($CTX: javax.naming.directory.InitialDirContext).search(...)"
+
+  - id: minisca.java.taint.cwe643-xpathi
+    mode: taint
+    languages: [java]
+    severity: ERROR
+    message: "污点线索：外部 HTTP 输入流向 XPath 表达式编译/求值（CWE-643），须回读 XPath 转义与分支可达性。"
+    metadata:
+      cwe: "CWE-643"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+    pattern-sanitizers:
+      - pattern: org.owasp.esapi.ESAPI.encoder().encodeForXPath(...)
+    pattern-sinks:
+      - pattern-either:
+          - pattern: "($XP: javax.xml.xpath.XPath).compile(...)"
+          - pattern: "($XP: javax.xml.xpath.XPath).evaluate(...)"
+
+  - id: minisca.java.taint.cwe501-trustbound
+    mode: taint
+    languages: [java]
+    severity: WARNING
+    message: "污点线索：外部 HTTP 输入写入服务端 HttpSession 属性（CWE-501 信任边界违规），须核查前置鉴权与输入校验。"
+    metadata:
+      cwe: "CWE-501"
+      rules_version: "minisca-semgrep-v4.0"
+      mode: "taint"
+    pattern-sources:
+      - pattern-either:
+          - pattern: "($REQ: HttpServletRequest).getParameter(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeader(...)"
+          - pattern: "($REQ: HttpServletRequest).getHeaders(...)"
+          - pattern: "($REQ: HttpServletRequest).getCookies(...)"
+          - pattern: "($REQ: HttpServletRequest).getQueryString(...)"
+    pattern-sinks:
+      - pattern-either:
+          - pattern: $REQ.getSession(...).setAttribute($K, $V)
+          - pattern: "($SESS: HttpSession).setAttribute($K, $V)"
+          - pattern: "($SESS: HttpSession).putValue($K, $V)"
+
+  - id: minisca.java.owasp.cwe328-weak-hash
+    languages: [java]
+    severity: WARNING
+    message: "检测到弱哈希算法 MD2/MD4/MD5/SHA-1（CWE-328），须核查是否用于安全校验或摘要输出。"
+    metadata:
+      cwe: "CWE-328"
+      rules_version: "minisca-semgrep-v4.0"
+    patterns:
+      - pattern-either:
+          - pattern: MessageDigest.getInstance($ALG, ...)
+          - pattern: java.security.MessageDigest.getInstance($ALG, ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i)^"?(MD2|MD4|MD5|SHA-?1)"?$
+
+  - id: minisca.java.owasp.cwe327-weak-crypto
+    languages: [java]
+    severity: WARNING
+    message: "检测到弱对称加密算法或 ECB 模式（CWE-327），须核查加密算法与工作模式。"
+    metadata:
+      cwe: "CWE-327"
+      rules_version: "minisca-semgrep-v4.0"
+    patterns:
+      - pattern-either:
+          - pattern: Cipher.getInstance($ALG, ...)
+          - pattern: javax.crypto.Cipher.getInstance($ALG, ...)
+      - metavariable-regex:
+          metavariable: $ALG
+          regex: (?i)^"?(DES|DESede|RC2|RC4|Blowfish|AES/ECB).*
+
+  - id: minisca.java.owasp.cwe614-insecure-cookie
+    languages: [java]
+    severity: WARNING
+    message: "检测到向响应添加未启用 Secure 标志的 Cookie（CWE-614），须回读是否调用 setSecure(true)。"
+    metadata:
+      cwe: "CWE-614"
+      rules_version: "minisca-semgrep-v4.0"
+    patterns:
+      - pattern-either:
+          - pattern: |
+              Cookie $C = new Cookie(...);
+              ...
+              $C.setSecure(false);
+          - patterns:
+              - pattern: |
+                  Cookie $C = new Cookie(...);
+                  ...
+                  $RESP.addCookie($C);
+              - pattern-not: |
+                  Cookie $C = new Cookie(...);
+                  ...
+                  $C.setSecure(true);
+                  ...
+                  $RESP.addCookie($C);
+
+  - id: minisca.java.owasp.cwe330-weak-random
+    languages: [java]
+    severity: WARNING
+    message: "检测到使用非密码学安全随机数 Math.random 或 java.util.Random（CWE-330），须核查是否用于安全令牌、Cookie 或会话。"
+    metadata:
+      cwe: "CWE-330"
+      rules_version: "minisca-semgrep-v4.0"
+    pattern-either:
+      - pattern: Math.random()
+      - pattern: new java.util.Random(...)

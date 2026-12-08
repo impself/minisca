@@ -25,9 +25,9 @@ type AgentCheckResult struct {
 	Stderr     []string
 }
 
-// materialsByteLimit 是单回合源码材料的 UTF-8 内容上限。Python 侧组装
-// 时遵守，Go 入口兜底。
-const materialsByteLimit = 150_000
+// materialsByteLimit 是单回合请求材料的 UTF-8 内容上限。Python 侧组装
+// 时遵守，Go 入口兜底（需低于 WorkerHost 4 MiB 单帧协议上限）。
+const materialsByteLimit = 2_500_000
 
 // RunOptions 控制审查模式与检查点恢复。零值使用默认设置，不设调用或轮次上限。
 // PriorFindings 是续审带入的上一轮线索，只提供给规划与调查，不进入独立复核。
@@ -36,8 +36,9 @@ type RunOptions struct {
 	MaxContextTokens int
 	ResumeCheckpoint jsonv1.RawMessage
 	ResumeReport     []byte
-	PriorFindings    string
-	BusinessContext  *store.BusinessContext
+	PriorFindings         string
+	BusinessContext       *store.BusinessContext
+	EnableBusinessProfile bool
 }
 
 // workerRequest 是一次 WorkerHost 执行的输入，由审查入口与诊断入口分别组装。
@@ -146,8 +147,9 @@ func (s *Service) runWorker(ctx context.Context, req workerRequest) (result *Age
 		RequestTimeout:   req.RequestTimeout,
 		PipelineMode:     req.Options.PipelineMode,
 		MaxContextTokens: req.Options.MaxContextTokens,
-		ResumeCheckpoint: req.Options.ResumeCheckpoint,
-		PriorFindings:    req.Options.PriorFindings,
+		ResumeCheckpoint:      req.Options.ResumeCheckpoint,
+		PriorFindings:         req.Options.PriorFindings,
+		EnableBusinessProfile: req.Options.EnableBusinessProfile,
 	}
 	if req.Options.BusinessContext != nil {
 		cfg.BusinessContext, err = jsonv1.Marshal(req.Options.BusinessContext)

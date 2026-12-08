@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -18,8 +19,8 @@ import (
 
 // 单次读取与单行检索的上限：与 Agent 工具协议共用同一组边界。
 const (
-	MaxReadLines    = 80
-	ReadMaxBytes    = 12000
+	MaxReadLines    = 1000
+	ReadMaxBytes    = 128000
 	SearchLineWidth = 200 // 命中片段单行最长字符数，超出截断标示
 )
 
@@ -155,10 +156,24 @@ func (s *Service) Tree(prefix string, offset, limit int) (TreeResult, error) {
 
 // SearchHit 是一处文本命中；Snippet 超过单行宽度时截断并标示。
 type SearchHit struct {
-	Path      string `json:"path"`
-	Line      int    `json:"line"`
-	Snippet   string `json:"snippet"`
-	Truncated bool   `json:"truncated"`
+	Path      string   `json:"path"`
+	Line      int      `json:"line"`
+	Snippet   string   `json:"snippet"`
+	Truncated bool     `json:"truncated"`
+	Before    []string `json:"before,omitempty"`
+	After     []string `json:"after,omitempty"`
+}
+
+// SearchOptions 控制增强检索：支持正则、忽略大小写、路径前缀过滤与上下文行预览。
+type SearchOptions struct {
+	Needle          string
+	FromPath        string
+	FromLine        int
+	Limit           int
+	PathPrefix      string
+	Regex           bool
+	CaseInsensitive bool
+	ContextLines    int
 }
 
 // SearchResult 是一页命中；NextPath/NextLine 是继续查询的游标（从该行
@@ -176,14 +191,46 @@ type SearchResult struct {
 // Search 在快照内逐文件逐行检索子串（大小写敏感），从 fromPath:fromLine
 // 行起（含）继续。命中不改变覆盖记录——检索只用于定位，原文须经 Read 取得。
 func (s *Service) Search(needle, fromPath string, fromLine, limit int) (SearchResult, error) {
-	if needle == "" || limit < 1 {
-		return SearchResult{}, fmt.Errorf("search: empty needle or limit=%d", limit)
+	return s.SearchWithOptions(SearchOptions{
+		Needle:   needle,
+		FromPath: fromPath,
+		FromLine: fromLine,
+		Limit:    limit,
+	})
+}
+
+// SearchWithOptions 支持字面/正则检索、大小写选项、目录前缀过滤及前后上下文预览。
+func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
+	if opts.Needle == "" || opts.Limit < 1 {
+		return SearchResult{}, fmt.Errorf("search: empty needle or limit=%d", opts.Limit)
 	}
+	var re *regexp.Regexp
+	if opts.Regex {
+		expr := opts.Needle
+		if opts.CaseInsensitive {
+			expr = "(?i)" + expr
+		}
+		var err error
+		re, err = regexp.Compile(expr)
+		if err != nil {
+			return SearchResult{}, fmt.Errorf("search: invalid regex: %w", err)
+		}
+	}
+	lowerNeedle := ""
+	if !opts.Regex && opts.CaseInsensitive {
+		lowerNeedle = strings.ToLower(opts.Needle)
+	}
+	prefix := strings.TrimSuffix(opts.PathPrefix, "/")
+	ctxLines := min(max(opts.ContextLines, 0), 5)
+
 	res := SearchResult{Hits: []SearchHit{}}
-	started := fromPath == ""
+	started := opts.FromPath == ""
 	for _, f := range s.files {
+		if prefix != "" && !isPrefixEntry(f.Path, prefix) {
+			continue
+		}
 		if !started {
-			if f.Path < fromPath {
+			if f.Path < opts.FromPath {
 				continue
 			}
 			started = true
@@ -202,21 +249,44 @@ func (s *Service) Search(needle, fromPath string, fromLine, limit int) (SearchRe
 			return SearchResult{}, err
 		}
 		firstLine := 1
-		if f.Path == fromPath {
+		if f.Path == opts.FromPath {
 			// 游标行从 1 计数；缺省 0 或误填负数都从首行开始。
-			firstLine = max(fromLine, 1)
+			firstLine = max(opts.FromLine, 1)
 		}
 		for i := firstLine; i <= len(lines); i++ {
-			if !strings.Contains(lines[i-1], needle) {
+			line := lines[i-1]
+			matchAnchor := opts.Needle
+			if re != nil {
+				loc := re.FindStringIndex(line)
+				if loc == nil {
+					continue
+				}
+				matchAnchor = line[loc[0]:loc[1]]
+			} else if opts.CaseInsensitive {
+				if !strings.Contains(strings.ToLower(line), lowerNeedle) {
+					continue
+				}
+			} else if !strings.Contains(line, opts.Needle) {
 				continue
 			}
-			if len(res.Hits) >= limit {
+			if len(res.Hits) >= opts.Limit {
 				// 游标指向溢出行自身：续读包含该行，避免丢失。
 				res.NextPath, res.NextLine, res.HasMore = f.Path, i, true
 				return res, nil
 			}
-			snippet, trunc := clipLine(lines[i-1], needle)
-			res.Hits = append(res.Hits, SearchHit{Path: f.Path, Line: i, Snippet: snippet, Truncated: trunc})
+			snippet, trunc := clipLine(line, matchAnchor)
+			hit := SearchHit{Path: f.Path, Line: i, Snippet: snippet, Truncated: trunc}
+			if ctxLines > 0 {
+				for b := max(1, i-ctxLines); b < i; b++ {
+					s, _ := clipLine(lines[b-1], "")
+					hit.Before = append(hit.Before, fmt.Sprintf("%d: %s", b, s))
+				}
+				for a := i + 1; a <= min(len(lines), i+ctxLines); a++ {
+					s, _ := clipLine(lines[a-1], "")
+					hit.After = append(hit.After, fmt.Sprintf("%d: %s", a, s))
+				}
+			}
+			res.Hits = append(res.Hits, hit)
 		}
 	}
 	return res, nil

@@ -213,15 +213,45 @@ func TestReadBoundariesAndErrors(t *testing.T) {
 	}
 }
 
+func TestSearchWithOptionsRegexContextAndPrefix(t *testing.T) {
+	files := map[string]string{
+		"src/a.java": "line1\nString sql = \"SELECT * FROM \" + user;\nstmt.executeQuery(sql);\nline4\n",
+		"doc/b.txt":  "executeQuery mentioned in docs\n",
+	}
+	svc := newTestService(t, files, Scope{})
+
+	res, err := svc.SearchWithOptions(SearchOptions{
+		Needle:          `execute(query|update)\(`,
+		Limit:           10,
+		PathPrefix:      "src",
+		Regex:           true,
+		CaseInsensitive: true,
+		ContextLines:    1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Path != "src/a.java" || res.Hits[0].Line != 3 {
+		t.Fatalf("正则检索命中不符: %+v", res.Hits)
+	}
+	if len(res.Hits[0].Before) != 1 || len(res.Hits[0].After) != 1 {
+		t.Fatalf("上下文行不符: before=%v after=%v", res.Hits[0].Before, res.Hits[0].After)
+	}
+	if _, err := svc.SearchWithOptions(SearchOptions{Needle: "[", Limit: 5, Regex: true}); err == nil {
+		t.Fatalf("非法正则应返回错误")
+	}
+}
+
 func TestReadLimitsAndLargeFile(t *testing.T) {
-	// 200 行确保触发 80 行上限；行宽放大触发 12KB 字节上限。
+	// 超出 MaxReadLines 行确保触发行数上限；行宽放大触发 ReadMaxBytes 字节上限。
 	var many []string
-	for i := 1; i <= 200; i++ {
+	for i := 1; i <= MaxReadLines+100; i++ {
 		many = append(many, strings.Repeat("x", 20))
 	}
+	wideLen := ReadMaxBytes/4 + 500
 	var wide []string
 	for i := 1; i <= 5; i++ {
-		wide = append(wide, strings.Repeat("w", 3000))
+		wide = append(wide, strings.Repeat("w", wideLen))
 	}
 	// 超过 1 MiB 的文件：约 2.5 万行 × 48B。
 	var big []string
@@ -234,19 +264,19 @@ func TestReadLimitsAndLargeFile(t *testing.T) {
 		"big.txt":  strings.Join(big, "\n") + "\n",
 	}, Scope{})
 
-	r, err := svc.Read("many.txt", 1, 200)
+	r, err := svc.Read("many.txt", 1, MaxReadLines+100)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !r.Truncated || r.End != MaxReadLines || r.ContinueLine != MaxReadLines+1 {
-		t.Fatalf("80 行上限不符: end=%d continue=%d", r.End, r.ContinueLine)
+		t.Fatalf("行数上限不符: end=%d continue=%d", r.End, r.ContinueLine)
 	}
-	// 继续读取从 81 行开始。
-	r2, err := svc.Read("many.txt", r.ContinueLine, 160)
+	// 继续读取从 MaxReadLines+1 行开始。
+	r2, err := svc.Read("many.txt", r.ContinueLine, MaxReadLines+80)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r2.Start != 81 || r2.End != 160 {
+	if r2.Start != MaxReadLines+1 || r2.End != MaxReadLines+80 {
 		t.Fatalf("分段续读不符: %+v", r2)
 	}
 
@@ -255,15 +285,15 @@ func TestReadLimitsAndLargeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !w.Truncated || w.Bytes > ReadMaxBytes || len(w.Lines) != 3 || w.ContinueLine != 4 {
-		t.Fatalf("12KB 上限不符: bytes=%d lines=%d continue=%d", w.Bytes, len(w.Lines), w.ContinueLine)
+		t.Fatalf("字节上限不符: bytes=%d lines=%d continue=%d", w.Bytes, len(w.Lines), w.ContinueLine)
 	}
 
-	b, err := svc.Read("big.txt", 24000, 24080)
+	b, err := svc.Read("big.txt", 24000, 24000+MaxReadLines)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 请求 81 行，返回 80 行并给出继续位置；行宽约 54B 不会触发字节上限。
-	if b.End != 24079 || len(b.Lines) != 80 || !b.Truncated || b.ContinueLine != 24080 {
+	// 请求 MaxReadLines+1 行，返回 MaxReadLines 行并给出继续位置；行宽约 54B 不会触发字节上限。
+	if b.End != 24000+MaxReadLines-1 || len(b.Lines) != MaxReadLines || !b.Truncated || b.ContinueLine != 24000+MaxReadLines {
 		t.Fatalf("大文件分段不符: end=%d lines=%d truncated=%v continue=%d",
 			b.End, len(b.Lines), b.Truncated, b.ContinueLine)
 	}

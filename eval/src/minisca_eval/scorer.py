@@ -282,6 +282,36 @@ class _CandidateStats:
     verifier_introduced_fn: int
 
 
+def _label_affinity(cand: dict, lb: dict) -> int:
+    """按 CWE / 标题词元估算候选与标签的根因亲和度，用于同区间多标签 1 对 1 分配。"""
+    score = 0
+    cand_text = " ".join(
+        str(cand.get(k) or "") for k in ("cwe", "title", "description")
+    ).lower()
+    for field in ("cwe", "category_detail", "rule_id", "title", "note"):
+        val = str(lb.get(field) or "").strip().lower()
+        if val and len(val) >= 3 and val in cand_text:
+            score += 4
+    lb_id = str(lb.get("id") or "").strip().lower()
+    if lb_id and lb_id in cand_text:
+        score += 2
+    return score
+
+
+def _select_one_label_for_candidate(
+    cand: dict,
+    matched_must: list[dict],
+    claimed_ids: set[str],
+) -> list[dict]:
+    """确保单条候选至多命中 1 个必报根因标签，防止重叠行区间内一条候选同时吃掉两个不同问题的召回分。"""
+    if len(matched_must) <= 1:
+        return matched_must
+    unclaimed = [lb for lb in matched_must if lb["id"] not in claimed_ids]
+    pool = unclaimed or matched_must
+    best = max(pool, key=lambda lb: (_label_affinity(cand, lb), -len(lb.get("anchor_references") or [])))
+    return [best]
+
+
 def _score_candidates(
     candidates: list[dict],
     labels: list[dict],
@@ -327,7 +357,8 @@ def _score_candidates(
         if human_fp:
             stats.human_false_positives += 1
         else:
-            matched_must, ambiguous = _match_candidate_labels(locs, labels, tolerance)
+            raw_matched, ambiguous = _match_candidate_labels(locs, labels, tolerance)
+            matched_must = _select_one_label_for_candidate(cand, raw_matched, stats.hit_must_ids)
         if ambiguous:
             stats.ambiguous_hits += 1
         is_tp = bool(matched_must) or verdict == "confirmed"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/impself/minisca/internal/config"
 )
@@ -56,6 +57,23 @@ func New(cfg config.LLMConfig) *Client {
 				return http.ErrUseLastResponse
 			},
 		},
+	}
+}
+
+// WithModel 返回复用同一连接池与鉴权配置、仅切换目标模型标识的派生客户端。
+func (c *Client) WithModel(model string) *Client {
+	target := strings.TrimSpace(model)
+	if c == nil || target == "" || target == c.llmConfig.Model {
+		return c
+	}
+	nextCfg := c.llmConfig
+	nextCfg.Model = target
+	return &Client{
+		llmConfig:     nextCfg,
+		client:        c.client,
+		gatewayBound:  c.gatewayBound,
+		profileID:     c.profileID,
+		configVersion: c.configVersion,
 	}
 }
 
@@ -131,6 +149,8 @@ type Reply struct {
 	// Reasoning 是供应商返回的思考文本（reasoning_content / reasoning 字段）；
 	// 端点不返回时为空串。供界面可折叠展示，不替代源码证据。
 	Reasoning string
+	// ToolCalls 是模型返回的原生工具调用列表（OpenAI 兼容 tools 协议）。
+	ToolCalls []ToolCall
 	// Usage 为 nil 表示服务端响应中没有 usage 对象（未知），不能伪造为 0；
 	// 对象存在但数值为 0 表示服务端明确报告的零。保存调用记录时，
 	// usage_status=unknown/known 由 nil 与否推导。
@@ -153,38 +173,78 @@ type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
-// chatRequest / chatResponse 是 OpenAI 兼容 chat/completions 协议的最小子集。
+// ToolFunction / ToolDef 描述 OpenAI 兼容的原生工具定义。
+type ToolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+}
+
+type ToolDef struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolCallFunction / ToolCall 描述模型返回的单个原生工具调用。
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+// AgentMessage 是多轮审查对话消息（支持 system/user/assistant/tool 与 tool_calls）。
+type AgentMessage struct {
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+}
+
+// chatRequest / chatResponse 是 OpenAI 兼容 chat/completions 协议子集。
 type chatRequest struct {
 	Model         string         `json:"model"`
-	Messages      []chatMessage  `json:"messages"`
+	Messages      []AgentMessage `json:"messages"`
+	Tools         []ToolDef      `json:"tools,omitempty"`
 	MaxTokens     int            `json:"max_tokens,omitempty"`
 	Stream        bool           `json:"stream,omitempty"`
 	StreamOptions *streamOptions `json:"stream_options,omitempty"`
 }
 
-type chatMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
 type chatResponse struct {
 	Choices []struct {
 		Message struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"`
-			Reasoning        string `json:"reasoning"`
+			Content          string     `json:"content"`
+			ReasoningContent string     `json:"reasoning_content"`
+			Reasoning        string     `json:"reasoning"`
+			ToolCalls        []ToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
 	// 指针：nil = 响应体没有 usage 对象，与对象存在但数值为 0 区分。
 	Usage *Usage `json:"usage"`
 }
 
+type streamToolCallDelta struct {
+	Index    int    `json:"index"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
 type chatStreamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"`
-			Reasoning        string `json:"reasoning"`
+			Content          string                `json:"content"`
+			ReasoningContent string                `json:"reasoning_content"`
+			Reasoning        string                `json:"reasoning"`
+			ToolCalls        []streamToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *Usage `json:"usage"`
@@ -204,14 +264,23 @@ func (c *Client) endpoint() string {
 
 // Chat 发一次非流式请求；错误要分类：网络/超时 vs HTTP 4xx/5xx（解析 error.message）
 func (c *Client) Chat(ctx context.Context, userPrompt string) (Reply, error) {
-	return c.complete(ctx, []chatMessage{{Role: "user", Content: userPrompt}}, 0)
+	return c.complete(ctx, []AgentMessage{{Role: "user", Content: userPrompt}}, nil, 0)
 }
 
 // ReviewStream 以流式发送源码审查请求：工具说明与不受信任的源码材料分列
 // system 与 user 两轮，实时回调思考与正文增量，结束返回聚合后的完整 Reply；
 // 不向模型发送 max_tokens 截断限制。
 func (c *Client) ReviewStream(ctx context.Context, instruction, materials string, onDelta func(StreamDelta)) (Reply, error) {
-	return c.completeStream(ctx, []chatMessage{{Role: "system", Content: instruction}, {Role: "user", Content: materials}}, 0, onDelta)
+	return c.ReviewMessagesStream(ctx, []AgentMessage{
+		{Role: "system", Content: instruction},
+		{Role: "user", Content: materials},
+	}, nil, onDelta)
+}
+
+// ReviewMessagesStream 以流式发送多轮源码审查对话（可选原生工具定义），
+// 保持历史前缀稳定以命中供应商 Prompt Cache，不发送 max_tokens 截断限制。
+func (c *Client) ReviewMessagesStream(ctx context.Context, messages []AgentMessage, tools []ToolDef, onDelta func(StreamDelta)) (Reply, error) {
+	return c.completeStream(ctx, messages, tools, 0, onDelta)
 }
 
 // Turn 是通用会话发给模型的一轮文本，role 只取 system/user/assistant。
@@ -223,28 +292,29 @@ type Turn struct {
 // ChatTurns 按给定顺序发送多轮文本。调用方负责组装历史与系统提示。
 // maxOutputTokens 正数限制本次输出，0 表示不设限。
 func (c *Client) ChatTurns(ctx context.Context, turns []Turn, maxOutputTokens int) (Reply, error) {
-	messages := make([]chatMessage, 0, len(turns))
+	messages := make([]AgentMessage, 0, len(turns))
 	for _, turn := range turns {
-		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
+		messages = append(messages, AgentMessage{Role: turn.Role, Content: turn.Content})
 	}
-	return c.complete(ctx, messages, maxOutputTokens)
+	return c.complete(ctx, messages, nil, maxOutputTokens)
 }
 
 // ChatTurnsStream 以流式发送多轮对话，实时回调思考与正文增量，结束返回聚合后的完整 Reply。
 func (c *Client) ChatTurnsStream(ctx context.Context, turns []Turn, onDelta func(StreamDelta)) (Reply, error) {
-	messages := make([]chatMessage, 0, len(turns))
+	messages := make([]AgentMessage, 0, len(turns))
 	for _, turn := range turns {
-		messages = append(messages, chatMessage{Role: turn.Role, Content: turn.Content})
+		messages = append(messages, AgentMessage{Role: turn.Role, Content: turn.Content})
 	}
-	return c.completeStream(ctx, messages, 0, onDelta)
+	return c.completeStream(ctx, messages, nil, 0, onDelta)
 }
 
 // postChat 构造并发送 chat/completions 请求，返回未读取的响应。
 // stream 为 true 时附加流式字段与 SSE Accept 头；响应体的关闭由调用方负责。
-func (c *Client) postChat(ctx context.Context, messages []chatMessage, maxOutputTokens int, stream bool) (*http.Response, error) {
+func (c *Client) postChat(ctx context.Context, messages []AgentMessage, tools []ToolDef, maxOutputTokens int, stream bool) (*http.Response, error) {
 	chatReq := chatRequest{
 		Model:     c.llmConfig.Model,
 		Messages:  messages,
+		Tools:     tools,
 		MaxTokens: maxOutputTokens,
 		Stream:    stream,
 	}
@@ -256,26 +326,41 @@ func (c *Client) postChat(ctx context.Context, messages []chatMessage, maxOutput
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if stream {
-		req.Header.Set("Accept", "text/event-stream")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
-	c.applyGatewayHeaders(req)
+	// 仅对明确拒绝执行的 HTTP 429 限流做短暂退避重试（绝不重试网络超时或结果未知请求）。
+	backoffs := []time.Duration{2 * time.Second, 5 * time.Second, 10 * time.Second}
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(), bytes.NewReader(payload))
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if stream {
+			req.Header.Set("Accept", "text/event-stream")
+		}
+		req.Header.Set("Authorization", "Bearer "+c.llmConfig.APIKey)
+		c.applyGatewayHeaders(req)
 
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("llm request failed (network/timeout): %w", err)
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("llm request failed (network/timeout): %w", err)
+		}
+		if resp.StatusCode != http.StatusTooManyRequests || attempt >= len(backoffs) {
+			return resp, nil
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		timer := time.NewTimer(backoffs[attempt])
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
-	return resp, nil
 }
 
-func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutputTokens int) (Reply, error) {
-	resp, err := c.postChat(ctx, messages, maxOutputTokens, false)
+func (c *Client) complete(ctx context.Context, messages []AgentMessage, tools []ToolDef, maxOutputTokens int) (Reply, error) {
+	resp, err := c.postChat(ctx, messages, tools, maxOutputTokens, false)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -292,8 +377,8 @@ func (c *Client) complete(ctx context.Context, messages []chatMessage, maxOutput
 	return parseJSONReply(body)
 }
 
-func (c *Client) completeStream(ctx context.Context, messages []chatMessage, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
-	resp, err := c.postChat(ctx, messages, maxOutputTokens, true)
+func (c *Client) completeStream(ctx context.Context, messages []AgentMessage, tools []ToolDef, maxOutputTokens int, onDelta func(StreamDelta)) (Reply, error) {
+	resp, err := c.postChat(ctx, messages, tools, maxOutputTokens, true)
 	if err != nil {
 		return Reply{}, err
 	}
@@ -332,6 +417,7 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 
 	var contentBuf strings.Builder
 	var reasoningBuf strings.Builder
+	var toolCalls []ToolCall
 	var usage *Usage
 
 	for scanner.Scan() {
@@ -348,10 +434,15 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 			continue
 		}
 		if data == "[DONE]" {
-			if contentBuf.Len() == 0 {
+			if contentBuf.Len() == 0 && len(toolCalls) == 0 {
 				return Reply{Usage: usage}, fmt.Errorf("llm stream completed without content")
 			}
-			return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), Usage: usage}, nil
+			return Reply{
+				Content:   contentBuf.String(),
+				Reasoning: reasoningBuf.String(),
+				ToolCalls: toolCalls,
+				Usage:     usage,
+			}, nil
 		}
 		var chunk chatStreamChunk
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
@@ -374,13 +465,34 @@ func readChatStream(body io.Reader, onDelta func(StreamDelta)) (Reply, error) {
 		if d.Content != "" {
 			contentBuf.WriteString(d.Content)
 		}
+		for _, tc := range d.ToolCalls {
+			idx := tc.Index
+			if idx < 0 {
+				idx = len(toolCalls)
+			}
+			for len(toolCalls) <= idx {
+				toolCalls = append(toolCalls, ToolCall{Type: "function"})
+			}
+			if tc.ID != "" {
+				toolCalls[idx].ID = tc.ID
+			}
+			if tc.Type != "" {
+				toolCalls[idx].Type = tc.Type
+			}
+			if tc.Function.Name != "" {
+				toolCalls[idx].Function.Name += tc.Function.Name
+			}
+			if tc.Function.Arguments != "" {
+				toolCalls[idx].Function.Arguments += tc.Function.Arguments
+			}
+		}
 		if onDelta != nil && (reasoning != "" || d.Content != "") {
 			onDelta(StreamDelta{Reasoning: reasoning, Content: d.Content})
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		// 保留已接收的文本：调用被中止时，调用方据此保存部分回复。
-		return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), Usage: usage},
+		return Reply{Content: contentBuf.String(), Reasoning: reasoningBuf.String(), ToolCalls: toolCalls, Usage: usage},
 			fmt.Errorf("read stream response: %w", err)
 	}
 	return Reply{Usage: usage}, fmt.Errorf("llm stream ended before completion marker: %w", io.ErrUnexpectedEOF)
@@ -416,6 +528,7 @@ func parseJSONReply(body []byte) (Reply, error) {
 	return Reply{
 		Content:   msg.Content,
 		Reasoning: reasoning,
+		ToolCalls: msg.ToolCalls,
 		Usage:     cr.Usage,
 	}, nil
 }

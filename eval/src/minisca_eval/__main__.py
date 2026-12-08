@@ -6,6 +6,7 @@ import urllib.request
 from pathlib import Path
 
 from .business_review import prepare_blind_review
+from .owasp import collect_report_docs, load_owasp_expected, render_owasp_markdown, score_owasp
 from .scorer import load_labels, render_comparison_markdown, score_report
 
 
@@ -34,6 +35,18 @@ def main(argv: list[str] | None = None) -> int:
     p_blind.add_argument("--verify", required=True, type=Path, help="独立复核组的持久化报告")
     p_blind.add_argument("--out", required=True, type=Path, help="保存评审材料和分组对照表的新目录")
 
+    p_owasp = sub.add_parser("owasp-score", help="按 OWASP Benchmark expectedresults CSV 离线计分（TPR/FPR/Youden）")
+    p_owasp.add_argument("--expected", required=True, type=Path, help="OWASP expectedresults-*.csv 文件路径")
+    p_owasp.add_argument("--report", action="append", required=True, type=Path,
+                         help="MiniSCA 导出报告 JSON 文件或包含多份报告的目录（可多次指定）")
+    p_owasp.add_argument("--group", default="minisca", help="实验组名称")
+    p_owasp.add_argument("--no-match-cwe", action="store_true", help="关闭 CWE 匹配校验（仅按文件名命中）")
+    p_owasp.add_argument("--only-confirmed-both", action="store_true", help="仅统计 Verifier 双确认（confirmed_both）候选")
+    p_owasp.add_argument("--drop-verifier-excluded", action="store_true", help="过滤 Verifier 判为 exclude 的候选")
+    p_owasp.add_argument("--cases-file", type=Path, default=None, help="可选抽样子集清单（每行一个 BenchmarkTest 名称）")
+    p_owasp.add_argument("--out-json", default="", help="输出详细 JSON（含 FP/FN 归因清单）")
+    p_owasp.add_argument("--out-md", default="", help="输出 Markdown 评分表")
+
     args = parser.parse_args(argv)
     if args.command == "score":
         return _cmd_score(args)
@@ -42,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "blind-business":
         prepare_blind_review(args.single, args.verify, args.out)
         return 0
+    if args.command == "owasp-score":
+        return _cmd_owasp_score(args)
     return 2
 
 
@@ -104,6 +119,38 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
         content = proc.stdout
     json.loads(content)
     out_path.write_text(content, encoding="utf-8")
+    return 0
+
+
+def _cmd_owasp_score(args: argparse.Namespace) -> int:
+    expected = load_owasp_expected(args.expected)
+    docs = collect_report_docs(args.report)
+    subset: set[str] | None = None
+    if args.cases_file is not None:
+        subset = {
+            line.strip()
+            for line in args.cases_file.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        }
+    result = score_owasp(
+        expected,
+        docs,
+        group=args.group,
+        match_cwe=not args.no_match_cwe,
+        only_confirmed_both=args.only_confirmed_both,
+        drop_verifier_excluded=args.drop_verifier_excluded,
+        restrict_to_cases=subset,
+    )
+    md = render_owasp_markdown(result)
+    sys.stdout.write(md)
+    if args.out_json:
+        out_p = Path(args.out_json)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.out_md:
+        md_p = Path(args.out_md)
+        md_p.parent.mkdir(parents=True, exist_ok=True)
+        md_p.write_text(md, encoding="utf-8")
     return 0
 
 

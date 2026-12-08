@@ -65,3 +65,46 @@ func TestSymbolsMultiLanguageAndAmbiguity(t *testing.T) {
 		}
 	}
 }
+
+func TestSymbolsCallersCalleesAndImplementations(t *testing.T) {
+	files := map[string]string{
+		"ThingInterface.java": "public interface ThingInterface { String doSomething(String i); }\n",
+		"Thing1.java": `public class Thing1 implements ThingInterface {
+  public String doSomething(String i) { return helper(i); }
+  private String helper(String s) { return s; }
+}
+`,
+		"Servlet.java": `public class Servlet {
+  public void doPost(String x) {
+    ThingInterface t = new Thing1();
+    t.doSomething(x);
+  }
+}
+`,
+	}
+	svc := newTestService(t, files, Scope{})
+
+	callers, err := svc.Symbols(SymbolsQuery{Symbol: "doSomething", Mode: "callers"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(callers.Items) != 1 || callers.Items[0].Enclosing != "doPost" || callers.Items[0].Path != "Servlet.java" {
+		t.Fatalf("callers 不符: %#v", callers.Items)
+	}
+
+	callees, err := svc.Symbols(SymbolsQuery{Path: "Thing1.java", Symbol: "doSomething", Mode: "callees"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(callees.Items) != 1 || callees.Items[0].Symbol != "helper" || callees.Items[0].Enclosing != "doSomething" {
+		t.Fatalf("callees 不符: %#v", callees.Items)
+	}
+
+	impls, err := svc.Symbols(SymbolsQuery{Symbol: "ThingInterface", Mode: "implementations"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(impls.Items) != 1 || impls.Items[0].Symbol != "Thing1" {
+		t.Fatalf("implementations 不符: %#v", impls.Items)
+	}
+}

@@ -13,10 +13,33 @@ class ToolDispatcher:
         return self._channel.call("tool.request", tool="tree",
                                   params={"prefix": prefix, "offset": offset, "limit": limit})
 
-    def search(self, needle: str, from_path: str = "", from_line: int = 1, limit: int = 20) -> dict:
-        return self._channel.call("tool.request", tool="search",
-                                  params={"needle": needle, "from_path": from_path,
-                                          "from_line": from_line, "limit": limit})
+    def search(
+        self,
+        needle: str,
+        from_path: str = "",
+        from_line: int = 1,
+        limit: int = 20,
+        *,
+        path: str = "",
+        regex: bool = False,
+        case_insensitive: bool = False,
+        context_lines: int = 0,
+    ) -> dict:
+        params: dict = {
+            "needle": needle,
+            "from_path": from_path,
+            "from_line": from_line,
+            "limit": limit,
+        }
+        if path:
+            params["path"] = path
+        if regex:
+            params["regex"] = True
+        if case_insensitive:
+            params["case_insensitive"] = True
+        if context_lines > 0:
+            params["context_lines"] = int(context_lines)
+        return self._channel.call("tool.request", tool="search", params=params)
 
     def read(self, path: str, start: int, end: int, *, role: str = "", work_id: str = "") -> dict:
         # role/work_id 声明读取归属（planner/worker/verifier 及其工作项），
@@ -24,6 +47,21 @@ class ToolDispatcher:
         return self._channel.call("tool.request", tool="read",
                                   params={"path": path, "start": start, "end": end},
                                   role=role, work_id=work_id)
+
+    def read_symbol(
+        self,
+        symbol: str,
+        path: str = "",
+        *,
+        include_relations: bool = True,
+        role: str = "",
+        work_id: str = "",
+    ) -> dict:
+        params: dict = {"symbol": symbol, "include_relations": bool(include_relations)}
+        if path:
+            params["path"] = path
+        return self._channel.call("tool.request", tool="read_symbol",
+                                  params=params, role=role, work_id=work_id)
 
     def symbols(self, path: str = "", symbol: str = "", mode: str = "all", limit: int = 50) -> dict:
         return self._channel.call("tool.request", tool="symbols",

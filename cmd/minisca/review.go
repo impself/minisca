@@ -42,14 +42,16 @@ func reviewRun(args []string) error {
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
 	businessFile := fs.String("business-context", "", "业务规则 JSON 文件（包含 rules 字符串数组）")
-	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）或 single（单 Agent 对照）")
+	mode := fs.String("mode", "verify", "审查模式：verify（独立复核）、arbitrate（复核+争议仲裁）或 single（单 Agent 对照）")
+	profile := fs.Bool("profile", false, "审查前自动运行业务背景分析 Agent（--mode arbitrate 时默认开启）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if fs.NArg() != 0 || !isUUIDText(*id) ||
-		(*mode != "verify" && *mode != "single") {
+		(*mode != "verify" && *mode != "arbitrate" && *mode != "single") {
 		return fmt.Errorf("%w: 需要 --task <任务编号> 且参数合法", errUsage)
 	}
+	enableProfile := *profile || *mode == "arbitrate"
 
 	var businessContext *store.BusinessContext
 	if *businessFile != "" {
@@ -69,10 +71,12 @@ func reviewRun(args []string) error {
 	}
 	// 配置了模型时不设固定单次或会话超时，仅响应中断信号；无模型时保留 10 分钟保护。
 	var llmClient *llm.Client
+	var llmCfg config.LLMConfig
 	var modelName string
-	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
-		llmClient = llm.New(llmCfg)
-		modelName = llmCfg.Model
+	if resolved, llmErr := cfg.ResolveLLM(); llmErr == nil {
+		llmCfg = resolved
+		llmClient = llm.New(resolved)
+		modelName = resolved.Model
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
@@ -88,6 +92,7 @@ func reviewRun(args []string) error {
 	}
 	defer st.Close()
 	service := &app.Service{Store: st, DataDir: "data"}
+	service.LLMConfig = llmCfg
 	service.LLM = llmClient
 	service.ModelName = modelName
 	lock, err := app.AcquireInstanceLock(ctx, service)
@@ -129,8 +134,9 @@ func reviewRun(args []string) error {
 	result, err := service.RunAgentRunWithOptions(ctx, app.DefaultPythonPath(),
 		"data/agent-work", *id, goal, tools.Scope{},
 		30*time.Second, requestTimeout, runID, app.RunOptions{
-			PipelineMode:    *mode,
-			BusinessContext: businessContext,
+			PipelineMode:          *mode,
+			BusinessContext:       businessContext,
+			EnableBusinessProfile: enableProfile,
 		})
 	if result != nil {
 		for _, line := range result.Stderr {

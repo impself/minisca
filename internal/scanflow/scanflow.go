@@ -73,12 +73,35 @@ func ExpandPlan(ctx context.Context, tx pgx.Tx, run Run, investigates []Item) er
 // 自己扣掉。复核项的 work_key 带所属调查的标识，多段调查的候选不会重名。未产生
 // 候选的调查只扣掉自己，它是最后一个上游时汇总项在此进入 ready。
 func ExpandInvestigate(ctx context.Context, tx pgx.Tx, run Run, investigateKey string, verifies [][]byte) error {
-	finalID, ready, err := bumpFinalize(ctx, tx, run, len(verifies)-1)
+	items := make([]Item, 0, len(verifies))
+	for i, payload := range verifies {
+		items = append(items, Item{Key: fmt.Sprintf("%s/V-C%d", investigateKey, i+1), Payload: payload})
+	}
+	return ExpandInvestigateWithSubtasks(ctx, tx, run, investigateKey, items, nil)
+}
+
+// ExpandInvestigateWithSubtasks 在调查完成的同一事务内创建复核项（支持单条或同文件批量）
+// 以及动态派生的子调查项（subtasks），并把汇总项前置数原子更新为
+// pending_deps + len(verifies) + len(subtasks) - 1，保证汇总等待全部复核与子任务完成。
+func ExpandInvestigateWithSubtasks(ctx context.Context, tx pgx.Tx, run Run, investigateKey string, verifies []Item, subtasks []Item) error {
+	finalID, ready, err := bumpFinalize(ctx, tx, run, len(verifies)+len(subtasks)-1)
 	if err != nil {
 		return err
 	}
-	for i, payload := range verifies {
-		id, err := insertItem(ctx, tx, run, "verify", fmt.Sprintf("%s/V-C%d", investigateKey, i+1), "ready", 0, payload)
+	for _, v := range verifies {
+		id, err := insertItem(ctx, tx, run, "verify", v.Key, "ready", 0, v.Payload)
+		if err != nil {
+			return err
+		}
+		if err := addDep(ctx, tx, run, id, finalID); err != nil {
+			return err
+		}
+		if err := enqueue(ctx, tx, run, id); err != nil {
+			return err
+		}
+	}
+	for _, sub := range subtasks {
+		id, err := insertItem(ctx, tx, run, "investigate", sub.Key, "ready", 0, sub.Payload)
 		if err != nil {
 			return err
 		}

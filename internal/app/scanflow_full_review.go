@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (s *Service) ExecuteScanFlowWork(ctx context.Context, lease scanflow.Lease,
 	case "verify":
 		return s.executeScanFlowVerify(ctx, lease, details, run, effScope, config)
 	case "finalize":
-		return s.finalizeScanFlowReview(ctx, lease, details, run, effScope)
+		return s.finalizeScanFlowReview(ctx, lease, details, run, effScope, config)
 	default:
 		return scanflow.Execution{Failure: fmt.Errorf("unknown scanflow stage %s", lease.Kind)}, nil
 	}
@@ -68,12 +69,37 @@ type scanFlowLocation struct {
 }
 
 // scanFlowVerifyPayload 是 investigate 传给 verify 的物理盲复核载荷：
-// 严禁包含 Worker 的 title/description/poc/impact/trace/verdict。
+// 严禁包含 Worker 的 title/description/poc/impact/trace/verdict，仅允许正则校验后的中立 check_focus（如 CWE-798）。
 type scanFlowVerifyPayload struct {
 	InvestigateKey   string             `json:"investigate_key"`
 	CandidateIndex   int                `json:"candidate_index"`
 	TargetLocation   scanFlowLocation   `json:"target_location"`
 	RelatedLocations []scanFlowLocation `json:"related_locations,omitempty"`
+	CheckFocus       string             `json:"check_focus,omitempty"`
+}
+
+type scanFlowBatchVerifyItem struct {
+	CandidateID      string             `json:"candidate_id"`
+	InvestigateKey   string             `json:"investigate_key"`
+	CandidateIndex   int                `json:"candidate_index"`
+	TargetLocation   scanFlowLocation   `json:"target_location"`
+	RelatedLocations []scanFlowLocation `json:"related_locations,omitempty"`
+	CheckFocus       string             `json:"check_focus,omitempty"`
+}
+
+type scanFlowBatchVerifyPayload struct {
+	Batch    bool                      `json:"batch"`
+	FilePath string                    `json:"file_path"`
+	Items    []scanFlowBatchVerifyItem `json:"items"`
+}
+
+type scanFlowSpawnedSubtask struct {
+	Title        string         `json:"title"`
+	OpenQuestion string         `json:"open_question"`
+	TargetPaths  []string       `json:"target_paths,omitempty"`
+	Scope        map[string]any `json:"scope,omitempty"`
+	ParentWorkID string         `json:"parent_work_id,omitempty"`
+	Depth        int            `json:"depth"`
 }
 
 type scanFlowVerifierVerdict struct {
@@ -83,11 +109,24 @@ type scanFlowVerifierVerdict struct {
 }
 
 type scanFlowVerifyResult struct {
-	InvestigateKey string                   `json:"investigate_key"`
-	CandidateIndex int                      `json:"candidate_index"`
+	Batch          bool                     `json:"batch,omitempty"`
+	InvestigateKey string                   `json:"investigate_key,omitempty"`
+	CandidateIndex int                      `json:"candidate_index,omitempty"`
 	WorkKey        string                   `json:"work_key"`
 	Verdict        *scanFlowVerifierVerdict `json:"verdict,omitempty"`
+	Items          []scanFlowVerifyResult   `json:"items,omitempty"`
 	StopReason     string                   `json:"stop_reason"`
+}
+
+var scanFlowCWERegex = regexp.MustCompile(`(?i)\bCWE-(\d{1,5})\b`)
+
+func extractNeutralCheckFocus(cwe, title string) string {
+	for _, raw := range []string{cwe, title} {
+		if m := scanFlowCWERegex.FindStringSubmatch(raw); len(m) == 2 {
+			return "CWE-" + m[1]
+		}
+	}
+	return ""
 }
 
 type workStageGateway struct {
@@ -161,8 +200,18 @@ func (s *Service) runStagePython(
 
 	executorID := newExecutorID()
 	gw := &workStageGateway{service: s, lease: lease, gate: modelgate.New(s.Store.Pool())}
-	workKeyJSON, _ := json.Marshal(lease.WorkKey)
+	evidenceWorkKey := lease.WorkKey
+	if mode == "stage_arbitrate" && len(stagePayload) > 0 {
+		var meta struct {
+			WorkID string `json:"work_id"`
+		}
+		if json.Unmarshal(stagePayload, &meta) == nil && meta.WorkID != "" {
+			evidenceWorkKey = meta.WorkID
+		}
+	}
+	workKeyJSON, _ := json.Marshal(evidenceWorkKey)
 	verifierRoleJSON, _ := json.Marshal("verifier")
+	arbiterRoleJSON, _ := json.Marshal("arbiter")
 
 	host, err := workerhost.Start(ctx, cfg, executorID, lease.Run.ScanID, lease.SnapshotDigest, mode, run.ComposedGoal, lease.Run.RunID,
 		func(msg map[string]jsonv1.RawMessage) map[string]any {
@@ -171,6 +220,8 @@ func (s *Service) runStagePython(
 				msg["work_id"] = workKeyJSON
 				if mode == "stage_verify" {
 					msg["role"] = verifierRoleJSON
+				} else if mode == "stage_arbitrate" {
+					msg["role"] = arbiterRoleJSON
 				}
 				return s.handleToolRequest(ctx, source, lease.SnapshotDigest, lease.Run.RunID, nil, msg)
 			case "model.request":
@@ -229,7 +280,9 @@ func (s *Service) executeScanFlowPlan(
 	effScope tools.Scope,
 	config workerhost.Config,
 ) (scanflow.Execution, error) {
-	ev, err := s.runStagePython(ctx, lease, details, run, effScope, config, "stage_plan", nil)
+	planCfg := config
+	planCfg.EnableBusinessProfile = true
+	ev, err := s.runStagePython(ctx, lease, details, run, effScope, planCfg, "stage_plan", nil)
 	if err != nil {
 		return scanflow.Execution{Failure: err}, nil
 	}
@@ -252,17 +305,28 @@ func (s *Service) executeScanFlowPlan(
 			"open_question": cmp.Or(run.ComposedGoal, "全面排查当前快照中的关键安全缺陷与跨文件保护缺失"),
 		}}
 	}
+	var businessProfile any
+	if rawBP := ev["business_profile"]; len(rawBP) > 0 && string(rawBP) != "null" {
+		_ = json.Unmarshal(rawBP, &businessProfile)
+	}
 	items := make([]scanflow.Item, 0, len(handoffs))
 	for i, h := range handoffs {
 		key := fmt.Sprintf("I%d", i+1)
 		h["work_id"] = key
+		if businessProfile != nil {
+			h["business_profile"] = businessProfile
+		}
 		payload, err := json.Marshal(h)
 		if err != nil {
 			return scanflow.Execution{}, err
 		}
 		items = append(items, scanflow.Item{Key: key, Payload: payload})
 	}
-	result, err := json.Marshal(map[string]any{"investigations": len(items), "handoffs": handoffs})
+	planOut := map[string]any{"investigations": len(items), "handoffs": handoffs}
+	if businessProfile != nil {
+		planOut["business_profile"] = businessProfile
+	}
+	result, err := json.Marshal(planOut)
 	if err != nil {
 		return scanflow.Execution{}, err
 	}
@@ -288,8 +352,9 @@ func (s *Service) executeScanFlowInvestigate(
 	}
 	reportRaw := ev["report"]
 	var parsed struct {
-		StopReason string          `json:"stop_reason"`
-		Candidates []reportFinding `json:"candidates"`
+		StopReason      string          `json:"stop_reason"`
+		Candidates      []reportFinding `json:"candidates"`
+		BusinessProfile any             `json:"business_profile"`
 	}
 	if err := json.Unmarshal(reportRaw, &parsed); err != nil {
 		return scanflow.Execution{Failure: fmt.Errorf("decode investigate report: %w", err)}, nil
@@ -298,7 +363,15 @@ func (s *Service) executeScanFlowInvestigate(
 		return scanflow.Execution{Failure: fmt.Errorf("investigate %s did not conclude: %s", lease.WorkKey, parsed.StopReason)}, nil
 	}
 
-	verifies := make([][]byte, 0, len(parsed.Candidates))
+	// 同文件 >= 2 条候选按每批最多 6 条打包为同文件批量盲审项（VB-n），单候选文件保持独立复核项（V-Cn）。
+	type indexedCand struct {
+		idx     int
+		target  scanFlowLocation
+		related []scanFlowLocation
+		focus   string
+	}
+	var pathOrder []string
+	byPath := make(map[string][]indexedCand)
 	for idx, cand := range parsed.Candidates {
 		target := cand.Location
 		if target.Path == "" && len(cand.Refs) > 0 {
@@ -310,24 +383,118 @@ func (s *Service) executeScanFlowInvestigate(
 		if target.End < target.Start {
 			target.End = target.Start
 		}
-		vp := scanFlowVerifyPayload{
-			InvestigateKey: lease.WorkKey,
-			CandidateIndex: idx,
-			TargetLocation: scanFlowLocation{Path: target.Path, Start: target.Start, End: target.End},
+		loc := scanFlowLocation{Path: target.Path, Start: target.Start, End: target.End}
+		entry := indexedCand{
+			idx:     idx,
+			target:  loc,
+			related: collectRelatedLocations(cand, loc),
+			focus:   extractNeutralCheckFocus(cand.CWE, cand.Title),
 		}
-		if run.BusinessContext != nil {
-			vp.RelatedLocations = collectRelatedLocations(cand, vp.TargetLocation)
+		if _, seen := byPath[loc.Path]; !seen {
+			pathOrder = append(pathOrder, loc.Path)
 		}
-		b, err := json.Marshal(vp)
-		if err != nil {
-			return scanflow.Execution{}, err
-		}
-		verifies = append(verifies, b)
+		byPath[loc.Path] = append(byPath[loc.Path], entry)
 	}
+
+	verifyItems := make([]scanflow.Item, 0, len(parsed.Candidates))
+	batchSeq := 0
+	for _, fpath := range pathOrder {
+		group := byPath[fpath]
+		if fpath != "" && len(group) >= 2 {
+			for off := 0; off < len(group); off += 6 {
+				end := min(off+6, len(group))
+				chunk := group[off:end]
+				batchSeq++
+				items := make([]scanFlowBatchVerifyItem, 0, len(chunk))
+				for _, entry := range chunk {
+					items = append(items, scanFlowBatchVerifyItem{
+						CandidateID:      fmt.Sprintf("C%d", entry.idx+1),
+						InvestigateKey:   lease.WorkKey,
+						CandidateIndex:   entry.idx,
+						TargetLocation:   entry.target,
+						RelatedLocations: entry.related,
+						CheckFocus:       entry.focus,
+					})
+				}
+				bp := scanFlowBatchVerifyPayload{
+					Batch:    true,
+					FilePath: fpath,
+					Items:    items,
+				}
+				b, err := json.Marshal(bp)
+				if err != nil {
+					return scanflow.Execution{}, err
+				}
+				verifyItems = append(verifyItems, scanflow.Item{
+					Key:     fmt.Sprintf("%s/VB-%d", lease.WorkKey, batchSeq),
+					Payload: b,
+				})
+			}
+			continue
+		}
+		for _, entry := range group {
+			vp := scanFlowVerifyPayload{
+				InvestigateKey:   lease.WorkKey,
+				CandidateIndex:   entry.idx,
+				TargetLocation:   entry.target,
+				RelatedLocations: entry.related,
+				CheckFocus:       entry.focus,
+			}
+			b, err := json.Marshal(vp)
+			if err != nil {
+				return scanflow.Execution{}, err
+			}
+			verifyItems = append(verifyItems, scanflow.Item{
+				Key:     fmt.Sprintf("%s/V-C%d", lease.WorkKey, entry.idx+1),
+				Payload: b,
+			})
+		}
+	}
+
+	// 动态子任务：仅当父调查深度为 0 且 Python 返回合法 spawned_subtasks 时原子创建子 investigate 工作项（最多 3 条）。
+	var parentMeta struct {
+		Depth int `json:"depth"`
+	}
+	_ = json.Unmarshal(lease.Payload, &parentMeta)
+	var subtaskItems []scanflow.Item
+	if parentMeta.Depth == 0 && len(ev["spawned_subtasks"]) > 0 && string(ev["spawned_subtasks"]) != "null" {
+		var rawSubs []scanFlowSpawnedSubtask
+		if json.Unmarshal(ev["spawned_subtasks"], &rawSubs) == nil {
+			for i, sub := range rawSubs {
+				if i >= 3 || strings.TrimSpace(sub.Title) == "" {
+					continue
+				}
+				subKey := fmt.Sprintf("%s/S%d", lease.WorkKey, i+1)
+				subPayload := map[string]any{
+					"run_id":         lease.Run.RunID,
+					"work_id":        subKey,
+					"parent_work_id": lease.WorkKey,
+					"snapshot_id":    lease.SnapshotDigest,
+					"depth":          1,
+					"title":          sub.Title,
+					"open_question":  cmp.Or(strings.TrimSpace(sub.OpenQuestion), strings.TrimSpace(sub.Title)),
+				}
+				if len(sub.Scope) > 0 {
+					subPayload["scope"] = sub.Scope
+				} else if len(sub.TargetPaths) > 0 {
+					subPayload["scope"] = map[string]any{"focus_files": sub.TargetPaths}
+				}
+				if parsed.BusinessProfile != nil {
+					subPayload["business_profile"] = parsed.BusinessProfile
+				}
+				b, err := json.Marshal(subPayload)
+				if err != nil {
+					return scanflow.Execution{}, err
+				}
+				subtaskItems = append(subtaskItems, scanflow.Item{Key: subKey, Payload: b})
+			}
+		}
+	}
+
 	return scanflow.Execution{
 		Result: reportRaw,
 		Next: func(ctx context.Context, tx pgx.Tx) error {
-			return scanflow.ExpandInvestigate(ctx, tx, lease.Run, lease.WorkKey, verifies)
+			return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, lease.Run, lease.WorkKey, verifyItems, subtaskItems)
 		},
 	}, nil
 }
@@ -372,6 +539,11 @@ func (s *Service) executeScanFlowVerify(
 	effScope tools.Scope,
 	config workerhost.Config,
 ) (scanflow.Execution, error) {
+	var batchProbe scanFlowBatchVerifyPayload
+	if json.Unmarshal(lease.Payload, &batchProbe) == nil && batchProbe.Batch && batchProbe.FilePath != "" && len(batchProbe.Items) > 0 {
+		return s.executeScanFlowBatchVerify(ctx, lease, details, run, effScope, config, batchProbe)
+	}
+
 	var vp scanFlowVerifyPayload
 	if err := json.Unmarshal(lease.Payload, &vp); err != nil || vp.TargetLocation.Path == "" {
 		return scanflow.Execution{Failure: errors.New("invalid verify stage payload")}, nil
@@ -386,6 +558,9 @@ func (s *Service) executeScanFlowVerify(
 		"target_location":   vp.TargetLocation,
 		"related_locations": vp.RelatedLocations,
 		"open_question":     neutralQ,
+	}
+	if vp.CheckFocus != "" {
+		blind["check_focus"] = vp.CheckFocus
 	}
 	if run.BusinessContext != nil {
 		blind["business_rules"] = run.BusinessContext.Rules
@@ -426,6 +601,87 @@ func (s *Service) executeScanFlowVerify(
 	}, nil
 }
 
+func (s *Service) executeScanFlowBatchVerify(
+	ctx context.Context,
+	lease scanflow.Lease,
+	details TaskDetails,
+	run store.Run,
+	effScope tools.Scope,
+	config workerhost.Config,
+	bp scanFlowBatchVerifyPayload,
+) (scanflow.Execution, error) {
+	stageItems := make([]map[string]any, 0, len(bp.Items))
+	for _, it := range bp.Items {
+		item := map[string]any{
+			"candidate_id":      it.CandidateID,
+			"target_location":   it.TargetLocation,
+			"related_locations": it.RelatedLocations,
+		}
+		if it.CheckFocus != "" {
+			item["check_focus"] = it.CheckFocus
+		}
+		stageItems = append(stageItems, item)
+	}
+	stagePayload := map[string]any{
+		"work_id":         lease.WorkKey,
+		"snapshot_id":     lease.SnapshotDigest,
+		"file_path":       bp.FilePath,
+		"goal":            cmp.Or(run.ComposedGoal, "通用源码安全复核"),
+		"scope":           map[string]any{"analyze": effScope.Analyze, "deny_read": effScope.DenyRead},
+		"preload_targets": true,
+		"items":           stageItems,
+	}
+	if run.BusinessContext != nil {
+		stagePayload["business_rules"] = run.BusinessContext.Rules
+	}
+	rawPayload, err := json.Marshal(stagePayload)
+	if err != nil {
+		return scanflow.Execution{}, err
+	}
+	ev, err := s.runStagePython(ctx, lease, details, run, effScope, config, "stage_verify", rawPayload)
+	if err != nil {
+		return scanflow.Execution{Failure: err}, nil
+	}
+	verdictMap := make(map[string]scanFlowVerifierVerdict)
+	if len(ev["verdicts"]) > 0 && string(ev["verdicts"]) != "null" {
+		if err := json.Unmarshal(ev["verdicts"], &verdictMap); err != nil {
+			return scanflow.Execution{Failure: fmt.Errorf("decode batch verifier verdicts: %w", err)}, nil
+		}
+	}
+	stopReason := rawString(ev, "stop_reason")
+	outItems := make([]scanFlowVerifyResult, 0, len(bp.Items))
+	for _, it := range bp.Items {
+		var vPtr *scanFlowVerifierVerdict
+		if v, ok := verdictMap[it.CandidateID]; ok {
+			vCopy := v
+			vPtr = &vCopy
+		}
+		outItems = append(outItems, scanFlowVerifyResult{
+			InvestigateKey: it.InvestigateKey,
+			CandidateIndex: it.CandidateIndex,
+			WorkKey:        lease.WorkKey,
+			Verdict:        vPtr,
+			StopReason:     stopReason,
+		})
+	}
+	res := scanFlowVerifyResult{
+		Batch:      true,
+		WorkKey:    lease.WorkKey,
+		Items:      outItems,
+		StopReason: stopReason,
+	}
+	resRaw, err := json.Marshal(res)
+	if err != nil {
+		return scanflow.Execution{}, err
+	}
+	return scanflow.Execution{
+		Result: resRaw,
+		Next: func(ctx context.Context, tx pgx.Tx) error {
+			return scanflow.ReleaseFinalize(ctx, tx, lease.Run)
+		},
+	}, nil
+}
+
 // finishRunCompleted 以 completed 终态保存报告，供 finalize 阶段的 Next 闭包使用。
 func finishRunCompleted(runID string, result []byte) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
@@ -440,6 +696,7 @@ func (s *Service) finalizeScanFlowReview(
 	details TaskDetails,
 	run store.Run,
 	effScope tools.Scope,
+	config workerhost.Config,
 ) (scanflow.Execution, error) {
 	upstream, err := s.Store.UpstreamResults(ctx, lease.WorkID)
 	if err != nil {
@@ -452,6 +709,7 @@ func (s *Service) finalizeScanFlowReview(
 	}
 	var investigates []invDoc
 	verdicts := make(map[string]scanFlowVerifyResult)
+	var businessProfile any
 	for _, row := range upstream {
 		switch row.Kind {
 		case "investigate":
@@ -461,7 +719,27 @@ func (s *Service) finalizeScanFlowReview(
 			if err := json.Unmarshal(row.Data, &vr); err != nil {
 				return scanflow.Execution{Failure: fmt.Errorf("decode verify %s: %w", row.Key, err)}, nil
 			}
-			verdicts[fmt.Sprintf("%s#%d", vr.InvestigateKey, vr.CandidateIndex)] = vr
+			if vr.Batch && len(vr.Items) > 0 {
+				for _, item := range vr.Items {
+					if item.WorkKey == "" {
+						item.WorkKey = vr.WorkKey
+					}
+					verdicts[fmt.Sprintf("%s#%d", item.InvestigateKey, item.CandidateIndex)] = item
+				}
+			} else {
+				verdicts[fmt.Sprintf("%s#%d", vr.InvestigateKey, vr.CandidateIndex)] = vr
+			}
+		}
+	}
+	for _, inv := range investigates {
+		if businessProfile != nil {
+			break
+		}
+		var doc struct {
+			BusinessProfile any `json:"business_profile"`
+		}
+		if json.Unmarshal(inv.raw, &doc) == nil && doc.BusinessProfile != nil {
+			businessProfile = doc.BusinessProfile
 		}
 	}
 
@@ -497,6 +775,9 @@ func (s *Service) finalizeScanFlowReview(
 		for idx, c := range partial.Candidates {
 			vr, hasV := verdicts[fmt.Sprintf("%s#%d", inv.workKey, idx)]
 			c["verification_review"] = buildVerificationReview(hasV, vr)
+			if _, hasSrc := c["source_work_id"]; !hasSrc {
+				c["source_work_id"] = inv.workKey
+			}
 			dedupKey := findingDedupKey(c)
 			if _, exists := seenCand[dedupKey]; exists {
 				continue
@@ -522,6 +803,10 @@ func (s *Service) finalizeScanFlowReview(
 		}
 	}
 
+	if config.PythonPath != "" {
+		candidates, excluded, openItems = s.arbitrateDisputedCandidates(ctx, lease, details, run, effScope, config, candidates, excluded, openItems)
+	}
+
 	mergedObj := map[string]any{
 		"format_version": "2",
 		"stop_reason":    "model_concluded",
@@ -532,6 +817,9 @@ func (s *Service) finalizeScanFlowReview(
 		"coverage": map[string]any{
 			"note": strings.Join(notes, "；"),
 		},
+	}
+	if businessProfile != nil {
+		mergedObj["business_profile"] = businessProfile
 	}
 	mergedRaw, err := json.Marshal(mergedObj)
 	if err != nil {
@@ -590,6 +878,132 @@ func (s *Service) finalizeScanFlowReview(
 		Result: finalRaw,
 		Next:   finishRunCompleted(lease.Run.RunID, finalRaw),
 	}, nil
+}
+
+var missingExternalHints = []string{
+	"快照外", "不在快照", "快照内无法", "快照无", "未提供外部",
+	"外部配置", "部署配置", "运行环境", "out of snapshot", "deployment config",
+}
+
+func isMissingExternalEvidence(vr map[string]any) bool {
+	if fmt.Sprint(vr["verifier_verdict"]) != "insufficient" {
+		return false
+	}
+	reason := strings.ToLower(fmt.Sprint(vr["reason"]))
+	for _, tok := range missingExternalHints {
+		if strings.Contains(reason, tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// arbitrateDisputedCandidates 在 ScanFlow 汇总前对存在分歧的候选按需触发聚焦仲裁：
+// uphold 升级为 arbitrated_confirmed，reject 移出 candidates 转入 excluded 保留反证，
+// 缺失快照外配置导致的 insufficient 跳过仲裁并记入 open_items，
+// uncertain 或调用失败则保持原 disputed 状态，不阻断整次报告汇总。
+func (s *Service) arbitrateDisputedCandidates(
+	ctx context.Context,
+	lease scanflow.Lease,
+	details TaskDetails,
+	run store.Run,
+	effScope tools.Scope,
+	config workerhost.Config,
+	candidates []map[string]any,
+	excluded []map[string]any,
+	openItems []map[string]any,
+) ([]map[string]any, []map[string]any, []map[string]any) {
+	kept := make([]map[string]any, 0, len(candidates))
+	for idx, cand := range candidates {
+		vr, _ := cand["verification_review"].(map[string]any)
+		if vr == nil || vr["status"] != "disputed" {
+			kept = append(kept, cand)
+			continue
+		}
+		if isMissingExternalEvidence(vr) {
+			vr["arbiter_verdict"] = "skipped_missing_external_config"
+			vr["arbiter_reason"] = "复核已明确指出缺少快照外配置/运行环境信息，无需追加仲裁"
+			openItems = append(openItems, map[string]any{
+				"kind":   "open",
+				"detail": fmt.Sprintf("候选「%v」缺少快照外配置/运行环境依据（%v），已跳过仲裁并保留待核查", cand["title"], vr["reason"]),
+			})
+			kept = append(kept, cand)
+			continue
+		}
+		loc, _ := cand["location"].(map[string]any)
+		if loc == nil {
+			kept = append(kept, cand)
+			continue
+		}
+		arbWorkKey := fmt.Sprintf("%s/A-%d", lease.WorkKey, idx+1)
+		arbPayload := map[string]any{
+			"work_id":         arbWorkKey,
+			"snapshot_id":     lease.SnapshotDigest,
+			"goal":            cmp.Or(run.ComposedGoal, "安全审计争议仲裁"),
+			"scope":           map[string]any{"analyze": effScope.Analyze, "deny_read": effScope.DenyRead},
+			"target_location": loc,
+			"worker_claim": map[string]any{
+				"title":       cand["title"],
+				"cwe":         cand["cwe"],
+				"description": cand["description"],
+				"trace":       cand["trace"],
+			},
+			"verifier_dissent": map[string]any{
+				"verdict": vr["verifier_verdict"],
+				"reason":  vr["reason"],
+			},
+		}
+		if run.BusinessContext != nil {
+			arbPayload["business_rules"] = run.BusinessContext.Rules
+		}
+		payloadRaw, err := json.Marshal(arbPayload)
+		if err != nil {
+			kept = append(kept, cand)
+			continue
+		}
+		ev, err := s.runStagePython(ctx, lease, details, run, effScope, config, "stage_arbitrate", payloadRaw)
+		if err != nil || len(ev["arbitration"]) == 0 || string(ev["arbitration"]) == "null" {
+			kept = append(kept, cand)
+			continue
+		}
+		var arb scanFlowVerifierVerdict
+		if err := json.Unmarshal(ev["arbitration"], &arb); err != nil {
+			kept = append(kept, cand)
+			continue
+		}
+		switch arb.Decision {
+		case "uphold":
+			vr["status"] = "arbitrated_confirmed"
+			vr["arbiter_verdict"] = "uphold"
+			vr["arbiter_work_id"] = arbWorkKey
+			vr["arbiter_reason"] = arb.Reason
+			vr["arbiter_refs"] = arb.Refs
+			kept = append(kept, cand)
+		case "reject":
+			refs, _ := cand["refs"].([]any)
+			for _, ref := range arb.Refs {
+				refs = append(refs, map[string]any{
+					"path": ref.Path, "start": ref.Start, "end": ref.End, "evidence_id": ref.EvidenceID,
+				})
+			}
+			excl := map[string]any{
+				"title":  cand["title"],
+				"reason": "争议仲裁排除：" + arb.Reason,
+				"refs":   refs,
+			}
+			if ruleIDs, ok := cand["rule_ids"]; ok {
+				excl["rule_ids"] = ruleIDs
+			}
+			excluded = append(excluded, excl)
+		default:
+			vr["arbiter_verdict"] = "uncertain"
+			vr["arbiter_work_id"] = arbWorkKey
+			vr["arbiter_reason"] = arb.Reason
+			vr["arbiter_refs"] = arb.Refs
+			kept = append(kept, cand)
+		}
+	}
+	return kept, excluded, openItems
 }
 
 func buildVerificationReview(has bool, vr scanFlowVerifyResult) map[string]any {

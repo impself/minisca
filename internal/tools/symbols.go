@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -24,7 +25,8 @@ const (
 	MaxSymbolsLimit     = 200
 )
 
-// SymbolsQuery 描述结构导航查询条件。Mode 可选 all / definitions / references。
+// SymbolsQuery 描述结构导航查询条件。
+// Mode 可选 all / definitions / references / callers / callees / implementations。
 type SymbolsQuery struct {
 	Path   string
 	Symbol string
@@ -34,14 +36,16 @@ type SymbolsQuery struct {
 
 // SymbolItem 是单条定义或调用引用位置。Start/End 为 1-based 行号。
 type SymbolItem struct {
-	Path     string `json:"path"`
-	Language string `json:"language"`
-	Symbol   string `json:"symbol"`
-	Kind     string `json:"kind"`
-	Role     string `json:"role"`
-	Start    int    `json:"start"`
-	End      int    `json:"end"`
-	Snippet  string `json:"snippet"`
+	Path       string   `json:"path"`
+	Language   string   `json:"language"`
+	Symbol     string   `json:"symbol"`
+	Kind       string   `json:"kind"`
+	Role       string   `json:"role"`
+	Enclosing  string   `json:"enclosing,omitempty"`
+	SuperTypes []string `json:"super_types,omitempty"`
+	Start      int      `json:"start"`
+	End        int      `json:"end"`
+	Snippet    string   `json:"snippet"`
 }
 
 // SymbolsResult 是结构导航查询结果。结构查询不记入已读覆盖，须经 Read 取证。
@@ -74,7 +78,8 @@ func (s *Service) Symbols(q SymbolsQuery) (SymbolsResult, error) {
 	if mode == "" {
 		mode = "all"
 	}
-	if mode != "all" && mode != "definitions" && mode != "references" {
+	if mode != "all" && mode != "definitions" && mode != "references" &&
+		mode != "callers" && mode != "callees" && mode != "implementations" {
 		return SymbolsResult{}, fmt.Errorf("symbols: unsupported mode %q", mode)
 	}
 	limit := q.Limit
@@ -188,13 +193,18 @@ func (s *Service) resolveTargetFiles(filterPath string) ([]workspace.FileEntry, 
 }
 
 func symbolMatches(item SymbolItem, mode, wantSymbol string) bool {
-	if mode == "definitions" && item.Role != "definition" {
-		return false
+	switch mode {
+	case "definitions":
+		return item.Role == "definition" && (wantSymbol == "" || item.Symbol == wantSymbol)
+	case "references", "callers":
+		return item.Role == "reference" && (wantSymbol == "" || item.Symbol == wantSymbol)
+	case "callees":
+		return item.Role == "reference" && wantSymbol != "" && item.Enclosing == wantSymbol
+	case "implementations":
+		return item.Role == "definition" && wantSymbol != "" && slices.Contains(item.SuperTypes, wantSymbol)
+	default:
+		return wantSymbol == "" || item.Symbol == wantSymbol
 	}
-	if mode == "references" && item.Role != "reference" {
-		return false
-	}
-	return wantSymbol == "" || item.Symbol == wantSymbol
 }
 
 func extractFileSymbolsWithParser(parser *sitter.Parser, path string, spec langSpec, src []byte) []SymbolItem {
@@ -206,13 +216,14 @@ func extractFileSymbolsWithParser(parser *sitter.Parser, path string, spec langS
 
 	lines := bytes.Split(bytes.TrimSuffix(src, []byte("\n")), []byte("\n"))
 	var items []SymbolItem
-	walkAST(tree.RootNode(), func(node *sitter.Node) {
+	walkASTScoped(tree.RootNode(), spec.name, src, "", func(node *sitter.Node, enclosing string) {
 		item, ok := classifyNode(spec.name, node, src)
 		if !ok {
 			return
 		}
 		item.Path = path
 		item.Language = spec.name
+		item.Enclosing = enclosing
 		item.Start = int(node.StartPosition().Row) + 1
 		item.End = int(node.EndPosition().Row) + 1
 		if item.Start >= 1 && item.Start <= len(lines) {
@@ -222,6 +233,60 @@ func extractFileSymbolsWithParser(parser *sitter.Parser, path string, spec langS
 		items = append(items, item)
 	})
 	return items
+}
+
+func walkASTScoped(node *sitter.Node, lang string, src []byte, enclosing string, visit func(*sitter.Node, string)) {
+	if node == nil {
+		return
+	}
+	visit(node, enclosing)
+	nextEnclosing := enclosing
+	if fn := enclosingCallableName(lang, node, src); fn != "" {
+		nextEnclosing = fn
+	}
+	count := node.ChildCount()
+	for i := uint(0); i < count; i++ {
+		walkASTScoped(node.Child(i), lang, src, nextEnclosing, visit)
+	}
+}
+
+func enclosingCallableName(lang string, node *sitter.Node, src []byte) string {
+	kind := node.Kind()
+	switch lang {
+	case "go":
+		if kind == "function_declaration" || kind == "method_declaration" {
+			if item, ok := fieldSymbol(node, "name", kind, "definition", src); ok {
+				return item.Symbol
+			}
+		}
+	case "python":
+		if kind == "function_definition" {
+			if item, ok := fieldSymbol(node, "name", kind, "definition", src); ok {
+				return item.Symbol
+			}
+		}
+	case "java":
+		if kind == "method_declaration" || kind == "constructor_declaration" {
+			if item, ok := fieldSymbol(node, "name", kind, "definition", src); ok {
+				return item.Symbol
+			}
+		}
+	case "typescript", "tsx":
+		if kind == "function_declaration" || kind == "method_definition" {
+			if item, ok := fieldSymbol(node, "name", kind, "definition", src); ok {
+				return item.Symbol
+			}
+		}
+		if kind == "variable_declarator" {
+			val := node.ChildByFieldName("value")
+			if val != nil && (val.Kind() == "arrow_function" || val.Kind() == "function_expression") {
+				if item, ok := fieldSymbol(node, "name", kind, "definition", src); ok {
+					return item.Symbol
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func walkAST(node *sitter.Node, visit func(*sitter.Node)) {
@@ -247,15 +312,26 @@ func classifyNode(lang string, node *sitter.Node, src []byte) (SymbolItem, bool)
 		}
 	case "python":
 		switch kind {
-		case "function_definition", "class_definition":
+		case "function_definition":
 			return fieldSymbol(node, "name", kind, "definition", src)
+		case "class_definition":
+			item, ok := fieldSymbol(node, "name", kind, "definition", src)
+			if ok {
+				item.SuperTypes = extractSuperTypes(lang, node, src)
+			}
+			return item, ok
 		case "call":
 			return callTargetSymbol(node, "function", kind, src)
 		}
 	case "java":
 		switch kind {
-		case "class_declaration", "interface_declaration", "enum_declaration",
-			"record_declaration", "method_declaration", "constructor_declaration":
+		case "class_declaration", "interface_declaration", "record_declaration":
+			item, ok := fieldSymbol(node, "name", kind, "definition", src)
+			if ok {
+				item.SuperTypes = extractSuperTypes(lang, node, src)
+			}
+			return item, ok
+		case "enum_declaration", "method_declaration", "constructor_declaration":
 			return fieldSymbol(node, "name", kind, "definition", src)
 		case "method_invocation":
 			return fieldSymbol(node, "name", kind, "reference", src)
@@ -264,7 +340,13 @@ func classifyNode(lang string, node *sitter.Node, src []byte) (SymbolItem, bool)
 		}
 	case "typescript", "tsx":
 		switch kind {
-		case "function_declaration", "class_declaration", "interface_declaration",
+		case "class_declaration":
+			item, ok := fieldSymbol(node, "name", kind, "definition", src)
+			if ok {
+				item.SuperTypes = extractSuperTypes(lang, node, src)
+			}
+			return item, ok
+		case "function_declaration", "interface_declaration",
 			"type_alias_declaration", "method_definition":
 			return fieldSymbol(node, "name", kind, "definition", src)
 		case "variable_declarator":
@@ -279,6 +361,68 @@ func classifyNode(lang string, node *sitter.Node, src []byte) (SymbolItem, bool)
 		}
 	}
 	return SymbolItem{}, false
+}
+
+func extractSuperTypes(lang string, node *sitter.Node, src []byte) []string {
+	var out []string
+	add := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if idx := strings.IndexByte(raw, '<'); idx > 0 {
+			raw = raw[:idx]
+		}
+		if dot := strings.LastIndexByte(raw, '.'); dot >= 0 && dot+1 < len(raw) {
+			raw = raw[dot+1:]
+		}
+		if raw != "" && !slices.Contains(out, raw) {
+			out = append(out, raw)
+		}
+	}
+	switch lang {
+	case "java":
+		for _, field := range []string{"superclass", "interfaces"} {
+			sub := node.ChildByFieldName(field)
+			if sub == nil {
+				continue
+			}
+			walkAST(sub, func(n *sitter.Node) {
+				if n.Kind() == "type_identifier" {
+					add(n.Utf8Text(src))
+				}
+			})
+		}
+		// 部分 tree-sitter-java 版本把 superclass/interfaces 作为匿名命名子节点而非字段。
+		for i := range node.NamedChildCount() {
+			ch := node.NamedChild(i)
+			if ch.Kind() == "superclass" || ch.Kind() == "super_interfaces" || ch.Kind() == "extends_interfaces" {
+				walkAST(ch, func(n *sitter.Node) {
+					if n.Kind() == "type_identifier" {
+						add(n.Utf8Text(src))
+					}
+				})
+			}
+		}
+	case "python":
+		if supers := node.ChildByFieldName("superclasses"); supers != nil {
+			for i := range supers.NamedChildCount() {
+				ch := supers.NamedChild(i)
+				if ch.Kind() == "identifier" || ch.Kind() == "attribute" {
+					add(ch.Utf8Text(src))
+				}
+			}
+		}
+	case "typescript", "tsx":
+		for i := range node.NamedChildCount() {
+			ch := node.NamedChild(i)
+			if ch.Kind() == "class_heritage" {
+				walkAST(ch, func(n *sitter.Node) {
+					if n.Kind() == "identifier" || n.Kind() == "type_identifier" {
+						add(n.Utf8Text(src))
+					}
+				})
+			}
+		}
+	}
+	return out
 }
 
 func fieldSymbol(node *sitter.Node, field, kind, role string, src []byte) (SymbolItem, bool) {

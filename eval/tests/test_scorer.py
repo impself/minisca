@@ -385,3 +385,23 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(s["precision_ratio"], "1/1")
         self.assertEqual(s["recall_ratio"], "1/1")
         self.assertEqual(s["confirmed_over_submitted"], "100.0%")
+
+    def test_single_candidate_cannot_double_credit_two_overlapping_must_labels(self):
+        # 同一文件第 30-53 行与第 45-53 行存在两个不同根因的必报问题；
+        # 报告只提交了 1 条候选时，召回必须记为 1/2，不能同时吃掉两条标签。
+        labels = load_labels({"labels": [
+            {"id": "M-CWE798", "path": "user_model.py", "start": 30, "end": 53, "category": "must_report", "note": "CWE-798 hardcoded key"},
+            {"id": "M-CWE285", "path": "user_model.py", "start": 45, "end": 53, "category": "must_report", "note": "CWE-285 auth bypass"},
+        ]})
+        doc = {"run": {"id": "r-overlap", "status": "completed", "report": {
+            "stop_reason": "model_concluded",
+            "candidates": [{
+                "title": "CWE-798 hardcoded key",
+                "cwe": "CWE-798",
+                "location": {"path": "user_model.py", "start": 30, "end": 53},
+            }],
+            "excluded": [], "open_items": [],
+        }}, "model_calls": [], "annotations": []}
+        s = score_report(doc, labels, group="multi_agent_verify")
+        self.assertEqual(s["recall_ratio"], "1/2")
+        self.assertEqual(s["false_negatives"], 1)

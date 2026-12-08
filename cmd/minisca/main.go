@@ -100,7 +100,7 @@ func usage() {
   minisca <command> [args]
 
 命令:
-  review run --task <任务编号> [--prompt <审查重点>] [--business-context <JSON 文件>] [--mode verify|single]
+  review run --task <任务编号> [--prompt <审查重点>] [--business-context <JSON 文件>] [--mode verify|arbitrate|single]
               经 WorkerHost 启动 Python Agent 审查并保存报告（不设调用或轮次上限）
   review show <runID>  导出报告、读取记录和调用用量
   serve [--addr 127.0.0.1:8080]

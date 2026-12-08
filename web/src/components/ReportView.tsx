@@ -13,6 +13,8 @@ import {
 } from '@ant-design/icons';
 import { CopyButton } from './CopyButton';
 import { entrypointFollowUp } from './AttackSurfacePanel';
+import { AttackChainsPanel } from './AttackChainsPanel';
+import { BusinessProfilePanel } from './BusinessProfilePanel';
 import { BusinessRuleList } from './BusinessRuleList';
 import { SkillDraftDialog } from './SkillDraftDialog';
 import { triggerDownload } from '../download';
@@ -344,6 +346,26 @@ export function ReportView({
               setFocusedCandIdx(-1);
               onInspectTarget(null);
             },
+          }}
+        />
+      )}
+      {rep.business_profile && (
+        <BusinessProfilePanel
+          profile={rep.business_profile}
+          scanId={scanId}
+          runId={runId}
+          activeTarget={activeTarget}
+          onInspectTarget={onInspectTarget}
+        />
+      )}
+      {rep.attack_chains && rep.attack_chains.length > 0 && (
+        <AttackChainsPanel
+          chains={rep.attack_chains}
+          candidates={rep.candidates}
+          onSelectCandidate={(idx) => {
+            setFilter('all');
+            setFocusedCandIdx(idx);
+            cardRefs.current.get(idx)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }}
         />
       )}

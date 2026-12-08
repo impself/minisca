@@ -84,7 +84,7 @@ func finishRunReportTx(ctx context.Context, tx pgx.Tx, runID, status, controlSta
 	tag, err := tx.Exec(ctx,
 		`UPDATE review_runs SET status=$2, report=$3::jsonb, failure=$4, finished_at=now()
 		 WHERE id=$1::uuid AND status='running'`,
-		runID, status, string(report), failure)
+		runID, status, sanitizePGJSON(report), failure)
 	if err != nil {
 		return RunReportResult{}, err
 	}
@@ -128,7 +128,7 @@ func (s *Store) PauseRunReport(ctx context.Context, runID, pauseReason string, r
 		`UPDATE review_runs
 		 SET status='paused', control_state='paused', report=$2::jsonb, pause_reason=$3, failure=NULL
 		 WHERE id=$1::uuid AND status='running'`,
-		runID, string(report), pauseReason)
+		runID, sanitizePGJSON(report), pauseReason)
 	if err != nil {
 		return RunReportResult{}, err
 	}

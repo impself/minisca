@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	SemgrepRulesVersion    = "minisca-semgrep-v3.0"
+	SemgrepRulesVersion    = "minisca-semgrep-v4.0"
 	DefaultSemgrepRulesDir = "rules/semgrep"
 	DefaultSemgrepLimit    = 50
 	MaxSemgrepLimit        = 200

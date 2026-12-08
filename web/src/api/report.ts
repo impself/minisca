@@ -64,9 +64,60 @@ export function annotateRunItem(scanId: string, runId: string, annotation: Candi
   return mutateJSON('POST', `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/annotations`, '标注失败', annotation);
 }
 
+export type ProfileBasis = 'source' | 'inferred';
+export type ProfileAssumptionKind = 'source' | 'inferred' | 'unknown';
+
+export interface BusinessProfileRole {
+  name: string;
+  permissions: string;
+  basis: ProfileBasis;
+  refs: ReportRef[];
+}
+
+export interface BusinessProfileFlow {
+  name: string;
+  assets: string;
+  entrypoints: string[];
+  basis: ProfileBasis;
+  refs: ReportRef[];
+}
+
+export interface BusinessProfileTrustBoundary {
+  boundary: string;
+  detail: string;
+  basis: ProfileBasis;
+}
+
+export interface BusinessProfileAssumption {
+  kind: ProfileAssumptionKind;
+  detail: string;
+  refs: ReportRef[];
+}
+
+export interface BusinessProfile {
+  summary: string;
+  domain: string;
+  roles: BusinessProfileRole[];
+  core_flows: BusinessProfileFlow[];
+  trust_boundaries: BusinessProfileTrustBoundary[];
+  security_assumptions: BusinessProfileAssumption[];
+  audit_priorities: string[];
+  files_analyzed: string[];
+}
+
+export interface AttackChain {
+  title: string;
+  severity: 'critical' | 'high' | 'medium';
+  candidate_indices: number[];
+  steps: string[];
+  business_impact: string;
+}
+
 interface ScanReportBody {
   format_version: string;
   stop_reason: string;
+  business_profile?: BusinessProfile;
+  attack_chains?: AttackChain[];
   candidates: ReportCandidate[];
   excluded: Array<ReportFindingEvidence & { title: string; reason: string }>;
   open_items: Array<{ kind: string; detail: string; rule_ids?: string[]; entrypoint_id?: string }>;
@@ -121,12 +172,15 @@ interface CoverageBody {
 }
 
 export interface VerificationReview {
-  status: 'confirmed_both' | 'disputed' | 'unverified';
+  status: 'confirmed_both' | 'arbitrated_confirmed' | 'disputed' | 'unverified';
   worker_verdict?: string;
   verifier_verdict?: string;
   work_id?: string;
   reason?: string;
   verifier_refs?: ReportRef[];
+  arbiter_verdict?: string;
+  arbiter_reason?: string;
+  arbiter_refs?: ReportRef[];
 }
 
 interface ReportFindingEvidence {
@@ -288,12 +342,118 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
         }
       }
       const attackSurface = parseAttackSurface(report.attack_surface);
+      const businessProfile = parseBusinessProfile(report.business_profile);
+      const attackChains = parseAttackChains(report.attack_chains);
       return {
         ...data,
-        run: { ...runMeta, report: { ...report, attack_surface: attackSurface }, probe_report: null },
+        run: {
+          ...runMeta,
+          report: {
+            ...report,
+            attack_surface: attackSurface,
+            business_profile: businessProfile,
+            attack_chains: attackChains,
+          },
+          probe_report: null,
+        },
       } as unknown as RunReport;
     },
   );
+}
+
+function parseAttackChains(value: unknown): AttackChain[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const chains: AttackChain[] = [];
+  for (const item of value) {
+    if (!isObject(item) || typeof item.title !== 'string' || !item.title.trim()) continue;
+    const sev = item.severity === 'critical' || item.severity === 'medium' ? item.severity : 'high';
+    const indices = Array.isArray(item.candidate_indices)
+      ? item.candidate_indices.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0)
+      : [];
+    const steps = Array.isArray(item.steps)
+      ? item.steps.filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
+      : [];
+    chains.push({
+      title: item.title.trim(),
+      severity: sev,
+      candidate_indices: indices,
+      steps,
+      business_impact: typeof item.business_impact === 'string' ? item.business_impact.trim() : '',
+    });
+  }
+  return chains.length > 0 ? chains : undefined;
+}
+
+function parseProfileRefs(value: unknown): ReportRef[] {
+  if (!Array.isArray(value)) return [];
+  const out: ReportRef[] = [];
+  for (const item of value) {
+    if (!isObject(item) || typeof item.path !== 'string' || typeof item.start !== 'number' || typeof item.end !== 'number') {
+      continue;
+    }
+    out.push({
+      path: item.path,
+      start: item.start,
+      end: item.end,
+      evidence_id: optionalString(item, 'evidence_id'),
+    });
+  }
+  return out;
+}
+
+function parseBusinessProfile(value: unknown): BusinessProfile | undefined {
+  if (!isObject(value) || typeof value.summary !== 'string' || !value.summary.trim()) {
+    return undefined;
+  }
+  const toBasis = (raw: unknown): ProfileBasis => (raw === 'source' ? 'source' : 'inferred');
+  const toKind = (raw: unknown): ProfileAssumptionKind => (
+    raw === 'source' || raw === 'unknown' ? raw : 'inferred'
+  );
+  const roles: BusinessProfileRole[] = Array.isArray(value.roles)
+    ? value.roles.filter(isObject).map((r) => ({
+      name: typeof r.name === 'string' ? r.name : '',
+      permissions: typeof r.permissions === 'string' ? r.permissions : '',
+      basis: toBasis(r.basis),
+      refs: parseProfileRefs(r.refs),
+    })).filter((r) => r.name)
+    : [];
+  const core_flows: BusinessProfileFlow[] = Array.isArray(value.core_flows)
+    ? value.core_flows.filter(isObject).map((f) => ({
+      name: typeof f.name === 'string' ? f.name : '',
+      assets: typeof f.assets === 'string' ? f.assets : '',
+      entrypoints: Array.isArray(f.entrypoints) ? f.entrypoints.filter((e): e is string => typeof e === 'string') : [],
+      basis: toBasis(f.basis),
+      refs: parseProfileRefs(f.refs),
+    })).filter((f) => f.name)
+    : [];
+  const trust_boundaries: BusinessProfileTrustBoundary[] = Array.isArray(value.trust_boundaries)
+    ? value.trust_boundaries.filter(isObject).map((t) => ({
+      boundary: typeof t.boundary === 'string' ? t.boundary : '',
+      detail: typeof t.detail === 'string' ? t.detail : '',
+      basis: toBasis(t.basis),
+    })).filter((t) => t.boundary)
+    : [];
+  const security_assumptions: BusinessProfileAssumption[] = Array.isArray(value.security_assumptions)
+    ? value.security_assumptions.filter(isObject).map((a) => ({
+      kind: toKind(a.kind),
+      detail: typeof a.detail === 'string' ? a.detail : '',
+      refs: parseProfileRefs(a.refs),
+    })).filter((a) => a.detail)
+    : [];
+  return {
+    summary: value.summary.trim(),
+    domain: typeof value.domain === 'string' ? value.domain.trim() : '',
+    roles,
+    core_flows,
+    trust_boundaries,
+    security_assumptions,
+    audit_priorities: Array.isArray(value.audit_priorities)
+      ? value.audit_priorities.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()))
+      : [],
+    files_analyzed: Array.isArray(value.files_analyzed)
+      ? value.files_analyzed.filter((f): f is string => typeof f === 'string')
+      : [],
+  };
 }
 
 function isTraceStep(data: unknown): data is ReportTraceStep {

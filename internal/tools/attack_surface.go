@@ -15,8 +15,8 @@ import (
 
 const (
 	AttackSurfaceVersion      = "attack_surface@1"
-	DefaultAttackSurfaceLimit = 50
-	MaxAttackSurfaceLimit     = 100
+	DefaultAttackSurfaceLimit = 200
+	MaxAttackSurfaceLimit     = 500
 	maxAttackSurfaceHints     = 8
 )
 

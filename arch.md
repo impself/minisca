@@ -37,7 +37,7 @@ Go HTTP 与执行 CLI 复用应用处理和 WorkerHost。供应商密钥、数�
 
 | 位置 | 当前职责 |
 | --- | --- |
-| `cmd/minisca/` | CLI 解析、命令分派与程序入口 |
+| `cmd/minisca/` | CLI 解析、命令分派与程序入口；一命令一文件，连库与建立服务统一经 `connectService`，全局帮助与各命令 `-h` 由命令登记表从同一个参数集构造函数生成 |
 | `internal/app/` | HTTP 与 CLI 共用的 ZIP 导入、快照查询和 WorkerHost 执行处理 |
 | `internal/config/` | 配置加载、模型与数据库配置解析 |
 | `internal/llm/` | Go 模型 HTTP 客户端，处理请求、回复和用量 |

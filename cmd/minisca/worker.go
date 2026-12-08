@@ -19,17 +19,29 @@ import (
 	"github.com/impself/minisca/internal/config"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/scanflow"
-	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/workerhost"
 )
 
+type workerFlags struct {
+	id     *string
+	python *string
+}
+
+// newWorkerFlagSet 构造 worker 的参数集；解析与帮助输出共用。
+func newWorkerFlagSet() (*flag.FlagSet, *workerFlags) {
+	fs := newCommandFlagSet("worker")
+	f := &workerFlags{
+		id:     fs.String("id", "", "Worker 编号，默认生成唯一编号"),
+		python: fs.String("python", app.DefaultPythonPath(), "uv 环境的固定 Python 解释器"),
+	}
+	return fs, f
+}
+
 func workerCommand(args []string) error {
-	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
-	id := fs.String("id", "", "Worker 编号，默认生成唯一编号")
-	python := fs.String("python", app.DefaultPythonPath(), "uv 环境的固定 Python 解释器")
+	fs, fl := newWorkerFlagSet()
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return printCommandHelp("worker")
 		}
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
@@ -45,7 +57,7 @@ func workerCommand(args []string) error {
 	if err != nil {
 		return err
 	}
-	hostCfg, err := resolveWorkerHostConfig(*python)
+	hostCfg, err := resolveWorkerHostConfig(*fl.python)
 	if err != nil {
 		return err
 	}
@@ -56,17 +68,16 @@ func workerCommand(args []string) error {
 	defer stop()
 	connectCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	st, err := store.Connect(connectCtx, cfg.ResolveDSN())
+	st, svc, err := connectService(connectCtx, cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
 	cancel()
-	ownerID := strings.TrimSpace(*id)
+	ownerID := strings.TrimSpace(*fl.id)
 	if ownerID == "" {
 		ownerID = uuid.NewV7().String()
 	}
-	svc := &app.Service{Store: st, DataDir: "data"}
 	if err := configureWorkerLLM(svc, cfg); err != nil {
 		return err
 	}
@@ -156,12 +167,11 @@ func runWorkerSubmit(taskID string, targets []app.SourceReviewTarget) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	st, svc, err := connectService(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	svc := &app.Service{Store: st, DataDir: "data"}
 	var runID string
 	if targets == nil {
 		runID, err = svc.StartSourceProbe(ctx, id.String())

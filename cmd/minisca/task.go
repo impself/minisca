@@ -15,40 +15,164 @@ import (
 	"github.com/impself/minisca/internal/tools"
 )
 
+type taskCreateFlags struct {
+	zipPath    *string
+	gitURL     *string
+	gitRef     *string
+	baseTaskID *string
+	goal       *string
+	analyze    []string
+	denyRead   []string
+}
+
+// newTaskCreateFlagSet 构造 task create 的参数集；解析与帮助输出共用。
+func newTaskCreateFlagSet() (*flag.FlagSet, *taskCreateFlags) {
+	fs := newCommandFlagSet("task create")
+	f := &taskCreateFlags{
+		zipPath:    fs.String("zip", "", "ZIP 源码包路径"),
+		gitURL:     fs.String("git-url", "", "受控 HTTP/HTTPS Git 仓库地址"),
+		gitRef:     fs.String("ref", "", "Git 分支、Tag 或 Commit（配合 --git-url）"),
+		baseTaskID: fs.String("base-task", "", "增量复审基线任务编号（可选）"),
+		goal:       fs.String("goal", "", "审计目标描述"),
+	}
+	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { f.analyze = append(f.analyze, p); return nil })
+	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { f.denyRead = append(f.denyRead, p); return nil })
+	return fs, f
+}
+
+// runTaskCreate 经 CLI 导入源码包或 Git 仓库并创建任务。
+func runTaskCreate(args []string) error {
+	fs, fl := newTaskCreateFlagSet()
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return printCommandHelp("task create")
+		}
+		return fmt.Errorf("%w: %w", errUsage, err)
+	}
+	if (*fl.zipPath == "") == (*fl.gitURL == "") || *fl.goal == "" || fs.NArg() != 0 {
+		return errUsage
+	}
+	if *fl.gitRef != "" && *fl.gitURL == "" {
+		return fmt.Errorf("%w: --ref 仅支持配合 --git-url 使用", errUsage)
+	}
+	if *fl.baseTaskID != "" && !isUUIDText(*fl.baseTaskID) {
+		return fmt.Errorf("%w: --base-task 须为 36 位 UUID", errUsage)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, service, err := connectService(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	scope := tools.Scope{Analyze: fl.analyze, DenyRead: fl.denyRead}
+	var result app.ImportResult
+	if *fl.gitURL != "" {
+		result, err = service.ImportGitTask(ctx, app.GitScanInput{
+			GitURL: *fl.gitURL, GitRef: *fl.gitRef, Goal: *fl.goal, BaseTaskID: *fl.baseTaskID, Scope: scope,
+		})
+	} else {
+		result, err = service.ImportTask(ctx, *fl.zipPath, app.ScanInput{
+			Goal: *fl.goal, BaseTaskID: *fl.baseTaskID, Scope: scope,
+		})
+	}
+	if err != nil {
+		return err
+	}
+	task := result.Task
+	fmt.Printf("Task 已创建: id=%s 状态=ready 来源=%s 文件数=%d 快照摘要=%s...\n", task.ID, task.SourceKind, result.FileCount, (*task.SourceDigest)[:16])
+	if task.GitCommit != nil {
+		fmt.Printf("Git 提交: %s\n", *task.GitCommit)
+	}
+	fmt.Printf("源码目录: %s\n", *task.SourcePath)
+	return nil
+}
+
+func runTaskList() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	tasks, err := st.ListTasks(ctx)
+	if err != nil {
+		return err
+	}
+	if len(tasks) == 0 {
+		fmt.Println("尚无 Task（用 task create 导入源码）")
+		return nil
+	}
+	fmt.Printf("%-38s %-10s %-16s %s\n", "ID", "状态", "创建时间", "目标")
+	for _, t := range tasks {
+		fmt.Printf("%-38s %-10s %-16s %s\n", t.ID, t.ImportStatus, t.CreatedAt.Local().Format("2006-01-02 15:04"), truncateRunes(t.Goal, 30))
+	}
+	return nil
+}
+
+type taskShowFlags struct {
+	tree, coverage, symbols, semgrep, surface, asJSON                   *bool
+	prefix, search, fromPath, file, symbol, symbolMode, rulesDir, focus *string
+	limit, offset, fromLine, startLine, endLine                         *int
+	analyze, denyRead                                                   []string
+}
+
+// newTaskShowFlagSet 构造 task show 的参数集；解析与帮助输出共用。
+func newTaskShowFlagSet() (*flag.FlagSet, *taskShowFlags) {
+	fs := newCommandFlagSet("task show")
+	f := &taskShowFlags{
+		tree:       fs.Bool("tree", false, "列出分页目录"),
+		prefix:     fs.String("prefix", "", "tree 的目录前缀过滤"),
+		limit:      fs.Int("limit", 20, "单页条数"),
+		offset:     fs.Int("offset", 0, "tree 起始位置"),
+		search:     fs.String("search", "", "文本检索"),
+		fromPath:   fs.String("from-path", "", "检索继续的文件"),
+		fromLine:   fs.Int("from-line", 0, "检索继续的行"),
+		file:       fs.String("file", "", "读取或筛选的快照内路径"),
+		startLine:  fs.Int("start-line", 1, "起始行"),
+		endLine:    fs.Int("end-line", 0, "结束行；0 表示读到单次上限"),
+		coverage:   fs.Bool("coverage", false, "输出覆盖报告"),
+		symbols:    fs.Bool("symbols", false, "Tree-sitter 结构导航"),
+		symbol:     fs.String("symbol", "", "按精确符号名过滤"),
+		symbolMode: fs.String("symbol-mode", "all", "导航角色：all|definitions|references"),
+		semgrep:    fs.Bool("semgrep", false, "Semgrep 固定本地规则扫描"),
+		rulesDir:   fs.String("rules-dir", "", "Semgrep 自定义本地规则目录（仅配合 --semgrep）"),
+		surface:    fs.Bool("attack-surface", false, "以 JSON 输出 HTTP 与命令行入口清单"),
+		asJSON:     fs.Bool("json", false, "以 JSON 输出 --semgrep 规则扫描结果"),
+		focus:      fs.String("focus", "", "审查重点（不改变读取范围）"),
+	}
+	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { f.analyze = append(f.analyze, p); return nil })
+	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { f.denyRead = append(f.denyRead, p); return nil })
+	return fs, f
+}
+
 // --symbols、--semgrep 和 --attack-surface 可搭配 --file 限定查询路径。
 func runTaskShow(args []string) error {
+	// 任务编号是必填的位置参数；只带 -h 时直接看帮助，不必先给编号。
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		return printCommandHelp("task show")
+	}
 	if len(args) < 1 || !isUUIDText(args[0]) {
 		return fmt.Errorf("%w: 需要 task show <任务编号> [查询参数]", errUsage)
 	}
 	id := args[0]
-	fs := flag.NewFlagSet("task show", flag.ContinueOnError)
-	var (
-		tree       = fs.Bool("tree", false, "列出分页目录")
-		prefix     = fs.String("prefix", "", "tree 的目录前缀过滤")
-		limit      = fs.Int("limit", 20, "单页条数")
-		offset     = fs.Int("offset", 0, "tree 起始位置")
-		search     = fs.String("search", "", "文本检索")
-		fromPath   = fs.String("from-path", "", "检索继续的文件")
-		fromLine   = fs.Int("from-line", 0, "检索继续的行")
-		file       = fs.String("file", "", "读取或筛选的快照内路径")
-		startLine  = fs.Int("start-line", 1, "起始行")
-		endLine    = fs.Int("end-line", 0, "结束行；0 表示读到单次上限")
-		coverage   = fs.Bool("coverage", false, "输出覆盖报告")
-		symbols    = fs.Bool("symbols", false, "Tree-sitter 结构导航")
-		symbol     = fs.String("symbol", "", "按精确符号名过滤")
-		symbolMode = fs.String("symbol-mode", "all", "导航角色：all|definitions|references")
-		semgrep    = fs.Bool("semgrep", false, "Semgrep 固定本地规则扫描")
-		rulesDir   = fs.String("rules-dir", "", "Semgrep 自定义本地规则目录（仅配合 --semgrep）")
-		surface    = fs.Bool("attack-surface", false, "以 JSON 输出 HTTP 与命令行入口清单")
-		asJSON     = fs.Bool("json", false, "以 JSON 输出 --semgrep 规则扫描结果")
-		focus      = fs.String("focus", "", "审查重点（不改变读取范围）")
-		analyze    []string
-		denyRead   []string
-	)
-	fs.Func("analyze", "限定分析对象（目录或文件，可重复）", func(p string) error { analyze = append(analyze, p); return nil })
-	fs.Func("deny-read", "明确禁止读取的目录或文件（可重复）", func(p string) error { denyRead = append(denyRead, p); return nil })
+	fs, fl := newTaskShowFlagSet()
+	tree, coverage, symbols, semgrep, surface, asJSON := fl.tree, fl.coverage, fl.symbols, fl.semgrep, fl.surface, fl.asJSON
+	prefix, search, fromPath, file, symbol, symbolMode, rulesDir, focus := fl.prefix, fl.search, fl.fromPath, fl.file, fl.symbol, fl.symbolMode, fl.rulesDir, fl.focus
+	limit, offset, fromLine, startLine, endLine := fl.limit, fl.offset, fl.fromLine, fl.startLine, fl.endLine
+	analyze, denyRead := fl.analyze, fl.denyRead
 	if err := fs.Parse(args[1:]); err != nil {
-		return err
+		if errors.Is(err, flag.ErrHelp) {
+			return printCommandHelp("task show")
+		}
+		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	readMode := *file != "" && !*symbols && !*semgrep && !*surface
 	actions := countTrue(*tree, *search != "", readMode, *coverage, *symbols, *semgrep, *surface)
@@ -70,16 +194,15 @@ func runTaskShow(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	st, service, err := connectService(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	service := app.Service{Store: st, DataDir: "data"}
 
 	// 详情视图不依赖快照读取，保持原有输出。
 	if actions == 0 {
-		return printTaskDetails(ctx, &service, id)
+		return printTaskDetails(ctx, service, id)
 	}
 
 	svc, err := service.SourceTools(ctx, id, tools.Scope{Focus: *focus, Analyze: analyze, DenyRead: denyRead})

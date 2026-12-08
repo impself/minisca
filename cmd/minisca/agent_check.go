@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	jsonv1 "encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"path/filepath"
@@ -10,20 +11,38 @@ import (
 
 	"github.com/impself/minisca/internal/app"
 	"github.com/impself/minisca/internal/config"
-	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
 )
 
+type agentCheckFlags struct {
+	python         *string
+	workDir        *string
+	taskID         *string
+	startTimeout   *time.Duration
+	requestTimeout *time.Duration
+}
+
+// newAgentCheckFlagSet 构造 agent check 的参数集；解析与帮助输出共用。
+func newAgentCheckFlagSet() (*flag.FlagSet, *agentCheckFlags) {
+	fs := newCommandFlagSet("agent check")
+	f := &agentCheckFlags{
+		python:         fs.String("python", app.DefaultPythonPath(), "uv 环境的固定解释器"),
+		workDir:        fs.String("work-dir", "data/agent-work", "Python 工作目录"),
+		taskID:         fs.String("task", "", "就绪任务编号；提供时执行工具探针"),
+		startTimeout:   fs.Duration("start-timeout", 30*time.Second, "握手期限"),
+		requestTimeout: fs.Duration("request-timeout", 60*time.Second, "单次请求期限"),
+	}
+	return fs, f
+}
+
 // --task 时执行只读工具探针；仅原文读取探针登记 evidence。
 func runAgentCheck(args []string) error {
-	fs := flag.NewFlagSet("agent check", flag.ContinueOnError)
-	python := fs.String("python", app.DefaultPythonPath(), "uv 环境的固定解释器")
-	workDir := fs.String("work-dir", "data/agent-work", "Python 工作目录")
-	taskID := fs.String("task", "", "就绪任务编号；提供时执行工具探针")
-	startTimeout := fs.Duration("start-timeout", 30*time.Second, "握手期限")
-	requestTimeout := fs.Duration("request-timeout", 60*time.Second, "单次请求期限")
+	fs, fl := newAgentCheckFlagSet()
 	if err := fs.Parse(args); err != nil {
-		return errUsage
+		if errors.Is(err, flag.ErrHelp) {
+			return printCommandHelp("agent check")
+		}
+		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if fs.NArg() != 0 {
 		return errUsage
@@ -34,18 +53,17 @@ func runAgentCheck(args []string) error {
 		return err
 	}
 	ctx := context.Background()
-	st, err := store.Connect(ctx, cfg.ResolveDSN())
+	st, service, err := connectService(ctx, cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	service := &app.Service{Store: st, DataDir: "data"}
 
-	absPython, err := filepath.Abs(*python)
+	absPython, err := filepath.Abs(*fl.python)
 	if err != nil {
 		return err
 	}
-	result, err := service.RunAgentCheck(ctx, absPython, *workDir, *taskID, tools.Scope{}, *startTimeout, *requestTimeout)
+	result, err := service.RunAgentCheck(ctx, absPython, *fl.workDir, *fl.taskID, tools.Scope{}, *fl.startTimeout, *fl.requestTimeout)
 	if err != nil {
 		return fmt.Errorf("agent check 失败: %w", err)
 	}

@@ -18,12 +18,18 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-func runModelGateway(args []string) error {
-	fs := flag.NewFlagSet("model-gateway", flag.ContinueOnError)
+// newModelGatewayFlagSet 构造 model-gateway 的参数集；解析与帮助输出共用。
+func newModelGatewayFlagSet() (*flag.FlagSet, *string) {
+	fs := newCommandFlagSet("model-gateway")
 	addr := fs.String("addr", ":8081", "受控模型网关监听地址")
+	return fs, addr
+}
+
+func runModelGateway(args []string) error {
+	fs, addr := newModelGatewayFlagSet()
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return printCommandHelp("model-gateway")
 		}
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}

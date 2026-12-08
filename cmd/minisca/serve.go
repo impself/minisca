@@ -18,20 +18,37 @@ import (
 	"github.com/impself/minisca/internal/httpapi"
 	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/scanflow"
-	"github.com/impself/minisca/internal/store"
 )
+
+type serveFlags struct {
+	addr           *string
+	workers        *int
+	externalWorker *bool
+	pythonPath     *string
+}
+
+// newServeFlagSet 构造 serve 的参数集；解析与帮助输出共用。
+func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
+	fs := newCommandFlagSet("serve")
+	f := &serveFlags{
+		addr:    fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址"),
+		workers: fs.Int("workers", 2, "进程内 PostgreSQL ScanFlow Worker 并发数"),
+		externalWorker: fs.Bool("external-worker", strings.EqualFold(strings.TrimSpace(os.Getenv("MINISCA_EXECUTION_MODE")), "scanflow-redis"),
+			"改由外部独立 minisca worker 经 Redis/Asynq 消费任务（多机水平扩展模式）"),
+		pythonPath: fs.String("python", app.DefaultPythonPath(), "Python Agent 解释器路径"),
+	}
+	return fs, f
+}
 
 // runServe 默认只监听本机地址，使用统一的 Go ScanFlow 引擎执行 Web 审查任务：
 // 零 Redis 依赖时直接在进程内启动 PostgreSQL Worker 池；传入 --external-worker 时
 // 通过 Redis/Asynq 派发给独立部署的 minisca worker 进程。
 func runServe(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
-	workers := fs.Int("workers", 2, "进程内 PostgreSQL ScanFlow Worker 并发数")
-	externalWorker := fs.Bool("external-worker", strings.EqualFold(strings.TrimSpace(os.Getenv("MINISCA_EXECUTION_MODE")), "scanflow-redis"),
-		"改由外部独立 minisca worker 经 Redis/Asynq 消费任务（多机水平扩展模式）")
-	pythonPath := fs.String("python", app.DefaultPythonPath(), "Python Agent 解释器路径")
+	fs, fl := newServeFlagSet()
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return printCommandHelp("serve")
+		}
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if fs.NArg() != 0 {
@@ -44,12 +61,11 @@ func runServe(args []string) error {
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	st, err := store.Connect(sigCtx, cfg.ResolveDSN())
+	st, svc, err := connectService(sigCtx, cfg)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	svc := &app.Service{Store: st, DataDir: "data"}
 	// 配置了模型才具备真实发送资格；未配置时请求按无发送资格登记。
 	if llmCfg, llmErr := cfg.ResolveLLM(); llmErr == nil {
 		svc.LLMConfig = llmCfg
@@ -78,7 +94,7 @@ func runServe(args []string) error {
 
 	var redisAddr string
 	poolDone := make(chan struct{})
-	if *externalWorker {
+	if *fl.externalWorker {
 		redisAddr, err = cfg.ResolveRedisAddr()
 		if err != nil {
 			return fmt.Errorf("启用外部 Worker 模式需要配置 Redis: %w", err)
@@ -91,14 +107,14 @@ func runServe(args []string) error {
 		app.StartScanFlowDispatcher(sigCtx, dispatcher)
 		close(poolDone)
 	} else {
-		hostConfig, err := resolveWorkerHostConfig(*pythonPath)
+		hostConfig, err := resolveWorkerHostConfig(*fl.pythonPath)
 		if err != nil {
 			return err
 		}
 		ownerPrefix := fmt.Sprintf("serve-%d", os.Getpid())
 		go func() {
 			defer close(poolDone)
-			_ = scanflow.RunLocalPool(sigCtx, st.Pool(), ownerPrefix, *workers, 5*time.Second,
+			_ = scanflow.RunLocalPool(sigCtx, st.Pool(), ownerPrefix, *fl.workers, 5*time.Second,
 				func(ctx context.Context, lease scanflow.Lease) (scanflow.Execution, error) {
 					return svc.ExecuteScanFlowWork(ctx, lease, hostConfig)
 				})
@@ -106,7 +122,7 @@ func runServe(args []string) error {
 	}
 
 	server := &http.Server{
-		Addr:              *addr,
+		Addr:              *fl.addr,
 		Handler:           httpapi.NewRouter(svc),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -120,14 +136,14 @@ func runServe(args []string) error {
 		<-poolDone
 		svc.Shutdown(shutCtx)
 	}()
-	if *externalWorker {
-		fmt.Printf("MiniSCA 服务已启动: http://%s (ScanFlow 外部 Worker 模式，Redis: %s)\n", *addr, redisAddr)
+	if *fl.externalWorker {
+		fmt.Printf("MiniSCA 服务已启动: http://%s (ScanFlow 外部 Worker 模式，Redis: %s)\n", *fl.addr, redisAddr)
 	} else {
-		n := *workers
+		n := *fl.workers
 		if n < 1 {
 			n = 2
 		}
-		fmt.Printf("MiniSCA 服务已启动: http://%s (ScanFlow 统一引擎，内嵌 PG Worker x%d)\n", *addr, n)
+		fmt.Printf("MiniSCA 服务已启动: http://%s (ScanFlow 统一引擎，内嵌 PG Worker x%d)\n", *fl.addr, n)
 	}
 	err = server.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {

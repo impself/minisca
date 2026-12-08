@@ -67,12 +67,14 @@ jobs:
       - name: Check online agent
         run: |
           cd agent
+          uv lock --check
           uv sync --locked
           uv run --locked python -m compileall -q src tests
           uv run --locked python -B -m unittest discover -s tests
       - name: Check offline eval
         run: |
           cd eval
+          uv lock --check
           uv sync --locked
           uv run --locked python -m compileall -q src tests
           uv run --locked python -B -m unittest discover -s tests
@@ -86,12 +88,14 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Install, typecheck and build web
+      - name: Install, typecheck, test and build web
         working-directory: web
         run: |
           npm ci
           npm run typecheck
+          npm test
           npm run build
+          npm run check-bundle
 
   semgrep-rules:
     runs-on: ubuntu-latest
@@ -104,3 +108,10 @@ jobs:
         run: |
           pip install --no-cache-dir semgrep
           PYTHONUTF8=1 SEMGREP_SEND_METRICS=off semgrep scan --metrics=off --test rules/semgrep
+
+      - name: Verify required docs
+        run: |
+          for f in AGENTS.md README.md prd.md arch.md DESIGN.md HANDOFF.md docs/PROGRESS.md; do
+            test -f "$f"
+          done
+          test "$(ls docs/outputs/CodeScan-Distributed-*.md | wc -l)" -eq 1

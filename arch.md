@@ -1,6 +1,6 @@
 # MiniSCA 架构方案
 
-本文规定技术选择、目录职责、运行方式和架构约束。产品要求见 [prd.md](prd.md)，当前任务见 [W4 开发规格](docs/specs/W4-业务安全与真假验证.md)。已有能力见 [V1](docs/specs/V1-单Agent源码审查.md)、[V2](docs/specs/V2-独立复核与静态工具.md)和 [V3](docs/specs/V3-可靠执行与并行复核.md) 开发规格。
+本文规定技术选择、目录职责、运行方式和架构约束。产品要求见 [prd.md](prd.md)，各阶段规格见 [V1](docs/specs/V1-单Agent源码审查.md)、[V2](docs/specs/V2-独立复核与静态工具.md)、[V3](docs/specs/V3-可靠执行与并行复核.md)、[W4](docs/specs/W4-业务安全与真假验证.md)、[W5](docs/specs/W5-攻击面可视化与技能沉淀.md)、[W6](docs/specs/W6-高噪降误报与工程深化收口.md) 与 [W7](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md)。
 
 ## 1. 各程序负责什么
 
@@ -166,7 +166,7 @@ JSONL 每行传递一个完整 JSON 消息，Go 和 Python 使用标准 JSON 库
 | report.submit、run.finish | Go 检查并提交结束事务后确认，Python 的申请不直接改变平台终态 |
 | cancel、resume | V1 支持内部取消；恢复从 V3 验收，V1 对恢复返回未支持 |
 
-单条消息最多 1 MiB，按 UTF-8 字节检查。启动、请求、运行与退出等待均有正数期限。一次原文读取最多四处，每处最多 80 行及 12,000 字节；单回合材料转成传输格式后最多 150,000 字节。
+单条消息最多 4 MiB，按 UTF-8 字节检查。启动、请求、运行与退出等待均有正数期限。一次原文读取最多 1,000 行及 128 KB 字节；单回合模型材料传输上限为 2.5 MB。
 
 HTTP 与 CLI 使用同一运行期限规则。整次运行的 deadline 由应用层保存并传递，单次模型、工具和协议等待受其剩余时间约束；模型响应等待覆盖所配置的供应商请求期限及协议处理时间。整次运行还需覆盖获准调查轮次、工具和结束保存，已有较短的外层等待不能提前终止合法请求。超时进入对应失败流程，已发送请求保留原编号与未知状态，不自动重发。
 
@@ -182,7 +182,7 @@ HTTP 与 CLI 使用同一运行期限规则。整次运行的 deadline 由应用
 | `GET /api/scans/{id}/events` | SSE、事件编号、心跳与游标续传，支持 Last-Event-ID |
 | `GET /api/scans/{id}/runs/{run_id}/report` | 返回实际报告、覆盖、用量和停止原因，运行状态与候选数量分别提供 |
 | `GET /api/scans/{id}/runs/{run_id}/evidence/{evidence_id}` | 按当前运行的证据编号查询授权原文，不接收任意宿主路径 |
-| `GET /api/scans/{id}/runs/{run_id}/report/download?format=json`或`markdown` | 从同一份报告导出，不调用模型 |
+| `GET /api/scans/{id}/runs/{run_id}/report.json`、`.md`、`.sarif` | 从同一份报告导出 JSON、Markdown 或 SARIF 2.1.0，不调用模型 |
 
 V3 提供运行控制接口，W4 在现有续审入口接收业务规则，字段见 W4 开发规格。浏览器通过同源路径访问 Gin；开发时由 Vite 转发 API，生产静态页面与 API 由 Go 同时提供。
 

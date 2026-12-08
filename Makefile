@@ -4,7 +4,7 @@ build:
 	go build -o main.exe ./cmd/minisca
 
 build-web:
-	cd web && npm run build
+	cd web && npm run build && npm run check-bundle
 
 run:
 	go run ./cmd/minisca serve
@@ -13,7 +13,7 @@ test:
 	go test ./cmd/... ./internal/...
 
 test-race:
-	go test -race ./cmd/... ./internal/...
+	go test -race -p 1 ./cmd/... ./internal/...
 
 vet:
 	go vet ./cmd/... ./internal/...
@@ -36,7 +36,7 @@ eval-check:
 	cd eval && uv run --locked python -B -m unittest discover -s tests
 
 web-check:
-	cd web && npm run typecheck
+	cd web && npm run typecheck && npm test
 
 semgrep-check:
 	PYTHONUTF8=1 semgrep scan --metrics=off --test rules/semgrep
@@ -44,7 +44,7 @@ semgrep-check:
 doccheck: AGENTS.md README.md prd.md arch.md DESIGN.md HANDOFF.md docs/PROGRESS.md
 	$(if $(filter 1,$(words $(wildcard docs/outputs/CodeScan-Distributed-*.md))),$(info docs OK),$(error Expected one development plan in docs/outputs))
 
-check: fmt-check vet agent-check eval-check web-check build-web test-race doccheck
+check: fmt-check vet agent-check eval-check web-check build-web semgrep-check test-race doccheck
 
 clean:
 	rm -f main.exe

@@ -44,16 +44,18 @@ func reviewRun(args []string) error {
 	id := fs.String("task", "", "就绪任务编号")
 	prompt := fs.String("prompt", "", "可选审查重点；省略时默认全量调查")
 	businessFile := fs.String("business-context", "", "业务规则 JSON 文件（包含 rules 字符串数组）")
-	mode := fs.String("mode", "arbitrate", "审查模式：arbitrate/verify（默认统一走 Go ScanFlow 引擎）或 single（单 Agent 对照）")
+	mode := fs.String("mode", "scanflow", "审查模式：scanflow/arbitrate（默认统一走 Go ScanFlow 并行引擎）、verify（单进程独立复核对照）或 single（单 Agent 对照）")
 	workers := fs.Int("workers", 2, "ScanFlow 本地 PostgreSQL Worker 并发数")
-	profile := fs.Bool("profile", false, "审查前自动运行业务背景分析 Agent（ScanFlow 模式下默认开启）")
+	detach := fs.Bool("detach", false, "ScanFlow 模式下收到 Ctrl+C 时仅退出本地等待，保留运行交由常驻 serve 后台继续")
+	profile := fs.Bool("profile", false, "单进程 verify/single 模式审查前自动运行业务背景分析 Agent（ScanFlow 模式默认开启）")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("%w: %w", errUsage, err)
 	}
 	if fs.NArg() != 0 || !isUUIDText(*id) ||
-		(*mode != "verify" && *mode != "arbitrate" && *mode != "single") {
+		(*mode != "scanflow" && *mode != "arbitrate" && *mode != "verify" && *mode != "single") {
 		return fmt.Errorf("%w: 需要 --task <任务编号> 且参数合法", errUsage)
 	}
+	useScanFlow := *mode == "scanflow" || *mode == "arbitrate"
 	enableProfile := *profile || *mode == "arbitrate"
 
 	var businessContext *store.BusinessContext
@@ -98,23 +100,22 @@ func reviewRun(args []string) error {
 	service.LLMConfig = llmCfg
 	service.LLM = llmClient
 	service.ModelName = modelName
-	lock, err := app.AcquireInstanceLock(ctx, service)
-	if err != nil {
-		return err
-	}
-	defer lock.Release(ctx)
 
-	// 新实例取得锁后处理原实例的中断运行（不自动恢复）。
-	recovered, err := st.RecoverInterruptedRuns(ctx)
-	if err != nil {
-		return err
-	}
-	for _, runID := range recovered {
-		fmt.Printf("中断运行已登记为失败: %s\n", runID)
+	// ScanFlow 模式通过 PG 事务租约与常驻 serve 安全并发协作，不再争抢 serve 实例锁，
+	// 也不调用 RecoverInterruptedRuns 以免误中断 serve 正在导入的 Web 任务；
+	// 仅单进程对照模式（verify/single）获取独立的 legacy 单进程锁。
+	if !useScanFlow {
+		lock, err := app.AcquireLegacySingleLock(ctx, service)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			relCtx, relCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer relCancel()
+			_ = lock.Release(relCtx)
+		}()
 	}
 
-	// 除显式 --mode single 单 Agent 对照外，CLI 与 Web 统一走 Go ScanFlow 引擎（纯 PG，无需 Redis）。
-	useScanFlow := *mode != "single"
 	service.SetScanFlowMode(useScanFlow)
 
 	var runID, goal string
@@ -146,6 +147,15 @@ func reviewRun(args []string) error {
 				return service.ExecuteScanFlowWork(execCtx, lease, hostConfig)
 			})
 		if err != nil {
+			if ctx.Err() != nil && !*detach {
+				cancelCtx, cancelDone := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancelDone()
+				if cerr := service.CancelScanFlowRunBestEffort(cancelCtx, *id, runID); cerr != nil {
+					fmt.Fprintf(os.Stderr, "警告：中断后取消运行 %s 失败：%v\n", runID, cerr)
+				} else {
+					fmt.Fprintf(os.Stderr, "已取消运行 %s（如需后台交由 serve 继续，请使用 --detach）\n", runID)
+				}
+			}
 			return err
 		}
 		if status != "completed" {

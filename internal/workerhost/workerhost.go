@@ -26,16 +26,16 @@ var (
 
 // Config 固定解释器与等待期限；StartTimeout 必须为正，RequestTimeout <= 0 表示不设单次请求超时。
 type Config struct {
-	PythonPath       string          // uv 预备环境的固定解释器
-	WorkDir          string          // Python 工作目录（与受审源码分开）
-	StartTimeout     time.Duration   // 握手期限
-	RequestTimeout   time.Duration   // 单次请求期限（<= 0 表示不限制）
-	Args             []string        // 固定为 -m minisca_agent；测试注入脚本覆盖
-	PipelineMode     string          // 可选："verify" | "single"
-	MaxContextTokens int             // 可选：上下文 Token 上限覆盖
-	ResumeCheckpoint json.RawMessage // 可选：检查点恢复状态
-	PriorFindings    string          // 可选：上一轮审查线索，只提供给规划与调查
-	BusinessContext  json.RawMessage
+	PythonPath            string          // uv 预备环境的固定解释器
+	WorkDir               string          // Python 工作目录（与受审源码分开）
+	StartTimeout          time.Duration   // 握手期限
+	RequestTimeout        time.Duration   // 单次请求期限（<= 0 表示不限制）
+	Args                  []string        // 固定为 -m minisca_agent；测试注入脚本覆盖
+	PipelineMode          string          // 可选："verify" | "single"
+	MaxContextTokens      int             // 可选：上下文 Token 上限覆盖
+	ResumeCheckpoint      json.RawMessage // 可选：检查点恢复状态
+	PriorFindings         string          // 可选：上一轮审查线索，只提供给规划与调查
+	BusinessContext       json.RawMessage
 	SourceProbePath       string          // 可选：无模型复核探针读取的快照路径
 	StagePayload          json.RawMessage // 可选：ScanFlow 阶段执行载荷（handoff 或 blind_input）
 	EnableBusinessProfile bool            // 可选：规划前自动运行 BusinessProfiler 提炼项目业务背景画像

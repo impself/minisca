@@ -2,7 +2,7 @@
 
 MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告。用户上传一个 ZIP，可以补充审查重点；页面显示执行进度、报告和源码引用。Go 管理后端服务与任务，Python 负责 Agent 的阅读、判断和问答。
 
-**W7 · Web 主审查流全面接入 V3 ScanFlow 并行队列**已完成：启用 `minisca serve --scanflow`（或 `MINISCA_EXECUTION_MODE=scanflow`）后，网页端 ZIP 上传、受控 Git/增量复审、样例体验与技术/业务续审均直接入队 V3 ScanFlow 四阶段 DAG（`plan → investigate → verify → finalize`），由多个独立 `minisca worker` 进程通过 Redis/Asynq 并行执行并统一归属模型账本与证据（默认 `minisca serve` 零 Redis 单进程模式保持 100% 不变）；已完成 4 Worker 真实 `glm-5.3` 全量与 Git 增量复审（约 `1.8×–2.2×` 并行加速）、实时 Chrome 浏览器检查及全量 13 包 PG 18.1 + Redis 7 集成回归。交付范围与验收依据见 [W7 开发规格](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md)、[W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
+**当前主架构 · 统一 Go ScanFlow 并行引擎（零 Redis 内嵌 PG Worker 池）+ V3 深度审计与 Web 工作台**已就绪：`minisca serve` 与 `minisca review run` 均默认统一走 Go ScanFlow 引擎（`plan → investigate → batch verify → arbitrate → synthesize → finalize`），本地单机直接通过进程内 PostgreSQL Worker 池（`--workers 2`，`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY`）零 Redis 运行，多机水平扩展通过 `serve --external-worker`（或 `MINISCA_EXECUTION_MODE=scanflow-redis`）经 Redis/Asynq 派发给独立 `minisca worker`；支持快照级共享只读缓存（文件/Symbols/AttackSurface/Semgrep）、Prompt Cache 保护、有界并发争议仲裁、组合攻击链图谱、批量复核明细、SARIF 2.1.0 导出及 `minisca-semgrep-v4.0`（10 文件 85 条规则 / 82 正反例）。交付范围与验收依据见 [W7 开发规格](docs/specs/W7-Web主审查流接入ScanFlow并行队列.md)、[W6 开发规格](docs/specs/W6-高噪降误报与工程深化收口.md)、[W5 开发规格](docs/specs/W5-攻击面可视化与技能沉淀.md) 与[完整开发计划](docs/outputs/CodeScan-Distributed-完整开发计划.md)。
 
 ## 当前进度
 
@@ -106,8 +106,8 @@ go run ./cmd/minisca task create --git-url https://example.com/org/repo.git [--r
 go run ./cmd/minisca task list
 go run ./cmd/minisca task show <任务编号> [--symbols] [--symbol <符号名>] [--semgrep [--rules-dir <规则目录>]] [--attack-surface]
 go run ./cmd/minisca agent check --task <任务编号>   # 检查 WorkerHost 与 tree/search/read/symbols/attack_surface/semgrep/env 探针
-go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080，零 Redis 单进程模式）
-go run ./cmd/minisca serve --scanflow                # 启动队列模式 Web（需先启动 Redis 与 1+ 个 minisca worker）
+go run ./cmd/minisca serve                           # 启动本地 Web（默认 127.0.0.1:8080，零 Redis 内嵌 PG Worker 池 --workers 2）
+go run ./cmd/minisca serve --external-worker         # 启用外部 Worker 模式（需启动 Redis 与 1+ 个 minisca worker）
 ~~~
 
 V3 源码读取诊断使用固定阶段工作流。启动 Worker 前应用全部数据库迁移、准备项目的 uv 环境并启动 Redis，然后在仓库根目录分别启动两个 Worker，再给已导入的就绪任务提交诊断：
@@ -196,16 +196,16 @@ go run ./cmd/minisca serve
 
 ### 审查执行与独立评测入口
 
-`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode verify|single]` 经 Go WorkerHost 启动 Python 调查，`--prompt` 可省略。支持多角色独立复核模式（`verify`）与单 Agent 对照模式（`single`），不设人为调用次数、Token 或轮次上限（保留调用账本、手动暂停恢复与连续协议异常熔断）。每次模型调用进入 `model_calls` 账本并结算 token 用量，公开源码范围限制继续生效。
+`go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode scanflow|arbitrate|verify|single] [--workers 2] [--detach]` 默认使用与 Web 一致的 Go ScanFlow 纯 PG 并发引擎（`scanflow`/`arbitrate`），也保留单进程对照模式（`verify` 独立复核 / `single` 单 Agent），不设人为调用次数、Token 或轮次上限（保留调用账本、手动暂停恢复与连续协议异常熔断）。每次模型调用进入 `model_calls` 账本并结算 token 与 `cached_tokens` 用量，公开源码范围限制继续生效。
 
-`serve` 为页面提交使用同一登记与发送路径。两种执行入口遵守同一实例锁，同一时刻只有一个执行实例（常驻 serve 持锁时 CLI 会排队等待）。通过 `go run ./cmd/minisca review show <运行编号>` 查询已保存结果，不启动 Python 或发送模型请求。页面内发送补充重点会在同一快照上创建新运行：同一重点重复提交复用原运行，新重点关联父运行。
+CLI ScanFlow 模式通过 PostgreSQL 事务租约与常驻 `serve` 安全并发协作，不再与 `serve` 互斥；默认收到 Ctrl+C 中断信号时会自动取消该运行以防后台继续消耗模型额度（如需保留交由 `serve` 后台续跑可加 `--detach`）。仅双 `serve` 之间与单进程对照模式各自持有独立实例锁。通过 `go run ./cmd/minisca review show <运行编号>` 查询已保存结果，不启动 Python 或发送模型请求。页面与 HTTP 支持下载同一份报告的 `report.json`、`report.md` 与 `report.sarif`（SARIF 2.1.0）。
 
 独立评测位于 `eval/`（`minisca_eval`）：使用 `uv run --project eval --locked minisca-eval fetch` 通过公开 `review show` CLI 或 HTTP 拉取持久化报告，使用 `minisca-eval score` 读取仓外人工标签目录离线复算规则扫描、单 Agent 与多角色独立复核指标（零模型调用）。
 
 ## 开发与验证
 
 - internal/app 提供导入与快照查询的共用处理；internal/config、internal/llm、internal/store、internal/workspace、internal/tools（含 Tree-sitter `symbols.go` 与 Semgrep `semgrep.go`）分别管理配置、模型通信、持久化、快照导入与源码分析。cmd/minisca 提供命令行入口，`rules/semgrep/` 存放固定本地规则与正反例测试。
-- 在仓库根目录运行 `make check`，检查自有 Go 格式、静态检查和测试，编译并单元测试在线 Agent（`agent/`）与独立评测（`eval/`），检查前端类型（`web/`），并确认计划文件存在。Go 范围仅为 `cmd` 与 `internal`，Python 为 `agent` 与 `eval`，前端为 `web`，不执行导入项目或参考仓库中的测试。Semgrep 规则正反例验证在根目录执行 `semgrep scan --metrics=off --test rules/semgrep`（Windows 下建议设置 `PYTHONUTF8=1` 与独立 `SEMGREP_SETTINGS_FILE`）。数据库测试使用 `MINISCA_TEST_PG_DSN` 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
+- 在仓库根目录运行 `make check`，检查自有 Go 格式、静态检查、`-race -p 1` 测试，编译并单元测试在线 Agent（`agent/`）与独立评测（`eval/`），检查前端类型、前端单测、生产构建与首屏体积门禁（`web/`），验证本地 Semgrep 规则正反例（`minisca-semgrep-v4.0`，10 文件 85 条规则 / 82 用例），并确认计划文件存在。Go 范围仅为 `cmd` 与 `internal`，Python 为 `agent` 与 `eval`，前端为 `web`，不执行导入项目或参考仓库中的测试。数据库测试使用 `MINISCA_TEST_PG_DSN` 指定的专用 PostgreSQL 18 测试库，未设置时跳过。
 - 默认测试使用真实文件、ZIP、校验器和专用数据库，不发送供应商请求。模型测试覆盖无效地址、请求取消与已过期上下文；供应商回复、用量和审查质量按授权模型验收另行检查。
 - 前端检查在 `web/` 执行 `npm ci`、`npm run typecheck` 和 `npm run build`。Python 与协议检查命令随对应任务交付，检查范围限于 MiniSCA 自有目录。V1 验收保存真实进程、通信消息、权限拒绝、异常退出和模型请求编号；文档、构建与完整流程验收分别记录。
 - docs/work 保存参考材料。CloudBuy 留作独立评测，人工标签与参考答案保存在 Agent 无权读取的位置。发布成果附真实运行记录。

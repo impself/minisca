@@ -252,37 +252,40 @@ func (s *Store) FinalizePausedRun(ctx context.Context, scanID, runID string) (Ru
 	return RunReportResult{Status: "completed", Report: report}, nil
 }
 
-// RecoverInterruptedRuns 把仍处于 running 状态的运行标记为实例中断失败，
-// 并写入唯一 run.failed 事件。由新执行实例在取得实例锁后调用（不做
-// 自动恢复，只保存中断材料）。
-func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
-	if err := s.recoverPendingScans(ctx); err != nil {
-		return nil, err
-	}
+// InterruptedRunIDs 返回仍为 running 且没有当前代次工作项的运行。
+func (s *Store) InterruptedRunIDs(ctx context.Context) ([]string, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT r.id::text FROM review_runs r WHERE r.status='running'
 		 AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.run_id = r.id AND w.generation = r.generation)`)
 	if err != nil {
 		return nil, fmt.Errorf("find interrupted runs: %w", err)
 	}
-	var runIDs []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		runIDs = append(runIDs, id)
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("find interrupted runs: %w", err)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+	return ids, nil
+}
+
+// FailInterruptedRuns 把运行标记为实例中断失败：未结算的模型请求置为 unknown，
+// 并各写入一条 run.failed 事件。已离开 running 的运行跳过，材料保留待人工处理。
+// executorLock 是单进程执行者持有的咨询锁：每条运行在取得该锁的事务内登记，
+// 取不到说明仍有执行者在运行，本次及之后的运行保持原状。
+func (s *Store) FailInterruptedRuns(ctx context.Context, runIDs []string, executorLock int64) ([]string, error) {
 	var recovered []string
 	for _, runID := range runIDs {
 		tx, err := s.pool.Begin(ctx)
 		if err != nil {
 			return recovered, err
+		}
+		var locked bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock($1)`, executorLock).Scan(&locked); err != nil {
+			_ = tx.Rollback(ctx)
+			return recovered, err
+		}
+		if !locked {
+			_ = tx.Rollback(ctx)
+			break
 		}
 		failure := "执行实例中断（进程终止），材料保留待人工处理"
 		tag, err := tx.Exec(ctx,
@@ -321,7 +324,9 @@ func (s *Store) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
 	return recovered, nil
 }
 
-func (s *Store) recoverPendingScans(ctx context.Context) error {
+// RecoverPendingScans 结束原实例遗留的启动中审查：导入未完成的登记失败，
+// 源码已就绪但审查未启动的登记启动失败；已导入的快照仍可用于续审。
+func (s *Store) RecoverPendingScans(ctx context.Context) error {
 	rows, err := s.pool.Query(ctx, `SELECT id::text, import_status FROM tasks WHERE start_pending`)
 	if err != nil {
 		return err

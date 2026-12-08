@@ -26,7 +26,7 @@ func TestRecoverInterruptedScansAndChat(t *testing.T) {
 	}
 
 	for range 2 {
-		if _, err := st.RecoverInterruptedRuns(ctx); err != nil {
+		if err := st.RecoverPendingScans(ctx); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.RecoverInterruptedAgentCalls(ctx); err != nil {

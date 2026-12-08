@@ -42,7 +42,7 @@ func TestSourceProbeWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if runs, err := s.Store.RecoverInterruptedRuns(t.Context()); err != nil || len(runs) != 0 {
+	if runs, err := s.RecoverInterruptedRuns(t.Context()); err != nil || len(runs) != 0 {
 		t.Fatalf("平台实例恢复不得结束由 Worker 管理的运行：%v, %v", runs, err)
 	}
 

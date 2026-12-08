@@ -755,7 +755,7 @@ func TestDeleteScanAndAgentSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Complete(t.Context(), decision.CallID, new(3), new(1)); err != nil {
+	if err := gate.Complete(t.Context(), decision.CallID, new(3), new(1), nil); err != nil {
 		t.Fatal(err)
 	}
 

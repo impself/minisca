@@ -446,3 +446,40 @@ func TestWorkNotifierUnlistensOnRelease(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalPoolListenerLeavesSingleConnectionUsable 回归测试：LISTEN 监听不得占用业务连接池，
+// 否则 pool_max_conns=1 时监听就绪后普通查询与任务领取都拿不到连接。
+func TestLocalPoolListenerLeavesSingleConnectionUsable(t *testing.T) {
+	f := newFlow(t)
+	run := f.startRun(t)
+
+	cfg := f.pool.Config()
+	cfg.MaxConns, cfg.MinConns = 1, 1
+	small, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(small.Close)
+
+	poolCtx, stop := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		stop()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		_, _ = scanflow.RunSingleRunLocal(poolCtx, small, "single-conn", run.RunID, 1,
+			func(context.Context, scanflow.Lease) (scanflow.Execution, error) {
+				return scanflow.Execution{}, nil
+			})
+	}()
+	waitForWorkListener(t, f)
+
+	queryCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var one int
+	if err := small.QueryRow(queryCtx, "SELECT 1").Scan(&one); err != nil {
+		t.Fatalf("通知监听就绪后，普通查询无法获取连接：%v", err)
+	}
+}

@@ -232,10 +232,10 @@ func TestWorkStageGatewaySubKeyParallelAuthorizePG(t *testing.T) {
 	}
 
 	p1, c1, p2, c2 := 100, 20, 120, 30
-	if err := gate.Complete(ctx, d1.CallID, &p1, &c1); err != nil {
+	if err := gate.Complete(ctx, d1.CallID, &p1, &c1, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Complete(ctx, d2.CallID, &p2, &c2); err != nil {
+	if err := gate.Complete(ctx, d2.CallID, &p2, &c2, nil); err != nil {
 		t.Fatal(err)
 	}
 

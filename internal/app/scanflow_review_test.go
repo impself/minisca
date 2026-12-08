@@ -101,7 +101,7 @@ func testSourceReviewAuthorization(t *testing.T, status string) {
 	gate := modelgate.New(s.Store.Pool())
 	if status == "completed" {
 		prompt, completion := 50, 12
-		err = gate.Complete(ctx, firstCall.CallID, &prompt, &completion)
+		err = gate.Complete(ctx, firstCall.CallID, &prompt, &completion, nil)
 	} else {
 		err = gate.MarkUnknownAfterAuthorize(ctx, firstCall.CallID)
 	}

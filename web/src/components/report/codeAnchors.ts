@@ -71,3 +71,16 @@ export function findMatchingAnchorIndex(
   if (exact >= 0) return exact;
   return anchors.findIndex((a) => a.start <= range.end && a.end >= range.start);
 }
+
+// resolveFocusRange 返回查看器当前高亮的区间：点击传入的区间保持原样，
+// 只有手动切换锚点后才改用锚点区间；没有点击区间时定位到当前锚点。
+export function resolveFocusRange(
+  anchor: CodeAnchor | undefined,
+  clicked: { start: number; end: number } | undefined,
+  manual: { start?: number; end?: number } | null,
+): { start: number; end: number } | undefined {
+  const manualActive = manual !== null && clicked !== undefined
+    && manual.start === clicked.start && manual.end === clicked.end;
+  if (clicked && !manualActive) return clicked;
+  return anchor && { start: anchor.start, end: anchor.end };
+}

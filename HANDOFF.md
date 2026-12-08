@@ -16,12 +16,12 @@
 | `cmd/minisca/` | help、serve（默认零 Redis 内嵌 PG Worker 池 `--workers 2`，`--external-worker` / `MINISCA_EXECUTION_MODE=scanflow-redis` 切回 Redis/Asynq）、agent check、review run／show（默认 `scanflow` 并发安全不与 `serve` 互斥，支持 `--detach` / `--workers` / `--mode`）、llm、db、worker 与 task（含 `--git-url`/`--ref`/`--base-task`/`--symbols`/`--semgrep`/`--rules-dir`/`--attack-surface`）的参数与输出 |
 | `internal/app/` | 导入（ZIP / 受控 Git `git_import.go` / 快照级增量差异 `incremental.go`）、快照与共享只读缓存挂载、源码与分析工具分发、WorkerHost 执行、按职责拆分的 ScanFlow 引擎（`scanflow_full_review.go` / `scanflow_stages.go` / `scanflow_verify.go` / `scanflow_arbitrate.go` / `scanflow_finalize.go`：含批量盲复核、有界并发仲裁与 `stage_synthesize` 归约）、统一模型与报告处理（含 `report_evidence.go`、`report_attack_surface.go`、`report_markdown.go`、`report_sarif.go`）、`skill_curation.go` / `skill_templates.go` / `snapshot_tags.go` 与分离式实例锁（`instance.go`） |
 | `internal/httpapi/` | 上传、受控 Git 导入 `POST /api/scans/git`、增量复审、历史、漏洞台账 `/api/findings`、用量统计 `/api/usage`、暂停恢复与终止、单次运行 `stage_timings`、工作项只读详情 `/api/scans/:id/runs/:run_id/work-items/:work_id`、报告导出（`report.json` / `report.md` / `report.sarif`）、技能草稿 `/findings/:index/skill-draft`、快照技能推荐 `/recommended-skills`、SSE（`event_hub` 实时 NOTIFY 推送）、工具注册表（实时 Semgrep v4.0 探测）与生产静态页面 |
-| `internal/store/` | 任务（迁移 `040`）、报告、事件与 `event_hub.go`（PG `LISTEN/NOTIFY` 单连接扇出，退出 `UNLISTEN` 防池污染）、证据、模型调用归属、检查点、工作项计时/依赖边与只读联查（`scanflow_inspection.go`，支持 `batch_verdicts` 与前缀证据归属）、技能包；`FinishRunReportTx` 同事务保存终态并广播 `pg_notify` |
+| `internal/store/` | 任务（迁移 `040`）、报告、事件与 `event_hub.go`（PG `LISTEN/NOTIFY` 单连接扇出，退出 `UNLISTEN` 防池污染）、证据、模型调用归属（迁移 `041` 增加 `cached_tokens` 结算列）、检查点、工作项计时/依赖边与只读联查（`scanflow_inspection.go`，支持 `batch_verdicts` 与前缀证据归属）、技能包；`FinishRunReportTx` 同事务保存终态并广播 `pg_notify` |
 | `internal/tools/` | Scope、目录、检索、分段读取、引用、覆盖、进程级有界共享只读缓存（`shared_cache.go`：`singleflight` + `DoContext` 覆盖文件行、Tree-sitter 倒排索引、攻击面与 Semgrep）、Tree-sitter 结构导航（`symbols.go`）、四语言只读攻击面识别（`attack_surface*.go`）与 Semgrep 受控分析及规则清单探测（`semgrep.go`、`semgrep_exec.go`、`semgrep_rules.go`） |
 | `internal/workspace/` | ZIP 快照导入、清单生成与受控 HTTP/HTTPS Git 导入（`git.go`，SSRF/ref 校验、无 `.git/` 导出） |
 | `internal/skillpkg/` | 标准 Agent Skill 包（`SKILL.md` frontmatter 含 `tags` + 附属文件）解析、校验与 ZIP 导出 |
 | `internal/modelgate/` | 准入（含 `investigate`/`summarize`/`format`/`plan`/`verify`/`arbitrate`）、请求幂等关联、拒绝、完成与未知状态（不设人为调用/Token 上限） |
-| `internal/scanflow/` | V3 阶段建图（含 `ExpandInvestigateWithSubtasks` 动态子任务与批量复核）与双执行池：纯 PG 内嵌本地并发池（`local_pool.go`：`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` 瞬时唤醒 + 过期耗尽僵尸 Run 回收）与多机 Redis/Asynq 派发器/补偿器；领取以 `fencing_token` 识别，加锁顺序先运行行后工作项 |
+| `internal/scanflow/` | V3 阶段建图（含 `ExpandInvestigateWithSubtasks` 动态子任务与批量复核）与双执行池：纯 PG 内嵌本地并发池（`local_pool.go`：`FOR UPDATE SKIP LOCKED` + `LISTEN/NOTIFY` 独立连接瞬时唤醒 + 过期耗尽僵尸 Run 回收）与多机 Redis/Asynq 派发器/补偿器；领取以 `fencing_token` 识别，加锁顺序先运行行后工作项 |
 | `internal/workerhost/` | 固定 Python 入口、双向 JSONL（4 MiB 上限）、握手、请求关联、身份、执行模式/恢复检查点参数、期限和跨平台进程树回收 |
 | `internal/llm/` | Go 供应商客户端、回复、用量（含 `CachedTokens` 兼容 OpenAI/GLM/DeepSeek）与 HTTP 429 退避 |
 | `agent/src/minisca_agent/` | protocol、ToolDispatcher、LLMClient（`messages` 非空时消除双倍 `materials` 载荷）、`harness.py`（Prompt Cache 稳定工具前缀与并行只读工具）、`context_selector.py`、`profiler.py`（业务画像）、`roles.py`（`Planner → Worker → FileBatchVerifier → Arbiter`）、`synthesizer.py`（归约与组合攻击链）、`eval_expr.py`、`cwe_playbooks.py`、`tool_schemas.py`、`BaseAgent` 与 `ScanPipeline`（含 `stage_plan`/`stage_investigate`/`stage_verify`/`stage_arbitrate`/`stage_synthesize`） |
@@ -45,7 +45,7 @@
 - 导入与源码读取保持快照摘要、原始字节和行号语义；读取后关闭目录与文件句柄。范围、分页、截断和引用通过正式工具实现核对。
 - HTTP、CLI 与 Python 的运行 deadline 和请求等待共同检查，模型等待覆盖供应商配置，结束操作保存对应结果。已发送和未知请求继续记账。
 - `review run --task <任务编号>`（可带 `--prompt`、`--mode scanflow|arbitrate|verify|single`、`--workers 2`、`--detach`）默认走 Go ScanFlow 纯 PG 本地并发池；`review show <运行编号>` 读取持久结果；`task show <任务编号> --semgrep [--rules-dir <目录>] --json` 可直接导出规则扫描 JSON。查询与计分不调用模型。
-- 启动服务由用户手动执行；不执行导入源码与参考仓库的脚本。启动本地 PostgreSQL 后可执行 `go run ./cmd/minisca db migrate` 应用至迁移 `040`。
+- 启动服务由用户手动执行；不执行导入源码与参考仓库的脚本。启动本地 PostgreSQL 后可执行 `go run ./cmd/minisca db migrate` 应用至迁移 `041`。
 
 ## 4. 执行与记录
 

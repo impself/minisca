@@ -42,6 +42,20 @@ func AcquireLegacySingleLock(ctx context.Context, s *Service) (*InstanceLock, er
 	return acquireAdvisoryLock(ctx, s, legacySingleRunLockKey)
 }
 
+// RecoverInterruptedRuns 在 serve 取得实例锁后登记原实例遗留的中断材料。
+// verify/single 模式的运行没有工作项、由持单进程锁的 CLI 执行，登记前逐条确认
+// 这把锁已无人持有；锁被占用时运行保持原状，留待下次启动登记。
+func (s *Service) RecoverInterruptedRuns(ctx context.Context) ([]string, error) {
+	if err := s.Store.RecoverPendingScans(ctx); err != nil {
+		return nil, err
+	}
+	runIDs, err := s.Store.InterruptedRunIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.FailInterruptedRuns(ctx, runIDs, legacySingleRunLockKey)
+}
+
 func acquireAdvisoryLock(ctx context.Context, s *Service, key int64) (*InstanceLock, error) {
 	conn, err := s.Store.AcquireConn(ctx)
 	if err != nil {

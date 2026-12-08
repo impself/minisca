@@ -50,12 +50,16 @@ func TestPauseResumeAndFinalizeIntegration(t *testing.T) {
 	}
 
 	// 恢复中不能误将 paused 标为失败。
-	recovered, err := s.RecoverInterruptedRuns(ctx)
+	interrupted, err := s.InterruptedRunIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := s.FailInterruptedRuns(ctx, interrupted, 730003)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(recovered) != 0 {
-		t.Fatalf("RecoverInterruptedRuns must ignore paused runs, recovered=%v", recovered)
+		t.Fatalf("FailInterruptedRuns must ignore paused runs, recovered=%v", recovered)
 	}
 	cp, err := s.LatestCheckpoint(ctx, task.ID, runID)
 	if err != nil {

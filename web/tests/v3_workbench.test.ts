@@ -7,6 +7,7 @@ import {
   collectCandidateAnchorsForPath,
   collectReportAnchorsForPath,
   findMatchingAnchorIndex,
+  resolveFocusRange,
 } from '../src/components/report/codeAnchors';
 import type { AttackChain, CandidateAnnotation, ReportCandidate } from '../src/api';
 
@@ -175,6 +176,14 @@ test('collectCandidateAnchorsForPath 与 collectReportAnchorsForPath 收集排�
   assert.equal(findMatchingAnchorIndex(single, { start: 99, end: 100 }), -1);
   assert.equal(findMatchingAnchorIndex(single, undefined), 0);
   assert.equal(findMatchingAnchorIndex([], { start: 1, end: 2 }), -1);
+
+  // 相交锚点只用于标记当前锚点，不得覆盖用户点击的精确区间。
+  const clickedFocus = resolveFocusRange(single[1], { start: 26, end: 30 }, null);
+  assert.deepEqual(clickedFocus, { start: 26, end: 30 });
+  // 手动切换锚点后才改用锚点区间；外部区间变化后，这次选择失效。
+  assert.deepEqual(resolveFocusRange(single[1], { start: 26, end: 30 }, clickedFocus), { start: 25, end: 28 });
+  assert.deepEqual(resolveFocusRange(single[1], { start: 27, end: 30 }, clickedFocus), { start: 27, end: 30 });
+  assert.deepEqual(resolveFocusRange(single[1], undefined, null), { start: 25, end: 28 });
 
   const candB: ReportCandidate = {
     title: '越权',

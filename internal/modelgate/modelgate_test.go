@@ -92,13 +92,20 @@ func TestAuthorizeRegistersAndSettles(t *testing.T) {
 	if _, err := gate.Authorize(ctx, scanID, "", "bad-purpose", "unknown", 0, "", ""); err == nil {
 		t.Fatal("未知 purpose 应报错")
 	}
-	// completed 结算与重复结算拒绝。
-	pt, ct := 10, 20
-	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err != nil {
+	// completed 结算与重复结算拒绝；缓存命中的输入 token 一并入账。
+	pt, ct, cached := 10, 20, 8
+	if err := gate.Complete(ctx, d1.CallID, &pt, &ct, &cached); err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Complete(ctx, d1.CallID, &pt, &ct); err == nil {
+	if err := gate.Complete(ctx, d1.CallID, &pt, &ct, &cached); err == nil {
 		t.Fatal("重复结算应失败")
+	}
+	var stored *int
+	if err := gate.pool.QueryRow(ctx, `SELECT cached_tokens FROM model_calls WHERE call_id=$1::uuid`, d1.CallID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored == nil || *stored != cached {
+		t.Fatalf("cached_tokens 应结算入账，得到 %v", stored)
 	}
 	// 无发送资格登记 denied；发送失败（结果未知）保留 unknown。
 	d3, err := gate.Authorize(ctx, scanID, runID, "no-grant", "investigate", 0, "", "")

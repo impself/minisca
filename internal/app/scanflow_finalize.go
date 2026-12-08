@@ -22,6 +22,29 @@ func finishRunCompleted(runID string, result []byte) func(context.Context, pgx.T
 	}
 }
 
+// mergedReport 是终稿校验与覆盖率重建共同依赖的报告部分。
+type mergedReport struct {
+	Candidates []reportFinding  `json:"candidates"`
+	Excluded   []reportFinding  `json:"excluded"`
+	OpenItems  []reportOpenItem `json:"open_items"`
+}
+
+// checkMergedReport 序列化汇总报告，并校验其中全部源码引用与业务规则引用。
+func (s *Service) checkMergedReport(ctx context.Context, lease scanflow.Lease, scope tools.Scope, obj map[string]any) ([]byte, mergedReport, error) {
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return nil, mergedReport{}, err
+	}
+	var parsed mergedReport
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, mergedReport{}, err
+	}
+	if err := s.validateReportEvidence(ctx, lease.Run.ScanID, lease.Run.RunID, scope, parsed.Candidates, parsed.Excluded, parsed.OpenItems); err != nil {
+		return nil, mergedReport{}, err
+	}
+	return raw, parsed, nil
+}
+
 func (s *Service) finalizeScanFlowReview(
 	ctx context.Context,
 	lease scanflow.Lease,
@@ -155,26 +178,18 @@ func (s *Service) finalizeScanFlowReview(
 	if businessProfile != nil {
 		mergedObj["business_profile"] = businessProfile
 	}
+	mergedRaw, parsed, err := s.checkMergedReport(ctx, lease, effScope, mergedObj)
+	if err != nil {
+		return scanflow.Execution{Failure: fmt.Errorf("validate merged report: %w", err)}, nil
+	}
 	if enablePostVerifyStages && len(candidates) >= 2 {
 		if synthObj := s.synthesizeScanFlowReport(ctx, lease, details, run, effScope, config, mergedObj); synthObj != nil {
-			mergedObj = synthObj
+			// 归并把重复候选的引用并入保留项，独立复核凭证不一定覆盖这些引用。
+			// 归并稿通不过校验时保留归并前的报告，两条候选各自保留独立取证结果。
+			if raw, merged, serr := s.checkMergedReport(ctx, lease, effScope, synthObj); serr == nil {
+				mergedRaw, parsed = raw, merged
+			}
 		}
-	}
-	mergedRaw, err := json.Marshal(mergedObj)
-	if err != nil {
-		return scanflow.Execution{}, err
-	}
-
-	var parsed struct {
-		Candidates []reportFinding  `json:"candidates"`
-		Excluded   []reportFinding  `json:"excluded"`
-		OpenItems  []reportOpenItem `json:"open_items"`
-	}
-	if err := json.Unmarshal(mergedRaw, &parsed); err != nil {
-		return scanflow.Execution{Failure: err}, nil
-	}
-	if err := s.validateReportEvidence(ctx, lease.Run.ScanID, lease.Run.RunID, effScope, parsed.Candidates, parsed.Excluded, parsed.OpenItems); err != nil {
-		return scanflow.Execution{Failure: fmt.Errorf("validate merged report: %w", err)}, nil
 	}
 
 	// 从数据库 run_evidence 确定性重建覆盖率并附加攻击面核对，不依赖本地文件。

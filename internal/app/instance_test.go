@@ -75,3 +75,58 @@ func TestServeLockIsolationAndCancelScanFlowRunBestEffort(t *testing.T) {
 		t.Fatalf("release reacquired serve lock: %v", err)
 	}
 }
+
+// TestStartupRecoveryKeepsRunHeldByLegacyLock 回归测试：verify/single 模式的运行没有工作项，
+// 由持单进程锁的 CLI 执行；serve 启动恢复不得在它仍在运行时把运行标为 failed。
+func TestStartupRecoveryKeepsRunHeldByLegacyLock(t *testing.T) {
+	service := newTestService(t)
+	ctx := t.Context()
+	imported, err := service.ImportTask(ctx, writeSourceZip(t), ScanInput{Goal: "核对启动恢复"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanID := imported.Task.ID
+	runID, err := service.Store.StartReview(ctx, scanID, *imported.Task.SourceDigest, "offline-test", "", "", store.RunIdempotency{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	serve, err := AcquireInstanceLock(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = serve.Release(ctx) }()
+	cli, err := AcquireLegacySingleLock(ctx, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Release(ctx) }()
+
+	if recovered, err := service.RecoverInterruptedRuns(ctx); err != nil || len(recovered) != 0 {
+		t.Fatalf("CLI 仍持单进程锁时不应登记中断运行：recovered=%v err=%v", recovered, err)
+	}
+	run, err := service.Store.GetRun(ctx, scanID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "running" {
+		t.Fatalf("CLI 仍持有执行锁，Web 启动恢复将运行改为 %s", run.Status)
+	}
+
+	// CLI 退出后锁被释放，同一运行已没有执行者，下次启动才登记为失败。
+	if err := cli.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	cli = nil
+	recovered, err := service.RecoverInterruptedRuns(ctx)
+	if err != nil || len(recovered) != 1 || recovered[0] != runID {
+		t.Fatalf("CLI 退出后应登记该运行：recovered=%v err=%v", recovered, err)
+	}
+	run, err = service.Store.GetRun(ctx, scanID, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "failed" {
+		t.Fatalf("CLI 退出后启动恢复应将运行标为 failed，得到 %s", run.Status)
+	}
+}

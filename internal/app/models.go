@@ -122,6 +122,13 @@ func (s *Service) resolveScanLLM(ctx context.Context) (*llm.Client, string, stri
 	return s.resolveActiveProfileClient(active, err)
 }
 
+// ScanModelAvailable 报告当前能否建立真实发送客户端：文件、环境或数据库生效配置
+// 任一可用即为真，供 CLI 决定保护时限。
+func (s *Service) ScanModelAvailable(ctx context.Context) bool {
+	client, _, _, err := s.resolveScanLLM(ctx)
+	return err == nil && client != nil
+}
+
 // resolveScanLLMForPurpose 在 resolveScanLLM 基础上按请求用途应用可选分级模型路由
 // （如 plan/verify 使用轻量快模型，investigate/arbitrate 使用强推理模型）。
 // 未配置对应路由或运行于受控网关强制模式时保持原模型不变。

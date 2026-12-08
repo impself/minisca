@@ -4,9 +4,16 @@ import (
 	"context"
 	jsonv1 "encoding/json"
 	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/impself/minisca/internal/config"
+	"github.com/impself/minisca/internal/llm"
 	"github.com/impself/minisca/internal/modelgate"
 	"github.com/impself/minisca/internal/scanflow"
 	"github.com/impself/minisca/internal/store"
@@ -49,7 +56,7 @@ func TestScanFlowStageRejectsRetryWithUnsettledModelCall(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := gate.Complete(ctx, completed.CallID, nil, nil); err != nil {
+			if err := gate.Complete(ctx, completed.CallID, nil, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			original, err := gateway.authorize(ctx, task.ID, runID, "first-request-id", "plan", 1, "ledger-test", "")
@@ -222,5 +229,149 @@ func TestScanFlowFinalizePreservesInvestigationEvidence(t *testing.T) {
 	if len(omitted) != 2 || omitted[0] != (omission{1, "file1.go", "token_budget_exceeded", "I1"}) ||
 		omitted[1] != (omission{1, "file2.go", "token_budget_exceeded", "I2"}) {
 		t.Errorf("应保留两个工作项各自的省略记录，实际 %+v", omitted)
+	}
+}
+
+// TestScanFlowFinalizeKeepsReportWhenMergedCandidateLacksCoverage 回归测试：归并阶段把重复
+// 候选的引用并入保留项后，保留项的独立复核凭证不再覆盖全部业务引用。此时应保留归并前的
+// 报告，不能让整份业务报告因校验失败而无法保存。
+func TestScanFlowFinalizeKeepsReportWhenMergedCandidateLacksCoverage(t *testing.T) {
+	python, err := filepath.Abs(filepath.Join("..", "..", DefaultPythonPath()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(python); err != nil {
+		t.Skipf("未找到固定 Python 解释器 %s: %v", python, err)
+	}
+	// 本地确定性 OpenAI 兼容服务端：归并阶段把两条候选判为重复并合并。
+	llmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{"delta": map[string]any{
+				"content": `{"synthesis":{"duplicate_groups":[{"keep":"C1","merge":["C2"]}],"attack_chains":[]}}`,
+			}}},
+		})
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	t.Cleanup(llmSrv.Close)
+
+	s := newTestService(t)
+	ctx := t.Context()
+	llmCfg := config.LLMConfig{BaseURL: llmSrv.URL, APIKey: "local-test-key", Model: "scanflow-test-model", Timeout: 30}
+	s.LLMConfig, s.LLM, s.ModelName = llmCfg, llm.New(llmCfg), llmCfg.Model
+	businessContext, err := ParseBusinessContext([]byte(`{"rules":["已关闭订单应显示为归档。"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := s.ImportTask(ctx, writeProbeArchive(t, "extra.go"), ScanInput{Goal: "核对订单状态归档"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanID, snapshot := imported.Task.ID, *imported.Task.SourceDigest
+	runID, err := s.StartScanFlowReview(ctx, store.ReviewRunInput{
+		TaskID: scanID, SnapshotDigest: snapshot, Model: "synthesis-test", BusinessContext: businessContext,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := s.SourceTools(ctx, scanID, tools.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+
+	pool := s.Store.Pool()
+	flow := scanflow.New(pool)
+	claim := func(key string) scanflow.Lease {
+		t.Helper()
+		var workID string
+		if err := pool.QueryRow(ctx, `SELECT id::text FROM work_items WHERE run_id = $1 AND work_key = $2`, runID, key).Scan(&workID); err != nil {
+			t.Fatal(err)
+		}
+		lease, err := flow.Claim(ctx, workID, 1, "synthesis-test", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lease
+	}
+	commit := func(lease scanflow.Lease, data []byte, next func(context.Context, pgx.Tx) error) {
+		t.Helper()
+		if _, _, err := flow.CommitEffect(ctx, lease, "work:"+lease.WorkID, data, next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(role, workKey, path string) reportRef {
+		t.Helper()
+		params, err := json.Marshal(reportRef{Path: path, Start: 1, End: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := s.handleToolRequest(ctx, source, snapshot, runID, nil, map[string]jsonv1.RawMessage{
+			"tool": jsonv1.RawMessage(`"read"`), "params": params,
+			"role": jsonv1.RawMessage(`"` + role + `"`), "work_id": jsonv1.RawMessage(`"` + workKey + `"`),
+		})
+		ref := reportRef{EvidenceID: "read-" + path}
+		if result["ok"] == true {
+			ref.EvidenceID, _ = result["evidence_id"].(string)
+		}
+		if result["ok"] != true || ref.EvidenceID == "" {
+			t.Fatalf("读取 %s 失败：%v", path, result)
+		}
+		ref.Path, ref.Start, ref.End = path, 1, 1
+		return ref
+	}
+
+	plan := claim("plan")
+	commit(plan, []byte(`{}`), func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ExpandPlan(ctx, tx, plan.Run, []scanflow.Item{{Key: "I1", Payload: []byte(`{}`)}})
+	})
+	investigate := claim("I1")
+	targetA := read("worker", "I1", "file1.go")
+	targetB := read("worker", "I1", "file2.go")
+	investigation, err := json.Marshal(map[string]any{
+		"format_version": "2", "stop_reason": "model_concluded",
+		"candidates": []map[string]any{
+			{"title": "已关闭订单未显示归档", "location": targetA, "refs": []reportRef{targetA}, "rule_ids": []string{"R1"}},
+			{"title": "归档状态未写回策略", "location": targetB, "refs": []reportRef{targetB}, "rule_ids": []string{"R1"}},
+		},
+		"excluded": []any{}, "open_items": []any{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(investigate, investigation, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ExpandInvestigate(ctx, tx, investigate.Run, "I1", [][]byte{[]byte(`{}`)})
+	})
+	verify := claim("I1/V-C1")
+	verifierA := read("verifier", "I1/V-C1", "file1.go")
+	verifierB := read("verifier", "I1/V-C1", "file2.go")
+	verification, err := json.Marshal(scanFlowVerifyResult{
+		Batch: true, InvestigateKey: "I1", WorkKey: "I1/V-C1",
+		Items: []scanFlowVerifyResult{
+			{InvestigateKey: "I1", CandidateIndex: 0, WorkKey: "I1/V-C1", Verdict: &scanFlowVerifierVerdict{Decision: "support", Reason: "独立确认", Refs: []reportRef{verifierA}}},
+			{InvestigateKey: "I1", CandidateIndex: 1, WorkKey: "I1/V-C1", Verdict: &scanFlowVerifierVerdict{Decision: "support", Reason: "独立确认", Refs: []reportRef{verifierB}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit(verify, verification, func(ctx context.Context, tx pgx.Tx) error {
+		return scanflow.ReleaseFinalize(ctx, tx, verify.Run)
+	})
+
+	finalize := claim("finalize")
+	execution, err := s.ExecuteScanFlowWork(ctx, finalize, workerhost.Config{PythonPath: python, WorkDir: t.TempDir(), StartTimeout: 30 * time.Second})
+	if err != nil || execution.Failure != nil {
+		t.Fatalf("归并稿缺独立复核覆盖时应保留原报告：%v，%v", err, execution.Failure)
+	}
+	var final struct {
+		Candidates []reportFinding `json:"candidates"`
+	}
+	if err := json.Unmarshal(execution.Result, &final); err != nil {
+		t.Fatal(err)
+	}
+	if len(final.Candidates) != 2 || len(final.Candidates[0].Refs) != 1 || final.Candidates[0].Refs[0].Path != "file1.go" ||
+		final.Candidates[1].Refs[0].Path != "file2.go" {
+		t.Fatalf("应保留归并前两条各自取证的候选：%s", execution.Result)
 	}
 }

@@ -110,14 +110,15 @@ func (s *Service) authorize(ctx context.Context, db modelQuery, scanID, runID, r
 	return Decision{CallID: callID}, nil
 }
 
-// Complete 结算一次已发送请求的用量；usage 为 nil 表示未知。
-func (s *Service) Complete(ctx context.Context, callID string, promptTokens, completionTokens *int) error {
+// Complete 结算一次已发送请求的用量；任一用量为 nil 表示该项未知。
+func (s *Service) Complete(ctx context.Context, callID string, promptTokens, completionTokens, cachedTokens *int) error {
 	tag, err := s.pool.Exec(ctx,
 		`UPDATE model_calls SET status='completed',
 		 prompt_tokens = COALESCE($2, prompt_tokens),
-		 completion_tokens = COALESCE($3, completion_tokens)
+		 completion_tokens = COALESCE($3, completion_tokens),
+		 cached_tokens = COALESCE($4, cached_tokens)
 		 WHERE call_id = $1::uuid AND status IN ('authorized','sent')`,
-		callID, promptTokens, completionTokens)
+		callID, promptTokens, completionTokens, cachedTokens)
 	if err != nil {
 		return err
 	}

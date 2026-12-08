@@ -3,7 +3,7 @@ import { Button, Tooltip } from 'antd';
 import { DownOutlined, UpOutlined } from '@ant-design/icons';
 import type { EvidenceDetail, ReportRef } from '../api';
 import type { CodeAnchor, CodeAnchorKind } from './report/types';
-import { findMatchingAnchorIndex } from './report/codeAnchors';
+import { findMatchingAnchorIndex, resolveFocusRange } from './report/codeAnchors';
 
 // EvidenceCode 渲染证据原文：行号按读取起始连续编号，引用区间高亮并把
 // 区间首行滚动到可视中部。供证据检视面板与图谱详情面板共用。
@@ -68,6 +68,8 @@ export function SnapshotCodeViewer({
     findMatchingAnchorIndex(anchorList, highlightRange),
   );
   const [scrollTick, setScrollTick] = useState(0);
+  // 手动切换锚点时记下当时的行区间；外部区间变化后，点击区间重新生效。
+  const [manualFocus, setManualFocus] = useState<{ start?: number; end?: number } | null>(null);
   const targetLineRef = useRef<HTMLDivElement>(null);
 
   const highlightStart = highlightRange?.start;
@@ -91,8 +93,9 @@ export function SnapshotCodeViewer({
     ? anchorList[activeAnchorIdx]
     : undefined;
 
-  const focusStart = activeAnchor?.start ?? highlightStart;
-  const focusEnd = activeAnchor?.end ?? highlightEnd;
+  const focus = resolveFocusRange(activeAnchor, highlightRange, manualFocus);
+  const focusStart = focus?.start;
+  const focusEnd = focus?.end;
 
   useEffect(() => {
     if (focusStart !== undefined) {
@@ -116,6 +119,7 @@ export function SnapshotCodeViewer({
       if (prev < 0) return delta >= 0 ? 0 : anchorList.length - 1;
       return (prev + delta + anchorList.length) % anchorList.length;
     });
+    setManualFocus({ start: highlightStart, end: highlightEnd });
     setScrollTick((n) => n + 1);
   };
 
@@ -162,6 +166,7 @@ export function SnapshotCodeViewer({
                 ].filter(Boolean).join(' ')}
                 onClick={() => {
                   setActiveAnchorIdx(idx);
+                  setManualFocus({ start: highlightStart, end: highlightEnd });
                   setScrollTick((n) => n + 1);
                 }}
               >

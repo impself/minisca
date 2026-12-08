@@ -101,9 +101,9 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 			"error": err.Error(), "call_id": decision.CallID}
 	}
 	var usage map[string]any
-	var promptTokens, completionTokens *int
+	var promptTokens, completionTokens, cachedTokens *int
 	if reply.Usage != nil {
-		promptTokens, completionTokens = &reply.Usage.PromptTokens, &reply.Usage.CompletionTokens
+		promptTokens, completionTokens, cachedTokens = &reply.Usage.PromptTokens, &reply.Usage.CompletionTokens, &reply.Usage.CachedTokens
 		usage = map[string]any{
 			"prompt_tokens":     reply.Usage.PromptTokens,
 			"completion_tokens": reply.Usage.CompletionTokens,
@@ -112,7 +112,7 @@ func (s *Service) handleModelRequest(ctx context.Context, gate *modelgate.Servic
 			usage["cached_tokens"] = reply.Usage.CachedTokens
 		}
 	}
-	if err := gate.Complete(settleCtx, decision.CallID, promptTokens, completionTokens); err != nil {
+	if err := gate.Complete(settleCtx, decision.CallID, promptTokens, completionTokens, cachedTokens); err != nil {
 		return failResult(err.Error())
 	}
 	res := map[string]any{"type": "model.result", "ok": true,

@@ -51,7 +51,7 @@ func TestFindingsUsageAndScansSummaryHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := gate.Complete(ctx, dec.CallID, new(25), new(15)); err != nil {
+	if err := gate.Complete(ctx, dec.CallID, new(25), new(15), nil); err != nil {
 		t.Fatal(err)
 	}
 	rep := []byte(`{"format_version":"1","stop_reason":"model_concluded","candidates":[{"title":"命令注入","location":{"path":"main.go","start":2,"end":2},"description":"d","poc":"p","verification":"v","impact":"i","refs":[],"verification_review":{"status":"confirmed_both","reason":"ok"}}]}`)

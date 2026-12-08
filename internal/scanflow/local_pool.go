@@ -288,7 +288,7 @@ func waitOrWake(ctx context.Context, wakeCh <-chan struct{}, d time.Duration) {
 	}
 }
 
-// workNotifier 维护单条 PostgreSQL LISTEN 连接监听 WorkNotifyChannel，
+// workNotifier 维护一条独立于业务连接池的 PostgreSQL LISTEN 连接监听 WorkNotifyChannel，
 // 断线自动指数退避重连，并将就绪/终态信号非阻塞扇出给全部本地订阅者。
 type workNotifier struct {
 	pool        *pgxpool.Pool
@@ -380,29 +380,20 @@ func (n *workNotifier) listenLoop(ctx context.Context) {
 }
 
 func (n *workNotifier) listenOnce(ctx context.Context) (bool, error) {
-	conn, err := n.pool.Acquire(ctx)
+	// 监听是长连接：从业务池借出会占满小连接池，让普通查询与任务领取拿不到连接。
+	conn, err := pgx.ConnectConfig(ctx, n.pool.Config().ConnConfig)
 	if err != nil {
 		return false, err
 	}
-	defer conn.Release()
+	defer conn.Close(ctx)
 
 	if _, err := conn.Exec(ctx, "LISTEN "+WorkNotifyChannel); err != nil {
 		return false, err
 	}
-	defer func() {
-		if conn.Conn().IsClosed() {
-			return
-		}
-		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		if _, err := conn.Exec(cleanCtx, "UNLISTEN "+WorkNotifyChannel); err != nil {
-			_ = conn.Conn().Close(cleanCtx)
-		}
-	}()
 	// LISTEN 建立成功立即触发一次唤醒，覆盖建连窗口期内可能遗漏的通知。
 	n.broadcast()
 	for {
-		msg, err := conn.Conn().WaitForNotification(ctx)
+		msg, err := conn.WaitForNotification(ctx)
 		if err != nil {
 			return true, err
 		}

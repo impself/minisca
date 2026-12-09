@@ -196,7 +196,7 @@
 }
 
 .ms-hero-step-index {
-  color: var(--ms-accent);
+  color: var(--ms-text-3);
   font-family: var(--ms-code-font);
   font-size: 10.5px;
   font-weight: 500;

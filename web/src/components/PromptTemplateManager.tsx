@@ -42,7 +42,7 @@ export function PromptTemplateManager({ templates, onChange }: {
     <div className="ms-workpage ms-prompt-template-page" role="region" aria-labelledby="ms-prompt-template-title" tabIndex={0}>
       <header className="ms-workpage-head">
         <h2 id="ms-prompt-template-title">提示词模板</h2>
-        <p>保存常用审查需求和提问。模板保存在当前浏览器，可从会话输入区插入。</p>
+        <p>保存常用的审查需求和提问，在会话输入区可以一键插入。模板只存在当前浏览器。</p>
       </header>
       <div className="ms-prompt-template-toolbar">
         <Input

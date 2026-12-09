@@ -25,13 +25,13 @@ interface FindingsViewProps {
 }
 
 const reviewLabelMap: Record<FindingItem['review_status'], { label: string; color: string }> = {
-  confirmed_both: { label: '独立复核确认', color: 'success' },
+  confirmed_both: { label: '复核确认', color: 'success' },
   disputed: { label: '复核有分歧', color: 'warning' },
-  unverified: { label: '待复核', color: 'default' },
+  unverified: { label: '未经复核', color: 'default' },
 };
 
 const verdictLabelMap: Record<FindingItem['verdict'], string> = {
-  pending: '待审核',
+  pending: '待确认',
   confirmed: '确认漏洞',
   false_positive: '误报',
 };
@@ -46,10 +46,6 @@ const reviewFilterOptions = [
   ...Object.entries(reviewLabelMap).map(([value, { label }]) => ({ value, label })),
 ];
 
-const verdictEditOptions = Object.entries(verdictLabelMap)
-  .filter(([value]) => value !== 'pending')
-  .map(([value, label]) => ({ value, label }));
-
 function findingRowKey(item: FindingItem): string {
   return `${item.run_id}:${item.item_index}`;
 }
@@ -57,10 +53,10 @@ function findingRowKey(item: FindingItem): string {
 function buildFindingsMarkdown(resp: FindingsResponse): string {
   const { summary, findings } = resp;
   const lines = [
-    '# MiniSCA 漏洞台账导出',
+    '# MiniSCA 问题汇总导出',
     '',
     `- 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-    `- 统计概览：共 ${summary.total} 项（待审核 ${summary.pending} · 已确认 ${summary.confirmed} · 误报 ${summary.false_positive} · 复核分歧 ${summary.disputed}）`,
+    `- 统计概览：共 ${summary.total} 项（待确认 ${summary.pending} · 确认漏洞 ${summary.confirmed} · 误报 ${summary.false_positive} · 复核分歧 ${summary.disputed}）`,
     `- 当前筛选条目：${findings.length} 项`,
     '',
   ];
@@ -70,8 +66,8 @@ function buildFindingsMarkdown(resp: FindingsResponse): string {
       '',
       `- 所属审查：${item.scan_goal || defaultScanGoalLabel}（${item.project_name} · \`${item.run_id.slice(0, 8)}\`）`,
       `- 漏洞位置：\`${item.location || '未标明路径'}\``,
-      `- 人工判定：${verdictLabelMap[item.verdict]}${item.note ? `（备注：${item.note}）` : ''}`,
-      `- 复核一致性：${reviewLabelMap[item.review_status].label}`,
+      `- 我的判定：${verdictLabelMap[item.verdict]}${item.note ? `（备注：${item.note}）` : ''}`,
+      `- 复核状态：${reviewLabelMap[item.review_status].label}`,
       '',
       `**问题描述**：${item.description || '—'}`,
       '',
@@ -98,9 +94,10 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
   const { data, error, notFound, loading, reload } = useResource(
     () => listFindings({ scope, projectId, verdict, reviewStatus, query }),
     [scope, projectId, verdict, reviewStatus, query],
-    '漏洞台账加载失败',
+    '问题汇总加载失败',
   );
   const annotateMutation = useMutation();
+  const [pendingVerdict, setPendingVerdict] = useState<{ key: string; verdict: 'confirmed' | 'false_positive' } | null>(null);
   const savingKey = annotateMutation.pendingKey;
 
   const annotate = async (
@@ -125,12 +122,18 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
     });
   };
 
-  const handleVerdictChange = (item: FindingItem, nextVerdict: 'confirmed' | 'false_positive') =>
-    annotate(item, nextVerdict, `已标记为${verdictLabelMap[nextVerdict]}`, '保存判定失败，请重试');
+  const handleVerdictChange = async (item: FindingItem, nextVerdict: 'confirmed' | 'false_positive') => {
+    setPendingVerdict({ key: findingRowKey(item), verdict: nextVerdict });
+    try {
+      await annotate(item, nextVerdict, `已标记为${verdictLabelMap[nextVerdict]}`, '保存判定失败，请重试');
+    } finally {
+      setPendingVerdict(null);
+    }
+  };
 
   const handleSaveNote = async (item: FindingItem) => {
     if (item.verdict === 'pending') {
-      message.info('请先在左侧选择「确认漏洞」或「误报」，再保存备注');
+      message.info('请先点「确认漏洞」或「误报」，再保存备注');
       return;
     }
     await annotate(item, item.verdict, '备注已保存', '保存备注失败，请重试');
@@ -177,7 +180,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
 
   const columns: TableProps<FindingItem>['columns'] = [
     {
-      title: '漏洞与位置',
+      title: '问题与位置',
       key: 'title',
       render: (_, item) => {
         const rev = reviewLabelMap[item.review_status];
@@ -200,7 +203,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
     {
       title: '所属审查',
       key: 'scan',
-      width: 240,
+      width: 220,
       render: (_, item) => (
         <div className="ms-findings-scan-cell">
           <span className="ms-findings-scan-goal" title={item.scan_goal || defaultScanGoalLabel}>
@@ -215,29 +218,44 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
       ),
     },
     {
-      title: '人工判定',
+      title: '我的判定',
       key: 'verdict',
-      width: 145,
+      width: 172,
       render: (_, item) => {
         const key = findingRowKey(item);
+        const busy = savingKey === key;
+        const isPending = (verdict: 'confirmed' | 'false_positive') =>
+          busy && pendingVerdict?.key === key && pendingVerdict.verdict === verdict;
         return (
-          <Select
-            size="small"
-            value={item.verdict === 'pending' ? undefined : item.verdict}
-            placeholder="待审核"
-            disabled={savingKey === key}
-            onChange={(val) => void handleVerdictChange(item, val)}
-            style={{ width: 120 }}
-            aria-label={`人工判定 ${item.title}`}
-            options={verdictEditOptions}
-          />
+          <div className="ms-verdict-btns" role="group" aria-label={`我的判定 ${item.title}`}>
+            <Button
+              size="small"
+              type={item.verdict === 'confirmed' ? 'primary' : 'default'}
+              aria-pressed={item.verdict === 'confirmed'}
+              loading={isPending('confirmed')}
+              disabled={busy && !isPending('confirmed')}
+              onClick={() => void handleVerdictChange(item, 'confirmed')}
+            >
+              确认漏洞
+            </Button>
+            <Button
+              size="small"
+              type={item.verdict === 'false_positive' ? 'primary' : 'default'}
+              aria-pressed={item.verdict === 'false_positive'}
+              loading={isPending('false_positive')}
+              disabled={busy && !isPending('false_positive')}
+              onClick={() => void handleVerdictChange(item, 'false_positive')}
+            >
+              误报
+            </Button>
+          </div>
         );
       },
     },
     {
       title: '操作',
       key: 'actions',
-      width: 108,
+      width: 96,
       render: (_, item) => (
         <Button
           type="link"
@@ -257,8 +275,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
     <div className="ms-workpage">
       <header className="ms-workpage-head">
         <div>
-          <h2>漏洞台账</h2>
-          <p>跨项目汇总所有代码审查发现，支持快速分诊与批量导出。</p>
+          <h2>问题汇总</h2>
         </div>
         <div className="ms-findings-head-actions">
           <Button icon={<ReloadOutlined />} onClick={() => void reload()} loading={loading}>
@@ -276,11 +293,11 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
         <Alert
           type="info"
           showIcon
-          message="当前运行的服务端版本暂未启用漏洞台账接口"
-          description="重启 minisca serve 后刷新页面，即可查看跨项目汇总的漏洞台账与待审核计数。"
+          message="当前服务版本还没有启用问题汇总接口"
+          description="重启 minisca serve 后刷新页面，就能看到跨项目的问题汇总。"
         />
       ) : (
-        error && <Alert type="error" showIcon message="漏洞台账加载失败" description={error} />
+        error && <Alert type="error" showIcon message="问题汇总加载失败" description={error} />
       )}
 
       {!isNotFound && (
@@ -292,7 +309,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
               onClick={() => setVerdict((v) => (v === 'pending' ? '' : 'pending'))}
             >
               <span className="ms-stat-value ms-mono">{summary?.pending ?? '—'}</span>
-              <span className="ms-stat-label">待审核</span>
+              <span className="ms-stat-label">待确认</span>
             </button>
             <button
               type="button"
@@ -357,7 +374,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
             <Input.Search
               allowClear
               placeholder="搜索标题、文件或描述…"
-              aria-label="搜索漏洞台账"
+              aria-label="搜索问题汇总"
               className="ms-findings-search"
               value={queryInput}
               onChange={(e) => {
@@ -372,10 +389,11 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
             rowKey={findingRowKey}
             columns={columns}
             dataSource={rows}
+            tableLayout="fixed"
             loading={loading && !data}
             size="small"
             pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
-            locale={{ emptyText: <Empty description="当前筛选条件下暂无漏洞记录" /> }}
+            locale={{ emptyText: <Empty description="当前筛选条件下没有问题" /> }}
             expandable={{
               expandedRowRender: (item) => {
                 const key = findingRowKey(item);
@@ -412,7 +430,7 @@ export function FindingsView({ projects, onOpenScan }: FindingsViewProps) {
                       <Input
                         size="small"
                         maxLength={500}
-                        placeholder="添加审核备注（如修复建议或排除依据）…"
+                        placeholder="添加备注（如修复建议或排除理由）…"
                         value={draft}
                         onChange={(e) => setNoteDrafts((cur) => ({ ...cur, [key]: e.target.value }))}
                       />

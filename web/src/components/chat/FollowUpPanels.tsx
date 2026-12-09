@@ -21,12 +21,12 @@ export function QueuedFollowUpBar({
 }: QueuedFollowUpBarProps) {
   if (items.length === 0) return null;
   return (
-    <div className="ms-queue-bar" aria-label="待发送队列">
+    <div className="ms-queue-bar" aria-label="待发送">
       <div className="ms-queue-head">
         <span>
           {items[0]?.error
-            ? `待发送队列（${items.length}）· 队首提交被拒绝，请修改或重试`
-            : `待发送队列（${items.length}）· 当前轮次结束后自动发送`}
+            ? `待发送（${items.length}）· 第一条被拒绝，请修改或重试`
+            : `待发送（${items.length}）· 本次审查结束后自动开始`}
         </span>
         <button
           type="button"
@@ -107,14 +107,14 @@ export function RecommendedSkillsBar({
 }: RecommendedSkillsBarProps) {
   if (recommended.recommendations.length === 0) return null;
   return (
-    <div className="ms-recommended-skills" role="region" aria-label="推荐审查技能">
+    <div className="ms-recommended-skills" role="region" aria-label="推荐技能">
       <div className="ms-recommended-skills-head">
         <span className="ms-recommended-skills-title">
           <ThunderboltOutlined /> 推荐技能
         </span>
         {recommended.detected_tags.length > 0 && (
-          <span className="ms-recommended-tags ms-mono" title="从当前只读快照识别的技术标签">
-            识别标签：{recommended.detected_tags.join(' / ')}
+          <span className="ms-recommended-tags ms-mono" title="根据代码包内容识别的技术标签">
+            识别到：{recommended.detected_tags.join(' / ')}
           </span>
         )}
       </div>

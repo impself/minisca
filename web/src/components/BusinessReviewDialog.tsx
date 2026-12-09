@@ -46,9 +46,9 @@ export function BusinessReviewDialog({ scanId, open, blocked, onClose, onStarted
 
   return (
     <Modal
-      title="按业务规则续审"
+      title="按业务规则复查"
       open={open}
-      okText="发起业务续审"
+      okText="开始复查"
       cancelText="取消"
       confirmLoading={submitting}
       okButtonProps={{ disabled: blocked || !rules.length || length > 4000 || invalid }}
@@ -61,10 +61,7 @@ export function BusinessReviewDialog({ scanId, open, blocked, onClose, onStarted
       onCancel={onClose}
     >
       <Flex vertical gap="middle">
-        <Typography.Text type="secondary">沿用本会话的源码快照与读取范围，单独保存本次规则和报告。</Typography.Text>
-        <Typography.Text type="secondary">
-          本次不设模型调用次数和 Token 总量上限，用量仍会记录。
-        </Typography.Text>
+        <Typography.Text type="secondary">沿用本会话的代码包与读取范围，单独保存本次规则和报告。</Typography.Text>
         <Flex vertical gap="small">
           <label htmlFor={rulesId}>业务规则</label>
           <Input.TextArea
@@ -83,7 +80,7 @@ export function BusinessReviewDialog({ scanId, open, blocked, onClose, onStarted
           </Typography.Text>
         </Flex>
         <Flex vertical gap="small">
-          <label htmlFor={focusId}>审查重点（可选）</label>
+          <label htmlFor={focusId}>复查重点（可选）</label>
           <Input
             id={focusId}
             value={focus}

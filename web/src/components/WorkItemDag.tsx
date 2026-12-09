@@ -92,10 +92,10 @@ export function WorkItemDag({
     <div className="ms-dag-card">
       <div className="ms-dag-toolbar">
         <span className="ms-dag-hint">
-          点击或按回车检视节点，方向键在阶段间移动
+          点击或按回车查看这一步，方向键在步骤间移动
         </span>
         <span className="ms-dag-stats ms-mono">
-          {workItems.length} 节点 · {layout.edges.length} 条依赖边
+          {workItems.length} 步 · {layout.edges.length} 条依赖
         </span>
       </div>
 
@@ -106,7 +106,7 @@ export function WorkItemDag({
           height={layout.worldH}
           viewBox={`0 0 ${layout.worldW} ${layout.worldH}`}
           role="group"
-          aria-label={`并行执行图，共 ${workItems.length} 个工作项，${layout.edges.length} 条依赖边`}
+          aria-label={`执行流程图，共 ${workItems.length} 步，${layout.edges.length} 条依赖`}
           onClick={() => onSelect(null)}
         >
           <defs>
@@ -205,8 +205,8 @@ export function WorkItemDag({
               const durationText = formatWorkDuration(item, controlState);
               const ownerText = item.owner_id ? clipText(item.owner_id, 13) : '未分配';
               const summaryParts = [`证据 ${item.evidence_count}`, `调用 ${item.call_count}`];
-              if (item.total_tokens > 0) summaryParts.push(`${compactTokens(item.total_tokens)} tok`);
-              if (item.attempt > 1) summaryParts.push(`第${item.attempt}次`);
+              if (item.total_tokens > 0) summaryParts.push(`${compactTokens(item.total_tokens)} Token`);
+              if (item.attempt > 1) summaryParts.push(`第 ${item.attempt} 次尝试`);
               const summaryText = clipText(summaryParts.join(' · '), 25);
               const selected = selectedWorkId === item.id;
               const label = `${workItemKindLabels[item.kind]} ${item.work_key}，状态${statusView.label}，${durationText}${item.owner_id ? `，执行方 ${item.owner_id}` : ''}`;

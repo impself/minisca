@@ -92,7 +92,7 @@ export function CoverageMap({ files, candidatePaths }: { files: CoverageFile[]; 
               r={2.5}
             />
           )}
-          <title>{`${tile.file.path} — ${coverageLine(tile.file)}${candidatePaths.has(tile.file.path) ? '；存在候选' : ''}`}</title>
+          <title>{`${tile.file.path} — ${coverageLine(tile.file)}${candidatePaths.has(tile.file.path) ? '；存在问题' : ''}`}</title>
         </g>
       ))}
     </svg>

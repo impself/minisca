@@ -99,7 +99,7 @@ export function SkillDraftDialog({
         <Alert
           type="info"
           showIcon
-          message="基于固定漏洞模板组装（零模型调用），未复制报告标题、项目路径、源码片段、PoC 或业务规则。编辑后点击保存即可加入技能库。"
+          message="按固定模板生成，不调用模型，也不复制报告原文。编辑后保存即可加入技能库。"
         />
         {error && <Alert type="error" showIcon message={error} />}
         {loading && <Skeleton active paragraph={{ rows: 8 }} />}

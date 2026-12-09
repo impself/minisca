@@ -15,7 +15,6 @@ function RunMeta({ run, stopReason }: { run: RunReport['run']; stopReason?: stri
     <dl className="ms-meta-list">
       <div><dt>运行编号</dt><dd className="ms-mono">{run.id}<CopyButton text={run.id} label="复制运行编号" /></dd></div>
       <div><dt>状态</dt><dd>{runStatusView(run.status, run.control_state).label}</dd></div>
-      <div><dt>任务代次</dt><dd className="ms-mono">第 {run.generation} 代</dd></div>
       <div><dt>控制状态</dt><dd><StatusChip view={controlStateViewMap[run.control_state]} /></dd></div>
       <div><dt>模型</dt><dd className="ms-mono">{run.model}</dd></div>
       {stopReason && <div><dt>停止原因</dt><dd>{stopReasonLabels[stopReason] ?? stopReason}</dd></div>}
@@ -34,14 +33,13 @@ export function RunPanel({ report, runs }: { report: RunReport; runs: ScanRun[] 
       {runs.length > 0 && (
         <table className="ms-detail-table">
           <thead>
-            <tr><th>运行</th><th>状态</th><th>代次</th><th>重点</th><th>开始时间</th></tr>
+            <tr><th>运行</th><th>状态</th><th>重点</th><th>开始时间</th></tr>
           </thead>
           <tbody>
             {runs.map((item) => (
               <tr key={item.id} className={item.id === run.id ? 'is-current' : undefined}>
                 <td className="ms-mono">{item.id.slice(0, 8)}</td>
                 <td>{runStatusView(item.status, item.control_state).label}</td>
-                <td className="ms-mono">第 {item.generation} 代</td>
                 <td className="ms-detail-ellipsis" title={item.focus}>{item.focus || '—'}</td>
                 <td className="ms-mono">{formatTime(item.started_at)}</td>
               </tr>
@@ -82,7 +80,7 @@ export function CallsPanel({ report }: { report: RunReport }) {
           })}
         </tbody>
       </table>
-      <p className="ms-chat-meta">已结算合计 {formatInt(tokens)} tokens；{unknown > 0 ? `${unknown} 条结果未知以 — 显示。` : '全部调用已结算。'}</p>
+      <p className="ms-chat-meta">合计 {formatInt(tokens)} Token{unknown > 0 ? `；${unknown} 条调用没有用量数据` : ''}</p>
     </div>
   );
 }

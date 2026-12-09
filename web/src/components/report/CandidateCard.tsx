@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { App as AntApp, Button, Input, Popover, Select, Tooltip } from 'antd';
+import { App as AntApp, Button, Input, Popover, Tooltip } from 'antd';
 import {
   CheckOutlined,
   CopyOutlined,
@@ -17,7 +17,8 @@ import { ApiError, annotateRunItem, type CandidateAnnotation, type ReportCandida
 import { collectCandidateAnchorsForPath } from './codeAnchors';
 import type { CodeInspectionTarget } from './types';
 
-function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }: {
+// 判定用两个并排按钮而不是下拉：一次点击完成判定，已选项保持高亮。
+function CandidateVerdictButtons({ scanId, runId, index, annotation, onAnnotate }: {
   scanId: string;
   runId: string;
   index: number;
@@ -25,28 +26,39 @@ function CandidateVerdictSelect({ scanId, runId, index, annotation, onAnnotate }
   onAnnotate: (index: number, annotation: CandidateAnnotation) => void;
 }) {
   const { message } = AntApp.useApp();
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'confirmed' | 'false_positive' | null>(null);
+  const decide = (verdict: 'confirmed' | 'false_positive') => {
+    if (busy) return;
+    setBusy(verdict);
+    const next: CandidateAnnotation = { kind: 'candidate', item_index: index, verdict, note: annotation?.note ?? '' };
+    annotateRunItem(scanId, runId, next)
+      .then(() => onAnnotate(index, next))
+      .catch((err: Error) => message.error(err instanceof ApiError ? `判定失败：${err.message}` : '判定失败，请重试'))
+      .finally(() => setBusy(null));
+  };
   return (
-    <Select
-      size="small"
-      className="ms-anno-select"
-      aria-label="人工判定"
-      placeholder="待审核"
-      value={annotation?.verdict}
-      disabled={busy}
-      options={[
-        { value: 'confirmed', label: '确认漏洞' },
-        { value: 'false_positive', label: '误报' },
-      ]}
-      onChange={(verdict) => {
-        setBusy(true);
-        const next: CandidateAnnotation = { kind: 'candidate', item_index: index, verdict, note: annotation?.note ?? '' };
-        annotateRunItem(scanId, runId, next)
-          .then(() => onAnnotate(index, next))
-          .catch((err: Error) => message.error(err instanceof ApiError ? `标注失败：${err.message}` : '标注失败，请重试'))
-          .finally(() => setBusy(false));
-      }}
-    />
+    <div className="ms-verdict-btns" role="group" aria-label="人工判定">
+      <Button
+        size="small"
+        type={annotation?.verdict === 'confirmed' ? 'primary' : 'default'}
+        aria-pressed={annotation?.verdict === 'confirmed'}
+        loading={busy === 'confirmed'}
+        disabled={busy !== null && busy !== 'confirmed'}
+        onClick={() => decide('confirmed')}
+      >
+        确认漏洞
+      </Button>
+      <Button
+        size="small"
+        type={annotation?.verdict === 'false_positive' ? 'primary' : 'default'}
+        aria-pressed={annotation?.verdict === 'false_positive'}
+        loading={busy === 'false_positive'}
+        disabled={busy !== null && busy !== 'false_positive'}
+        onClick={() => decide('false_positive')}
+      >
+        误报
+      </Button>
+    </div>
   );
 }
 
@@ -85,13 +97,13 @@ function CandidateNoteButton({ scanId, runId, index, annotation, onAnnotate }: {
       trigger="click"
       open={open}
       onOpenChange={setOpen}
-      title="补充人工判定理由"
+      title="备注"
       content={
         <div className="ms-anno-pop">
           <Input.TextArea
             value={note}
             onChange={(event) => setNote(event.target.value)}
-            placeholder="记录核查依据或误报原因（500 字内）"
+            placeholder="记录依据或误报原因（500 字内）"
             rows={3}
             maxLength={500}
             aria-label="判定理由"
@@ -99,7 +111,7 @@ function CandidateNoteButton({ scanId, runId, index, annotation, onAnnotate }: {
           <div className="ms-anno-pop-actions">
             <Button size="small" disabled={busy} onClick={() => void save('false_positive')}>误报</Button>
             <Button size="small" type="primary" disabled={busy} onClick={() => void save(annotation?.verdict === 'false_positive' ? 'confirmed' : (annotation?.verdict ?? 'confirmed'))}>
-              保存并确认
+              保存
             </Button>
           </div>
         </div>
@@ -129,16 +141,16 @@ function CandidateFixPromptButton({ scanId, runId, item, note, confirmed }: {
   // 导出，先经人工判定确认后开放。
   if (!confirmed) {
     return (
-      <Tooltip title="先人工判定为「确认漏洞」后，才能生成修复 Prompt">
+      <Tooltip title="先判定为「确认漏洞」，才能生成修复提示词">
         <Button
           type="text"
           size="small"
           icon={<CopyOutlined />}
           disabled
           className="ms-anno-note-btn"
-          aria-label="复制修复 Prompt（待人工确认）"
+          aria-label="复制修复提示词（需先确认漏洞）"
         >
-          修复 Prompt
+          修复提示词
         </Button>
       </Tooltip>
     );
@@ -151,27 +163,27 @@ function CandidateFixPromptButton({ scanId, runId, item, note, confirmed }: {
       const text = await buildFixPrompt(scanId, runId, [{ item, note }]);
       await navigator.clipboard.writeText(text);
       setCopied(true);
-      message.success('已复制修复 Prompt，可直接交给编码助手');
+      message.success('已复制修复提示词，可直接交给编码助手');
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      message.error('复制修复 Prompt 失败，请检查浏览器剪贴板权限');
+      message.error('复制失败，请检查浏览器剪贴板权限');
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <Tooltip title="生成带源码片段的修复 Prompt 并复制">
+    <Tooltip title="生成带源码片段的修复提示词并复制">
       <Button
         type="text"
         size="small"
         icon={copied ? <CheckOutlined /> : <CopyOutlined />}
         loading={busy}
         className="ms-anno-note-btn"
-        aria-label="复制修复 Prompt"
+        aria-label="复制修复提示词"
         onClick={() => void copy()}
       >
-        {copied ? '已复制' : '修复 Prompt'}
+        {copied ? '已复制' : '修复提示词'}
       </Button>
     </Tooltip>
   );
@@ -214,14 +226,14 @@ export function CandidateCard({
   const isConfirmed = annotation?.verdict === 'confirmed';
   const review = item.verification_review;
   const reviewBadge = review?.status === 'confirmed_both'
-    ? { label: '双方独立确认', cls: 'ms-chip--ok' }
+    ? { label: '两方都确认', cls: 'ms-chip--ok' }
     : review?.status === 'arbitrated_confirmed'
-      ? { label: '争议仲裁确认', cls: 'ms-chip--ok' }
+      ? { label: '仲裁后确认', cls: 'ms-chip--ok' }
       : review?.verifier_verdict === 'insufficient'
-        ? { label: '复核证据不足', cls: 'ms-chip--warn' }
+        ? { label: '复核认为依据不足', cls: 'ms-chip--warn' }
         : review?.status === 'disputed'
           ? { label: '复核有分歧', cls: 'ms-chip--warn' }
-          : { label: '未经独立复核', cls: 'ms-chip--muted' };
+          : { label: '未经复核', cls: 'ms-chip--muted' };
 
   return (
     <li
@@ -242,7 +254,7 @@ export function CandidateCard({
           <span className={`ms-chip ${reviewBadge.cls}`}>{reviewBadge.label}</span>
         </Tooltip>
         <div className="ms-candidate-verdict-group" onClick={(e) => e.stopPropagation()}>
-          <CandidateVerdictSelect
+          <CandidateVerdictButtons
             scanId={scanId}
             runId={runId}
             index={index}
@@ -264,14 +276,14 @@ export function CandidateCard({
             confirmed={isConfirmed}
           />
           {isConfirmed && onOpenSkillDraft && (
-            <Tooltip title="基于固定模板生成通用 SKILL.md 草稿（零模型调用，不复制报告原文）">
+            <Tooltip title="把这条问题保存成可复用的审查技能">
               <Button
                 size="small"
                 icon={<ThunderboltOutlined />}
-                aria-label={`沉淀为技能 #${String(index + 1).padStart(2, '0')}`}
+                aria-label={`保存为技能 #${String(index + 1).padStart(2, '0')}`}
                 onClick={() => onOpenSkillDraft(index)}
               >
-                沉淀为技能
+                保存为技能
               </Button>
             </Tooltip>
           )}
@@ -280,7 +292,7 @@ export function CandidateCard({
 
       <div className="ms-evidence-meta">
         <span className={hasVerifiedEvidence ? 'ms-evidence-meta-ok' : 'ms-evidence-meta-warn'}>
-          <SafetyOutlined /> {hasVerifiedEvidence ? '已关联源码证据' : '引用待核对'}
+          <SafetyOutlined /> {hasVerifiedEvidence ? '已关联源码' : '引用待确认'}
         </span>
         <span className="ms-baseline-sep">·</span>
         <span>{verificationText(item)}</span>
@@ -351,10 +363,10 @@ export function CandidateCard({
         </div>
       )}
 
-      {/* ⑤ 调用链路 */}
+      {/* ⑤ 漏洞链路 Trace */}
       {item.trace && !item.trace_steps?.length && (
         <div className="ms-cand-section">
-          <span className="ms-field-key">调用链路</span>
+          <span className="ms-field-key">漏洞链路 Trace</span>
           <ol className="ms-trace">
             {traceNodes(item.trace).map((node, i) => (
               <li key={i} className="ms-trace-node ms-mono">
@@ -398,7 +410,7 @@ export function CandidateCard({
         || (review.arbiter_refs && review.arbiter_refs.length > 0)
       ) && (
         <details className="ms-review-fold">
-          <summary>{reviewBadge.label} · 查看复核依据与引用</summary>
+          <summary>{reviewBadge.label} · 查看依据与引用</summary>
           <div className="ms-review-fold-body">
             {review.reason && <p className="ms-candidate-text">{review.reason}</p>}
             {review.arbiter_reason && <p className="ms-candidate-text">仲裁结论：{review.arbiter_reason}</p>}
@@ -457,7 +469,7 @@ export function BusinessEvidence({ item, scanId, runId, onInspectTarget }: {
     <>
       {Boolean(item.rule_ids?.length) && (
         <div className="ms-cand-section">
-          <span className="ms-field-key">适用业务规则</span>
+          <span className="ms-field-key">相关业务规则</span>
           <span className="ms-mono">{item.rule_ids?.join('、')}</span>
         </div>
       )}

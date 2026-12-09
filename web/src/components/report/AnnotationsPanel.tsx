@@ -19,15 +19,15 @@ export function AnnotationsPanel({ report, scanId, runId, annotations, onAnnotat
   const annotatedCount = rows.filter((row) => annotations[`${row.kind}:${row.index}`]).length;
   return (
     <div className="ms-detail-panel">
-      <p className="ms-chat-meta">已判定 {annotatedCount} / {rows.length} 条；判定属人工记录，不进入 Agent 调查上下文。</p>
-      {rows.length === 0 && <Empty description="报告没有候选或排除项" />}
+      <p className="ms-chat-meta">已判定 {annotatedCount} / {rows.length} 条</p>
+      {rows.length === 0 && <Empty description="报告里没有可判定的条目" />}
       <ul className="ms-anno-list">
         {rows.map((row) => {
           const annotation = annotations[`${row.kind}:${row.index}`];
           return (
             <li key={`${row.kind}:${row.index}`}>
               <span className={`ms-chip ${row.kind === 'candidate' ? 'ms-chip--error' : 'ms-chip--success'}`}>
-                {row.kind === 'candidate' ? '候选' : '排除'}
+                {row.kind === 'candidate' ? '问题' : '排除'}
               </span>
               <span className="ms-anno-title ms-detail-ellipsis" title={row.title}>{row.title}</span>
               <AnnotateControls

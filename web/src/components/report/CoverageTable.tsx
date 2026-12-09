@@ -8,12 +8,12 @@ export function CoverageTable({ files }: { files: CoverageFile[] }) {
   return (
     <details className="ms-coverage-details">
       <summary className="ms-coverage-details-summary">
-        逐文件覆盖明细（{files.length} 个文件）
+        逐文件阅读记录（{files.length} 个文件）
       </summary>
       <div className="ms-detail-panel">
         <table className="ms-detail-table">
           <thead>
-            <tr><th>文件</th><th>角色</th><th>状态</th><th>已读区间</th><th>行数</th></tr>
+            <tr><th>文件</th><th>用途</th><th>状态</th><th>已读区间</th><th>行数</th></tr>
           </thead>
           <tbody>
             {files.map((file) => {

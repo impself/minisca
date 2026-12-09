@@ -64,8 +64,8 @@ func TestRunDownloadIntegration(t *testing.T) {
 
 	mdResp := get("report.md")
 	for _, want := range []string{
-		"## 候选（1）", "### 1. 令牌比较弱", "`main.go:1-1`", "验证状态：未运行验证",
-		"链路 Trace", "## 已排除（1）", "## 未决（1）", "已读文件：main.go",
+		"## 问题（1）", "### 1. 令牌比较弱", "`main.go:1-1`", "验证状态：未运行验证",
+		"漏洞链路 Trace", "## 已排除（1）", "## 未决（1）", "已读文件：main.go",
 		"## 模型调用（本运行）", "共 2 次；已知用量 prompt 100 / completion 50；未知用量 1 条。",
 	} {
 		if !strings.Contains(mdResp.Body.String(), want) {

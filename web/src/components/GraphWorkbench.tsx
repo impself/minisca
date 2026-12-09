@@ -192,7 +192,7 @@ export function GraphWorkbench({
         <div className="ms-graph-main">
           {rep.candidates.length === 0 ? (
             <div className="ms-graph-empty">
-              <Empty description="本次运行没有产出候选，图谱没有可展示的节点。" />
+              <Empty description="这次审查没有发现问题，关系图没有可展示的内容。" />
               <p className="ms-chat-meta">切换上方「清单」查看覆盖明细与未决项。</p>
             </div>
           ) : (

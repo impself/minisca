@@ -41,7 +41,6 @@ const tabSkeleton = (
 interface ReportSwitcherProps {
   scanId: string;
   runId: string;
-  goal: string;
   runs: ScanRun[];
   events?: ScanEventMsg[];
   activeTab?: ReportTab;
@@ -61,7 +60,6 @@ interface ReportSwitcherProps {
 export const ReportSwitcher = memo(function ReportSwitcher({
   scanId,
   runId,
-  goal,
   runs,
   events = [],
   activeTab,
@@ -145,6 +143,28 @@ export const ReportSwitcher = memo(function ReportSwitcher({
   const workEdges = currentRun?.work_edges ?? [];
   const stageTimings = currentRun?.stage_timings ?? [];
   const downloadBase = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/report`;
+  const runNumber = runs.length - runs.findIndex((item) => item.id === runId);
+  const runLabel = `第 ${runNumber} 次审查`;
+  // 三种导出格式在有无报告时都可用：后端对同一运行统一处理。
+  const exportMenu = {
+    items: [
+      {
+        key: 'md',
+        icon: <FileTextOutlined />,
+        label: <a href={`${downloadBase}.md`} download>Markdown 报告</a>,
+      },
+      {
+        key: 'sarif',
+        icon: <CodeOutlined />,
+        label: <a href={`${downloadBase}.sarif`} download>SARIF（代码扫描通用格式）</a>,
+      },
+      {
+        key: 'json',
+        icon: <DownloadOutlined />,
+        label: <a href={`${downloadBase}.json`} download>JSON 数据</a>,
+      },
+    ],
+  };
 
   if (!rep) {
     const runView = runStatusView(run.status, run.control_state);
@@ -152,17 +172,16 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     return (
       <div className="ms-audit-canvas">
         <ReportTopbar
-          goal={goal}
+          label={runLabel}
           runId={runId}
-          main={(run.generation > 1 || workItems.length > 0) && (
-            <span className="ms-badge ms-mono">第 {run.generation} 代</span>
-          )}
           status={
             <>
               <StatusChip view={runView} />
-              <Button size="small" icon={<DownloadOutlined />} href={`${downloadBase}.json`} download>
-                JSON
-              </Button>
+              <Dropdown menu={exportMenu} trigger={['click']}>
+                <Button size="small" icon={<DownloadOutlined />}>
+                  导出 <DownOutlined />
+                </Button>
+              </Dropdown>
             </>
           }
           maximized={maximized}
@@ -177,7 +196,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
           items={[
             {
               key: 'calls',
-              label: 'Agent 分工',
+              label: '执行过程',
               children: (
                 <div className="ms-canvas-scroll">
                   {run.probe_report ? (
@@ -191,18 +210,18 @@ export const ReportSwitcher = memo(function ReportSwitcher({
                     <Alert
                       type="info"
                       showIcon
-                      message="本次运行已取消"
-                      description={run.failure || '未完成的工作项已取消，已完成的结果与事件保留备查。'}
+                      message="本次审查已取消"
+                      description={run.failure || '未完成的步骤已取消，已完成的结果保留。'}
                     />
                   ) : run.status === 'failed' ? (
                     <Alert
                       type="error"
                       showIcon
-                      message="运行以失败结束"
-                      description={run.failure || '该运行没有已保存的报告。'}
+                      message="本次审查失败"
+                      description={run.failure || '没有生成报告。'}
                     />
                   ) : run.status !== 'paused' ? (
-                    <Empty description={run.status === 'running' ? '审查进行中，报告尚未保存' : '该运行没有已保存的报告'} />
+                    <Empty description={run.status === 'running' ? '审查进行中，报告还没生成' : '本次审查还没有生成报告'} />
                   ) : null}
                   {currentTarget && (
                     <div className="ms-triage-inspector-pane">
@@ -222,7 +241,6 @@ export const ReportSwitcher = memo(function ReportSwitcher({
                         stageTimings={stageTimings}
                         scanId={scanId}
                         runId={runId}
-                        generation={run.generation}
                         controlState={run.control_state}
                         onInspectTarget={setTarget}
                       />
@@ -235,7 +253,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
             },
             {
               key: 'code',
-              label: '源码浏览',
+              label: '源码',
               children: (
                 <div className="ms-canvas-code-tab">
                   <Suspense fallback={tabSkeleton}>
@@ -289,7 +307,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
         </div>
         <div className="ms-stat-card ms-stat-card--warning">
           <span className="ms-stat-value ms-mono">{rep.open_items.length}</span>
-          <span className="ms-stat-label">待确认</span>
+          <span className="ms-stat-label">需补充</span>
         </div>
         <div className="ms-stat-card">
           <span className="ms-stat-value ms-mono">{coverageLabel}</span>
@@ -300,31 +318,11 @@ export const ReportSwitcher = memo(function ReportSwitcher({
         <span>
           模型调用 <strong className="ms-mono">{report.model_calls.length}</strong> 次
           {unknownCalls > 0 ? `（${unknownCalls} 次结果未知）` : ''}
-          {' · '}消耗 <strong className="ms-mono">{formatInt(tokens)}</strong> tokens
+          {' · '}消耗 <strong className="ms-mono">{formatInt(tokens)}</strong> Token
         </span>
       </div>
     </div>
   );
-
-  const exportMenu = {
-    items: [
-      {
-        key: 'md',
-        icon: <FileTextOutlined />,
-        label: <a href={`${downloadBase}.md`} download>导出 Markdown 报告</a>,
-      },
-      {
-        key: 'sarif',
-        icon: <CodeOutlined />,
-        label: <a href={`${downloadBase}.sarif`} download>导出 SARIF (.sarif)</a>,
-      },
-      {
-        key: 'json',
-        icon: <DownloadOutlined />,
-        label: <a href={`${downloadBase}.json`} download>导出 JSON 数据</a>,
-      },
-    ],
-  };
 
   const tabItems = [
     {
@@ -360,7 +358,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     },
     {
       key: 'code',
-      label: `源码浏览 (${coverageLabel})`,
+      label: `源码 (${coverageLabel})`,
       children: (
         <div className="ms-canvas-code-tab">
           <Suspense fallback={tabSkeleton}>
@@ -400,7 +398,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     },
     {
       key: 'graph',
-      label: '证据图谱',
+      label: '关系图',
       children: (
         <div className="ms-report-graph-host ms-inline-preview-host">
           <div className="ms-inline-preview-main">
@@ -429,7 +427,7 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     },
     ...(runs.length > 1 ? [{
       key: 'compare',
-      label: `多轮对比 (${runs.length})`,
+      label: `多次对比 (${runs.length})`,
       children: (
         <div className="ms-canvas-scroll">
           <Suspense fallback={tabSkeleton}>
@@ -440,41 +438,31 @@ export const ReportSwitcher = memo(function ReportSwitcher({
     }] : []),
     {
       key: 'calls',
-      label: 'Agent 分工',
+      label: '执行过程',
       children: (
         <div className="ms-inline-preview-host">
           <div className="ms-canvas-scroll ms-inline-preview-main">
+            <Suspense fallback={tabSkeleton}>
+              <ExecutionTimeline
+                events={events}
+                workItems={workItems}
+                workEdges={workEdges}
+                stageTimings={stageTimings}
+                scanId={scanId}
+                runId={runId}
+                controlState={run.control_state}
+                report={rep}
+                onInspectTarget={(next) => openInlinePreview('calls', next)}
+              />
+            </Suspense>
             <Collapse
               key={runId}
               size="small"
               className="ms-detail-collapse"
-              defaultActiveKey={['timeline']}
               items={[
                 {
-                  key: 'timeline',
-                  label: workItems.length > 0
-                    ? `分工详情（${workItems.length} 项）`
-                    : '分工详情',
-                  children: (
-                    <Suspense fallback={tabSkeleton}>
-                      <ExecutionTimeline
-                        events={events}
-                        workItems={workItems}
-                        workEdges={workEdges}
-                        stageTimings={stageTimings}
-                        scanId={scanId}
-                        runId={runId}
-                        generation={run.generation}
-                        controlState={run.control_state}
-                        report={rep}
-                        onInspectTarget={(next) => openInlinePreview('calls', next)}
-                      />
-                    </Suspense>
-                  ),
-                },
-                {
                   key: 'annotations',
-                  label: `人工审核汇总（${Object.keys(annotations).length} 条已判定）`,
+                  label: `我的判定（${Object.keys(annotations).length} 条）`,
                   children: (
                     <AnnotationsPanel
                       report={report}
@@ -509,14 +497,14 @@ export const ReportSwitcher = memo(function ReportSwitcher({
   return (
     <div className="ms-audit-canvas">
       <ReportTopbar
-        goal={goal}
+        label={runLabel}
         runId={runId}
         status={
           <>
             <span className="ms-badge">{stopReasonLabels[rep.stop_reason] ?? rep.stop_reason}</span>
             {onStartBusinessReview && (
               <Button size="small" disabled={businessReviewBlocked} onClick={onStartBusinessReview}>
-                按业务规则续审
+                按业务规则复查
               </Button>
             )}
             <Dropdown menu={exportMenu} trigger={['click']}>

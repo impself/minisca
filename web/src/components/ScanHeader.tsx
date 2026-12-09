@@ -68,7 +68,7 @@ export function ScanHeader({
         </Tooltip>
         {loading && <LoadingOutlined className="ms-header-loading" />}
         {scan?.snapshot_digest && (
-          <Tooltip title={<>代码包只读快照，点击查看源码<br /><span className="ms-mono">{scan.snapshot_digest}</span></>}>
+          <Tooltip title={<>代码包只读，点击查看源码<br /><span className="ms-mono">{scan.snapshot_digest}</span></>}>
             {onOpenSnapshotFiles && scan.import_status === 'ready' ? (
               <button
                 type="button"
@@ -106,18 +106,15 @@ export function ScanHeader({
             options={scan.runs.map((run, idx) => {
               const num = scan.runs.length - idx;
               const rv = runStatusView(run.status, run.control_state);
-              const genPart = run.generation > 1 ? ` · 第 ${run.generation} 代` : '';
               const focusPart = run.focus?.trim() ? ` · ${run.focus.trim().slice(0, 18)}` : '';
               return {
                 value: run.id,
-                label: `第 ${num} 次 · ${rv.label}${genPart}${focusPart}`,
+                label: `第 ${num} 次 · ${rv.label}${focusPart}`,
               };
             })}
           />
         ) : activeRun && activeRunView ? (
-          <StatusDot view={activeRunView} loading={activeRun.status === 'running'} className="ms-header-run">
-            {activeRun.generation > 1 ? ` · 第 ${activeRun.generation} 代` : ''}
-          </StatusDot>
+          <StatusDot view={activeRunView} loading={activeRun.status === 'running'} className="ms-header-run" />
         ) : null}
         {scan && scan.import_status === 'ready' && onToggleCanvas && (
           <Tooltip title={canvasOpen ? '收起右侧报告' : '展开右侧报告'}>

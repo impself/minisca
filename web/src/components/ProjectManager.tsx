@@ -129,7 +129,7 @@ export function ProjectManager() {
     <div className="ms-workpage">
       <header className="ms-workpage-head">
         <h2>项目</h2>
-        <p>创建并管理用于归类代码审查的项目。</p>
+        <p>把相关的审查会话归到一起。</p>
       </header>
       <div className="ms-tasks-toolbar">
         <Input.Search
@@ -172,7 +172,7 @@ export function ProjectManager() {
             name="name" label="名称"
             rules={[{ required: true, message: '请输入项目名称' }, { max: 60, message: '名称不超过 60 字' }]}
           >
-            <Input placeholder="如：支付服务源码审查" maxLength={60} />
+            <Input placeholder="如：支付服务" maxLength={60} />
           </Form.Item>
           <Form.Item
             name="description" label="说明"

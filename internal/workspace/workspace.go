@@ -106,6 +106,7 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 		seen        = map[string]bool{} // 精确路径查重
 		seenFold    = map[string]bool{} // 大小写折叠查重：Windows 解压同名覆盖
 		directories = map[string]bool{}
+		createdDirs = map[string]bool{}
 	)
 	if int64(len(zr.File)) > lim.MaxEntries*4 {
 		return nil, fmt.Errorf("%w: zip has too many total entries (%d)", ErrInvalidArchive, len(zr.File))
@@ -141,7 +142,7 @@ func ImportZip(zipPath, stagingDir string, lim Limits) (*Snapshot, error) {
 			return nil, fmt.Errorf("%w: zip total would exceed limit %d at entry %q", ErrInvalidArchive, lim.MaxTotalBytes, rel)
 		}
 
-		entry, err := extractOne(zf, stagingDir, rel, lim, &total)
+		entry, err := extractOne(zf, stagingDir, rel, lim, &total, createdDirs)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +193,7 @@ func checkEntryConflict(rel, fold string, seen, seenFold, directories map[string
 // 写入期的字节计数是纵深防御：archive/zip 自身会校验本地 header 与中央
 // 目录声明值的一致性，诚实的 zip 在进入本函数前已被声明预检拦截；
 // 这里的计数防御的是"预检与写入之间规则被绕过"的可能，正常不可达。
-func extractOne(zf *zip.File, stagingDir, rel string, lim Limits, total *int64) (FileEntry, error) {
+func extractOne(zf *zip.File, stagingDir, rel string, lim Limits, total *int64, createdDirs map[string]bool) (FileEntry, error) {
 	rc, err := zf.Open()
 	if err != nil {
 		if errors.Is(err, zip.ErrAlgorithm) || errors.Is(err, zip.ErrFormat) {
@@ -203,8 +204,12 @@ func extractOne(zf *zip.File, stagingDir, rel string, lim Limits, total *int64) 
 	defer rc.Close()
 
 	dst := filepath.Join(stagingDir, filepath.FromSlash(rel))
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return FileEntry{}, fmt.Errorf("create dir for %q: %w", rel, err)
+	parentDir := filepath.Dir(dst)
+	if !createdDirs[parentDir] {
+		if err := os.MkdirAll(parentDir, 0o755); err != nil {
+			return FileEntry{}, fmt.Errorf("create dir for %q: %w", rel, err)
+		}
+		createdDirs[parentDir] = true
 	}
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {

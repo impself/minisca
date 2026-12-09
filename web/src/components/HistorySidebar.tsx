@@ -107,7 +107,7 @@ function rowStatusView(item: SidebarItem): StatusView {
 
 function emptyHistoryText(query: string, kindFilter: KindFilter, statusFilter: StatusFilter): string {
   if (query) return `没有匹配“${query}”的会话`;
-  if (statusFilter === 'pending') return '当前没有待审核漏洞的审查';
+  if (statusFilter === 'pending') return '当前没有待确认问题的审查';
   if (statusFilter === 'running') return '当前没有进行中的审查';
   if (kindFilter === 'scan') return '还没有源码审查会话';
   if (kindFilter === 'agent') return '还没有通用对话';
@@ -119,7 +119,7 @@ const viewGroups: Array<{ label: string; items: Array<{ key: WorkspaceView; labe
     label: '工作台',
     items: [
       { key: 'chat', label: '代码审查', icon: <SafetyCertificateOutlined /> },
-      { key: 'findings', label: '漏洞台账', icon: <BugOutlined /> },
+      { key: 'findings', label: '问题汇总', icon: <BugOutlined /> },
       { key: 'tasks', label: '审查记录', icon: <UnorderedListOutlined /> },
     ],
   },
@@ -365,7 +365,7 @@ export function HistorySidebar({
       modal.confirm({
         title: '确认删除该会话？',
         content: item.kind === 'scan'
-          ? `将永久删除「${item.label}」及其快照、运行报告与事件记录，此操作不可撤销。`
+          ? `将永久删除「${item.label}」及其代码包、报告与事件记录，此操作不可撤销。`
           : `将永久删除「${item.label}」及其全部对话消息，此操作不可撤销。`,
         okText: '删除',
         okType: 'danger',
@@ -426,8 +426,8 @@ export function HistorySidebar({
               <span className="ms-history-meta">
                 <StatusDot view={status} loading={item.kind !== 'agent' && (item.running || item.status === 'importing')} />
                 {pendingCount > 0 && (
-                  <span className="ms-history-pending-badge ms-mono" title="待人工审核漏洞数">
-                    {pendingCount} 待审
+                  <span className="ms-history-pending-badge ms-mono" title="待确认问题数">
+                    {pendingCount} 待确认
                   </span>
                 )}
                 <span className="ms-history-meta-sep">·</span>
@@ -574,8 +574,8 @@ export function HistorySidebar({
           allowClear
           prefix={<SearchOutlined />}
           suffix={query ? null : <kbd className="ms-search-kbd">{isMac ? '⌘K' : 'Ctrl K'}</kbd>}
-          placeholder="搜索审查记录…"
-          aria-label="搜索审查记录"
+          placeholder="搜索会话…"
+          aria-label="搜索会话"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           className="ms-search"
@@ -605,7 +605,7 @@ export function HistorySidebar({
                 aria-pressed={statusFilter === 'pending'}
                 onClick={() => setStatusFilter((s) => (s === 'pending' ? 'all' : 'pending'))}
               >
-                <span>待审核</span>
+                <span>待确认</span>
                 <span className="ms-mono">{counts.pending}</span>
               </button>
               <button

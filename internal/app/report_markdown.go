@@ -8,9 +8,9 @@ import (
 	"github.com/impself/minisca/internal/store"
 )
 
-// renderReportMarkdown 把运行导出渲染为 Markdown 报告：五字段（位置、
-// 描述、PoC／验证状态、影响、链路）、排除、未决、覆盖与调用汇总。正文
-// 保留模型输出原文，不做 HTML 渲染与二次改写。
+// renderReportMarkdown 把运行导出渲染为 Markdown 报告：五字段（漏洞位置、
+// 漏洞描述、PoC／验证状态、影响范围、漏洞链路 Trace）、排除、未决、覆盖与
+// 调用汇总。正文保留模型输出原文，不做 HTML 渲染与二次改写。
 func renderReportMarkdown(export []byte) ([]byte, error) {
 	var doc reportExportDoc
 	if err := jsonv1.Unmarshal(export, &doc); err != nil {
@@ -186,7 +186,7 @@ func writeAttackChainsMarkdown(b *strings.Builder, chains []reportAttackChain) {
 		}
 		fmt.Fprintf(b, "### %d. [%s] %s", i+1, strings.ToUpper(ch.Severity), ch.Title)
 		if len(refs) > 0 {
-			fmt.Fprintf(b, "（关联候选：%s）", strings.Join(refs, " → "))
+			fmt.Fprintf(b, "（关联问题：%s）", strings.Join(refs, " → "))
 		}
 		b.WriteString("\n\n")
 		for sIdx, step := range ch.Steps {
@@ -259,15 +259,15 @@ func basisLabel(raw string) string {
 
 func writeCandidates(b *strings.Builder, run *reportExportRun) {
 	candidates := run.Report.Candidates
-	fmt.Fprintf(b, "## 候选（%d）\n\n", len(candidates))
+	fmt.Fprintf(b, "## 问题（%d）\n\n", len(candidates))
 	for i, cand := range candidates {
 		fmt.Fprintf(b, "### %d. %s\n\n", i+1, cand.Title)
-		fmt.Fprintf(b, "- 位置：`%s:%d-%d`\n", cand.Location.Path, cand.Location.Start, cand.Location.End)
+		fmt.Fprintf(b, "- 漏洞位置：`%s:%d-%d`\n", cand.Location.Path, cand.Location.Start, cand.Location.End)
 		if review := cand.VerificationReview; review != nil {
 			if review.Reason != "" {
-				fmt.Fprintf(b, "- 独立复核：%s（%s）\n", reviewLabel(review), review.Reason)
+				fmt.Fprintf(b, "- 复核：%s（%s）\n", reviewLabel(review), review.Reason)
 			} else {
-				fmt.Fprintf(b, "- 独立复核：%s\n", reviewLabel(review))
+				fmt.Fprintf(b, "- 复核：%s\n", reviewLabel(review))
 			}
 			if run.BusinessContext != nil {
 				for _, ref := range review.VerifierRefs {
@@ -276,7 +276,7 @@ func writeCandidates(b *strings.Builder, run *reportExportRun) {
 			}
 		}
 		if cand.Description != "" {
-			fmt.Fprintf(b, "- 描述：%s\n", cand.Description)
+			fmt.Fprintf(b, "- 漏洞描述：%s\n", cand.Description)
 		}
 		if cand.PoC != "" {
 			fmt.Fprintf(b, "- PoC／验证：%s\n", cand.PoC)
@@ -286,14 +286,14 @@ func writeCandidates(b *strings.Builder, run *reportExportRun) {
 			fmt.Fprintf(b, "- 影响范围：%s\n", cand.Impact)
 		}
 		if cand.Trace != "" && len(cand.TraceSteps) == 0 {
-			fmt.Fprintf(b, "- 链路 Trace：%s\n", cand.Trace)
+			fmt.Fprintf(b, "- 漏洞链路 Trace：%s\n", cand.Trace)
 		}
 		writeBusinessEvidence(b, cand.RuleIDs, cand.TraceSteps)
 		b.WriteString("\n")
 	}
 }
 
-// reviewLabel 把独立复核状态转成报告用词。
+// reviewLabel 把复核状态转成报告用词。
 func reviewLabel(review *reportExportReview) string {
 	switch review.Status {
 	case "confirmed_both":
@@ -306,7 +306,7 @@ func reviewLabel(review *reportExportReview) string {
 		}
 		return "存在分歧"
 	}
-	return "未经独立复核"
+	return "未经复核"
 }
 
 func writeExcludedAndOpenItems(b *strings.Builder, run *reportExportRun) {

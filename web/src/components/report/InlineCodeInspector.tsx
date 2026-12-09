@@ -69,7 +69,7 @@ export function InlineCodeInspector({
         if (!cancelled) setLoadedFile({ key: fileKey, lines });
       })
       .catch((err: Error) => {
-        if (!cancelled) setFullError(err instanceof ApiError ? err.message : '快照文件读取失败');
+        if (!cancelled) setFullError(err instanceof ApiError ? err.message : '文件读取失败');
       })
       .finally(() => {
         if (!cancelled) setLoadingFull(false);

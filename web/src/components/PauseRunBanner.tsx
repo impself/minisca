@@ -26,8 +26,8 @@ export async function controlRun(run: ScanRun, action: RunControlAction, scanId:
   else await cancelRun(scanId, run.id);
 }
 
-// PauseRunBanner 是暂停运行的确认条：ScanFlow 运行经控制接口按代次恢复或取消，
-// 本地运行按预算或检查点继续或结束。
+// PauseRunBanner 是暂停后的操作条：ScanFlow 运行经控制接口按代次恢复或取消，
+// 本地运行继续或结束。
 export function PauseRunBanner({
   scanId,
   run,
@@ -58,11 +58,11 @@ export function PauseRunBanner({
   if (isScanFlow) {
     const doneCount = run.work_items.filter((item) => item.status === 'succeeded').length;
     return (
-      <div className="ms-pause-banner" role="region" aria-label="任务暂停控制">
+      <div className="ms-pause-banner" role="region" aria-label="暂停控制">
         <div className="ms-pause-banner-head">
           <span className="ms-pause-banner-title">
             <PauseCircleOutlined />
-            已暂停（第 {run.generation} 代），已提交的工作项结果已保留
+            本次审查已暂停，已完成步骤的结果已保留
           </span>
           <span className="ms-pause-banner-meta ms-mono">
             已完成 {doneCount}/{run.work_items.length} 项
@@ -78,7 +78,7 @@ export function PauseRunBanner({
               disabled={busy !== null && busy !== 'continue'}
               onClick={() => void handleScanFlowAction('resume')}
             >
-              继续执行（第 {run.generation + 1} 代）
+              继续审查
             </Button>
             <Button
               size="small"
@@ -87,7 +87,7 @@ export function PauseRunBanner({
               disabled={busy !== null && busy !== 'cancel'}
               onClick={() => void handleScanFlowAction('cancel')}
             >
-              取消运行
+              取消本次审查
             </Button>
           </div>
         </div>
@@ -123,11 +123,11 @@ export function PauseRunBanner({
   };
 
   return (
-    <div className="ms-pause-banner" role="region" aria-label="审查暂停确认">
+    <div className="ms-pause-banner" role="region" aria-label="暂停控制">
       <div className="ms-pause-banner-head">
         <span className="ms-pause-banner-title">
           <PauseCircleOutlined />
-          已暂停，审查进度已保存到检查点
+          本次审查已暂停，进度已保存
         </span>
         <span className="ms-pause-banner-meta ms-mono">
           已调用 {run.used_calls ?? 0} 次 · {(run.used_tokens ?? 0).toLocaleString()} Token
@@ -142,7 +142,7 @@ export function PauseRunBanner({
             disabled={busy !== null && busy !== 'continue'}
             onClick={() => void handleResume()}
           >
-            从断点继续审查
+            继续审查
           </Button>
           <Button
             size="small"
@@ -151,7 +151,7 @@ export function PauseRunBanner({
             disabled={busy !== null && busy !== 'stop'}
             onClick={() => void handleStop()}
           >
-            就此结束
+            结束本次审查
           </Button>
         </div>
       </div>

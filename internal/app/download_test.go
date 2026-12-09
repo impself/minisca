@@ -54,8 +54,8 @@ func TestRenderReportMarkdownIncludesVerificationReview(t *testing.T) {
 	}
 	text := string(md)
 	for _, want := range []string{
-		"- 独立复核：双方独立确认（独立核对确认为非受信入参拼接）",
-		"- 独立复核：存在分歧（生产配置由环境注入且仅测试回退）",
+		"- 复核：双方独立确认（独立核对确认为非受信入参拼接）",
+		"- 复核：存在分歧（生产配置由环境注入且仅测试回退）",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("Markdown 缺少 %q:\n%s", want, text)
@@ -70,7 +70,7 @@ func TestRenderReportMarkdownDistinguishesInsufficientEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(md), "- 独立复核：复核证据不足（缺少关联文件）") {
+	if !strings.Contains(string(md), "- 复核：复核证据不足（缺少关联文件）") {
 		t.Fatalf("Markdown 应显示证据不足：%s", md)
 	}
 }

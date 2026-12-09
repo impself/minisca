@@ -302,7 +302,7 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
       }
       const runMeta = {
         ...data.run,
-        generation: parseGeneration(data.run.generation, '报告运行代次无效'),
+        generation: parseGeneration(data.run.generation, '报告运行版本无效'),
         control_state: parseControlState(data.run.control_state, '报告控制状态无效'),
         business_context: parseBusinessContext(data.run.business_context),
       };

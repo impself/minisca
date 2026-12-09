@@ -24,7 +24,7 @@ export function BusinessProfilePanel({
   return (
     <details className="ms-business-profile" open>
       <summary className="ms-business-profile-summary">
-        <span className="ms-label">业务背景画像</span>
+        <span className="ms-label">业务背景</span>
         {profile.domain && <span className="ms-business-profile-domain">{profile.domain}</span>}
         {profile.files_analyzed.length > 0 && (
           <span className="ms-mono ms-business-profile-meta">
@@ -178,7 +178,7 @@ export function BusinessProfilePanel({
 
         {profile.audit_priorities.length > 0 && (
           <div className="ms-business-profile-section">
-            <div className="ms-field-key">结合业务的优先审计重点</div>
+            <div className="ms-field-key">优先审查重点</div>
             <ul className="ms-business-profile-priorities">
               {profile.audit_priorities.map((p, idx) => (
                 <li key={idx}>{p}</li>

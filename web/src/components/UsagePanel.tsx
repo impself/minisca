@@ -9,6 +9,7 @@ import {
   type UsagePurposeRow,
 } from '../api';
 import { shortTime } from '../format';
+import { defaultScanGoalLabel } from '../status';
 import { useResource } from '../hooks/useResource';
 import { modelCallPurposeLabels, modelCallStatusView, statusOf, stopReasonLabels } from '../status';
 import { StatusChip } from './StatusChip';
@@ -20,7 +21,7 @@ interface UsagePanelProps {
 const extraStopReasons: Record<string, string> = {
   ...stopReasonLabels,
   running: '运行中',
-  failed_no_report: '异常中止（无报告）',
+  failed_no_report: '异常中止',
 };
 
 export function UsagePanel({ onOpenScan }: UsagePanelProps) {
@@ -169,7 +170,7 @@ export function UsagePanel({ onOpenScan }: UsagePanelProps) {
       render: (v: string) => <StatusChip view={statusOf(modelCallStatusView, v)} />,
     },
     {
-      title: '预留额度',
+      title: '预留 Token',
       dataIndex: 'reserved_tokens',
       key: 'reserved_tokens',
       width: 96,
@@ -179,7 +180,7 @@ export function UsagePanel({ onOpenScan }: UsagePanelProps) {
       title: '所属审查',
       key: 'scan',
       ellipsis: true,
-      render: (_, r) => (r.scan_id ? (r.scan_goal || '默认全量审查') : '会话已删除（账本保留）'),
+      render: (_, r) => (r.scan_id ? (r.scan_goal || defaultScanGoalLabel) : '会话已删除（记录保留）'),
     },
     {
       title: '操作',
@@ -199,12 +200,12 @@ export function UsagePanel({ onOpenScan }: UsagePanelProps) {
     <div className="ms-usage-panel">
       <div className="ms-usage-toolbar">
         <span className="ms-stat-usage">
-          输入 {summary.prompt_tokens.toLocaleString()} · 输出 {summary.completion_tokens.toLocaleString()} tokens
-          {summary.reserved_tokens > 0 && ` · 在途预留 ${summary.reserved_tokens.toLocaleString()}`}
+          输入 {summary.prompt_tokens.toLocaleString()} · 输出 {summary.completion_tokens.toLocaleString()} Token
+          {summary.reserved_tokens > 0 && ` · 未结算 ${summary.reserved_tokens.toLocaleString()}`}
           {(summary.failed_calls > 0 || summary.denied_calls > 0) &&
             ` · 失败 ${summary.failed_calls} / 未发送 ${summary.denied_calls}`}
           {summary.agent_calls > 0 &&
-            ` · 通用对话 ${summary.agent_calls} 次 (${summary.agent_total_tokens.toLocaleString()} tokens)`}
+            ` · 普通对话 ${summary.agent_calls} 次（${summary.agent_total_tokens.toLocaleString()} Token）`}
         </span>
         <Button size="small" icon={<ReloadOutlined />} onClick={() => void reload()} loading={loading}>
           刷新

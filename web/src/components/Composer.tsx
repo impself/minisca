@@ -22,23 +22,23 @@ import type { SendKey } from './SettingsPanel';
 const maxZipBytes = 100 * 1024 * 1024;
 
 function localIssueOf(invalidGitUrl: boolean, invalidType: boolean, oversize: boolean): string | null {
-  if (invalidGitUrl) return 'Git 仓库地址仅支持 http:// 或 https://';
+  if (invalidGitUrl) return 'Git 地址需要以 http:// 或 https:// 开头';
   if (invalidType) return '只支持 ZIP 压缩包';
-  if (oversize) return '文件超过 100 MiB 上限';
+  if (oversize) return '文件超过 100 MB';
   return null;
 }
 
 function bottomHintOf(baseTaskId: string, hasSourceScope: boolean, allowAttachment: boolean, sourceMode: 'zip' | 'git'): string {
-  if (baseTaskId) return '已启用增量复审：自动聚焦变更文件，未变更文件可作为辅助上下文只读';
-  if (hasSourceScope) return '已设置目录范围，提交源码快照时生效';
+  if (baseTaskId) return '只审查与所选代码包相比有改动的文件';
+  if (hasSourceScope) return '已设置目录范围，提交时生效';
   if (!allowAttachment) return '';
-  return sourceMode === 'git' ? '受控 HTTP/HTTPS 只读拉取（不执行仓库脚本，不设调用或轮次上限）' : '支持 .zip（100 MiB 以内），不设调用或轮次上限';
+  return sourceMode === 'git' ? '只读拉取仓库代码，不执行仓库脚本' : '支持 .zip，最大 100 MB';
 }
 
 function composerPlaceholder(allowAttachment: boolean, sourceMode: 'zip' | 'git', queueMode: boolean): string {
-  if (allowAttachment) return sourceMode === 'git' ? '填写审查重点（可选），发送后拉取受控只读快照并开始审查…' : '输入审查重点，或拖入 ZIP 代码包 / 切换 Git 仓库开始分析…';
-  if (queueMode) return '当前正在审查，输入内容将加入待发送队列（本轮结束后自动执行）…';
-  return '输入补充审查重点（例如：重点查某个接口或确认已有防护）…';
+  if (allowAttachment) return sourceMode === 'git' ? '填写审查重点（可选），发送后开始分析…' : '填写审查重点（可选），或把 ZIP 拖到这里…';
+  if (queueMode) return '本次审查进行中，发送的内容会在结束后自动开始…';
+  return '填写要重点检查的内容，例如某个接口或某类风险…';
 }
 
 interface ComposerProps {
@@ -112,7 +112,7 @@ export function Composer({
   stopTooltip = '立即停止当前审查',
   onPauseRunning,
   pausingRunning = false,
-  pauseTooltip = '当前轮次结束后暂停并保存进度，之后可继续审查',
+  pauseTooltip = '当前步骤结束后暂停并保存进度，之后可以继续',
 }: ComposerProps) {
   const { message } = AntApp.useApp();
   const [sourceMode, setSourceMode] = useState<'zip' | 'git'>('zip');
@@ -244,7 +244,7 @@ export function Composer({
             denyRead: toPaths(denyReadPaths),
           },
         });
-        message.success('Git 仓库快照已导入');
+        message.success('Git 仓库代码已就绪');
         setGitUrl('');
         setGitRef('');
         setBaseTaskId('');
@@ -256,7 +256,7 @@ export function Composer({
         lastSignature.current = null;
         onSubmitted(result.scanId);
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : 'Git 仓库导入失败，请重试');
+        setError(err instanceof ApiError ? err.message : 'Git 仓库读取失败，请重试');
       } finally {
         setSubmitting(false);
       }
@@ -285,7 +285,7 @@ export function Composer({
         },
         baseTaskId || undefined,
       );
-      message.success('已提交，源码导入中');
+      message.success('已提交，正在准备代码');
       setFile(null);
       setBaseTaskId('');
       setAnalyzePaths('');
@@ -345,13 +345,13 @@ export function Composer({
       onDrop={handleDrop}
     >
       {allowAttachment && sourceMode === 'git' && (
-        <div className="ms-composer-git" role="region" aria-label="Git 仓库导入">
+        <div className="ms-composer-git" role="region" aria-label="Git 仓库">
           <span className="ms-composer-file-icon"><BranchesOutlined /></span>
           <Input
             size="small"
             className="ms-composer-git-url"
             aria-label="Git 仓库 URL"
-            placeholder="https://example.com/org/repo.git（仅支持受控 HTTP/HTTPS）"
+            placeholder="https://example.com/org/repo.git"
             value={gitUrl}
             disabled={submitting || blocked}
             onChange={(event) => {
@@ -365,7 +365,7 @@ export function Composer({
             size="small"
             className="ms-composer-git-ref"
             aria-label="Git 分支或提交"
-            placeholder="分支/Tag/Commit（默认 HEAD）"
+            placeholder="分支或提交（可不填）"
             value={gitRef}
             disabled={submitting || blocked}
             onChange={(event) => setGitRef(event.target.value)}
@@ -401,14 +401,14 @@ export function Composer({
         </div>
       )}
       {allowAttachment && selectedBaseScan && (
-        <div className="ms-composer-skills" aria-label="已选增量复审基线">
+        <div className="ms-composer-skills" aria-label="已选对比代码包">
           <span className="ms-composer-skill-pill">
             <DiffOutlined />
-            <span>增量基线：{selectedBaseScan.goal || '默认审查'} (#{selectedBaseScan.id.slice(0, 8)})</span>
+            <span>对比：{selectedBaseScan.goal || '全面安全审查'}</span>
             {!blocked && (
               <button
                 type="button"
-                aria-label="清除增量复审基线"
+                aria-label="清除对比代码包"
                 onClick={() => setBaseTaskId('')}
               >
                 <CloseOutlined />
@@ -450,13 +450,13 @@ export function Composer({
         autoSize={{ minRows: 2, maxRows: 8 }}
         variant="borderless"
         placeholder={composerPlaceholder(allowAttachment, sourceMode, queueMode)}
-        aria-label="审查需求输入框"
+        aria-label="审查重点输入框"
         className="ms-composer-area"
       />
       <div className="ms-composer-toolbar">
         {allowAttachment && (
           <>
-            <Tooltip title="选择 .zip 代码包" placement="top">
+            <Tooltip title="选择 ZIP 代码包" placement="top">
               <button
                 type="button"
                 className="ms-tool-pill ms-tool-pill--text"
@@ -477,11 +477,11 @@ export function Composer({
                 />
               </button>
             </Tooltip>
-            <Tooltip title="通过受控 HTTP/HTTPS 地址导入 Git 仓库只读快照" placement="top">
+            <Tooltip title="改为从 Git 仓库读取代码" placement="top">
               <button
                 type="button"
                 className={`ms-tool-pill ms-tool-pill--text${sourceMode === 'git' ? ' is-active' : ''}`}
-                aria-label="导入 Git 仓库"
+                aria-label="改用 Git 仓库"
                 aria-pressed={sourceMode === 'git'}
                 disabled={blocked}
                 onClick={toggleGitMode}
@@ -503,12 +503,12 @@ export function Composer({
                 <>
                   {baseScans.length > 0 && (
                     <>
-                      <label className="ms-scope-field-label" htmlFor="ms-base-task">增量复审基线（可选）</label>
+                      <label className="ms-scope-field-label" htmlFor="ms-base-task">只审查改动（可选）</label>
                       <Select
                         id="ms-base-task"
                         size="small"
                         allowClear
-                        placeholder="选择已有就绪会话（仅审查变更文件）"
+                        placeholder="选择要对比的代码包"
                         value={baseTaskId || undefined}
                         onChange={(val) => setBaseTaskId(val ?? '')}
                         style={{ width: '100%', marginBottom: 8 }}
@@ -519,20 +519,20 @@ export function Composer({
                       />
                     </>
                   )}
-                  <label className="ms-scope-field-label" htmlFor="ms-analyze-paths">重点分析路径</label>
+                  <label className="ms-scope-field-label" htmlFor="ms-analyze-paths">只分析这些路径</label>
                   <Input.TextArea
                     id="ms-analyze-paths"
-                    aria-label="重点分析路径"
-                    placeholder="每行一个相对路径（留空则分析全部，增量模式自动取变更文件）"
+                    aria-label="只分析这些路径"
+                    placeholder="每行一个路径，不填则分析全部"
                     rows={2}
                     value={analyzePaths}
                     onChange={(event) => setAnalyzePaths(event.target.value)}
                   />
-                  <label className="ms-scope-field-label" htmlFor="ms-deny-paths">排除读取路径</label>
+                  <label className="ms-scope-field-label" htmlFor="ms-deny-paths">不读取这些路径</label>
                   <Input.TextArea
                     id="ms-deny-paths"
-                    aria-label="排除读取路径"
-                    placeholder="每行一个禁止读取的目录或文件"
+                    aria-label="不读取这些路径"
+                    placeholder="每行一个目录或文件"
                     rows={2}
                     value={denyReadPaths}
                     onChange={(event) => setDenyReadPaths(event.target.value)}
@@ -546,9 +546,9 @@ export function Composer({
                     disabled={blocked}
                     onChange={(event) => setCarryContext(event.target.checked)}
                   >
-                    带入上一轮发现
+                    参考上一轮结果
                   </Checkbox>
-                  <p className="ms-scope-field-label">上一轮的候选与待核查事项作为本轮调查线索，不提供给独立复核</p>
+                  <p className="ms-scope-field-label">把上一次发现的问题作为这次的线索</p>
                 </div>
               )}
             </div>
@@ -561,7 +561,7 @@ export function Composer({
             disabled={blocked}
           >
             <AimOutlined />
-            <span className="ms-tool-pill-label">范围{baseTaskId ? ' · 增量' : ''}</span>
+            <span className="ms-tool-pill-label">范围{baseTaskId ? ' · 只看改动' : ''}</span>
             {((carryAvailable && carryContext) || hasSourceScope) && <span className="ms-tool-pill-flag" aria-hidden="true" />}
           </button>
         </Popover>
@@ -624,11 +624,11 @@ export function Composer({
             onClick={onStopRunning}
           />
         )}
-        <Tooltip title={sendDisabled ? '输入消息、选择 ZIP 或填写 Git 仓库' : (queueMode ? '加入待发送队列' : '发送')} placement="top">
+        <Tooltip title={sendDisabled ? '先填写重点，或选择 ZIP / Git 仓库' : (queueMode ? '本次审查结束后自动开始' : '发送')} placement="top">
           <button
             type="button"
             className="ms-composer-send"
-            aria-label={queueMode ? '加入待发送队列' : '发送'}
+            aria-label={queueMode ? '本次审查结束后自动开始' : '发送'}
             disabled={sendDisabled}
             onClick={() => void submit()}
           >

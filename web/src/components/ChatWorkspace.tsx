@@ -110,9 +110,9 @@ interface ChatWorkspaceProps {
 }
 
 const importStatusText = {
-  importing: '源码导入中',
-  ready: '代码快照',
-  failed: '源码导入失败',
+  importing: '正在准备代码',
+  ready: '代码已就绪',
+  failed: '代码准备失败',
 } as const;
 
 // 已选技能数量上限。
@@ -132,11 +132,11 @@ function clockOf(value: string): string {
 }
 
 function composerBlockedReason(detail: ScanDetail, pausedRun: ScanRun | null): string | undefined {
-  if (detail.import_status !== 'ready') return '源码尚未就绪，暂不能补充重点';
+  if (detail.import_status !== 'ready') return '代码还在准备，暂时不能补充重点';
   if (pausedRun) {
-    if (isScanFlowRun(pausedRun)) return '当前审查已暂停，请先在右侧选择继续执行或取消运行';
-    if (pausedRun.pause_reason === 'user_paused') return '当前审查已暂停，请先在右侧选择继续或结束';
-    return '当前审查因预算上限暂停，请先在右侧选择继续或结束';
+    if (isScanFlowRun(pausedRun)) return '本次审查已暂停，请先在上方选择继续或取消';
+    if (pausedRun.pause_reason === 'user_paused') return '本次审查已暂停，请先在上方选择继续或结束';
+    return '本次审查因用量上限暂停，请先在上方选择继续或结束';
   }
   return undefined;
 }
@@ -144,18 +144,15 @@ function composerBlockedReason(detail: ScanDetail, pausedRun: ScanRun | null): s
 function runArtifactSummary(run: ScanRun, workDone: number): string {
   const focus = run.focus?.trim();
   if (focus) return `重点：${focus}`;
-  if (run.business_context) return `用户业务规则 ${run.business_context.rules.length} 条`;
-  if (isScanFlowRun(run)) return `工作项 ${workDone}/${run.work_items.length} 已完成`;
-  return '全量默认审查';
+  if (run.business_context) return `业务规则 ${run.business_context.rules.length} 条`;
+  if (isScanFlowRun(run)) return `分析任务 ${workDone}/${run.work_items.length} 已完成`;
+  return '全面安全审查';
 }
 
-function semgrepSummaryOf(tool: ToolInfo | undefined): string {
+// 引擎状态只给结论：版本与规则数量在「工具」页展示，不占主流程。 
+function engineSummaryOf(tool: ToolInfo | undefined): string {
   if (!tool) return '';
-  const version = typeof tool.limits.engine_version === 'string' ? tool.limits.engine_version : '';
-  const ruleCount = typeof tool.limits.rule_count === 'number' ? tool.limits.rule_count : 0;
-  return tool.status === 'available'
-    ? `Semgrep ${version ? `v${version}` : 'CLI'} · ${ruleCount} 条规则`
-    : `Semgrep 未就绪（${ruleCount} 条规则）`;
+  return tool.status === 'available' ? '分析引擎已就绪' : '分析引擎未就绪';
 }
 
 export function ChatWorkspace({
@@ -340,8 +337,7 @@ export function ChatWorkspace({
   const { skills, setSkillRefreshTick, recommended, toolsInfo } = useSkillCatalog(detail);
 
   const semgrepTool = toolsInfo.find((item) => item.name === 'semgrep');
-  const symbolsTool = toolsInfo.find((item) => item.name === 'symbols');
-  const semgrepSummary = semgrepSummaryOf(semgrepTool);
+  const engineSummary = engineSummaryOf(semgrepTool);
 
   // 公开样例按默认范围执行：已附加本地 ZIP、正在导入或填写了范围草稿时禁用。
   // 范围草稿（分析对象/禁止读取）只随 ZIP 提交生效，样例入口会静默忽略它。
@@ -462,7 +458,7 @@ export function ChatWorkspace({
     return (
       <div className="ms-chat-state">
         {loading ? (
-          <><Spin indicator={<LoadingOutlined spin />} /><p>正在读取会话与快照信息…</p></>
+          <><Spin indicator={<LoadingOutlined spin />} /><p>正在读取会话与代码包信息…</p></>
         ) : (
           <>
             <Alert type="error" showIcon message="无法打开会话" description={detailError} />
@@ -501,25 +497,25 @@ export function ChatWorkspace({
                     )}
                     <SafetyCertificateOutlined />
                   </span>
-                  <span className="ms-label ms-agent-card-eyebrow">MiniSCA · 源码取证工作台</span>
+                  <span className="ms-label ms-agent-card-eyebrow">MiniSCA</span>
                 </div>
                 <h1>代码安全审查</h1>
-                <p>上传 ZIP 代码包开始分析，每条结论都可直接对照源码</p>
+                <p>上传代码包即可开始，每条结论都对应源码位置</p>
                 <ol className="ms-hero-steps">
                   <li className="ms-hero-step">
                     <span className="ms-hero-step-index">01</span>
-                    <span className="ms-hero-step-title">锁定只读快照</span>
-                    <span className="ms-hero-step-desc">一个 ZIP 对应一份不可变源码，审查全程只读。</span>
+                    <span className="ms-hero-step-title">上传代码包</span>
+                    <span className="ms-hero-step-desc">ZIP 或 Git 仓库，全程只读</span>
                   </li>
                   <li className="ms-hero-step">
                     <span className="ms-hero-step-index">02</span>
-                    <span className="ms-hero-step-title">追踪轮次取证</span>
-                    <span className="ms-hero-step-desc">每一轮的读取动作与依据都留存，可逐条回看。</span>
+                    <span className="ms-hero-step-title">等待分析</span>
+                    <span className="ms-hero-step-desc">过程和依据随时可以回看</span>
                   </li>
                   <li className="ms-hero-step">
                     <span className="ms-hero-step-index">03</span>
-                    <span className="ms-hero-step-title">分诊并核对原文</span>
-                    <span className="ms-hero-step-desc">结论对照源码行区间，由人工判定确认或误报。</span>
+                    <span className="ms-hero-step-title">核对结论</span>
+                    <span className="ms-hero-step-desc">逐条打开源码，确认或标为误报</span>
                   </li>
                 </ol>
               </div>
@@ -544,7 +540,7 @@ export function ChatWorkspace({
                 ))}
               </div>
               <div className="ms-sample-row">
-                <span className="ms-sample-label">示例项目：</span>
+                <span className="ms-sample-label">试用示例：</span>
                 {demoSamples.map((item) => (
                   <Tooltip key={item.name} title={hasScopeDraft
                     ? '已填写范围限定，请上传 ZIP 提交'
@@ -555,7 +551,7 @@ export function ChatWorkspace({
                       disabled={sampleDisabled}
                       onClick={() => void submitSample(item.name)}
                     >
-                      {sampleLoading === item.name ? '导入中…' : item.label}
+                      {sampleLoading === item.name ? '准备中…' : item.label}
                       <span className="ms-sample-lang ms-mono">{item.lang}</span>
                     </button>
                   </Tooltip>
@@ -572,25 +568,10 @@ export function ChatWorkspace({
                       onClick={() => onSelectScan(scan.id)}
                     >
                       <DatabaseOutlined />
-                      <span className="ms-sample-scan-label">{scan.goal || '默认全量审查'}</span>
-                      <span className="ms-sample-lang ms-mono">{shortId(scan.id)}</span>
+                      <span className="ms-sample-scan-label">{scan.goal || '全面安全审查'}</span>
+                      <span className="ms-sample-lang ms-mono">{shortTime(scan.created_at)}</span>
                     </button>
                   ))}
-                </div>
-              )}
-              {semgrepTool && (
-                <div className="ms-engine-strip">
-                  <button
-                    type="button"
-                    className="ms-engine-chip"
-                    onClick={() => onOpenTools?.()}
-                    title="点击查看本地分析引擎与完整 Semgrep 规则清单"
-                  >
-                    <span className={`ms-engine-dot${semgrepTool.status === 'available' ? ' is-ready' : ''}`} />
-                    <span>{semgrepSummary}</span>
-                    {symbolsTool?.status === 'available' && <span className="ms-engine-sep">· Tree-sitter AST</span>}
-                    <span className="ms-engine-link">查看规则清单 →</span>
-                  </button>
                 </div>
               )}
               {sampleError && <p className="ms-sample-error" role="alert">{sampleError}</p>}
@@ -624,7 +605,7 @@ export function ChatWorkspace({
   }
 
   // ── 会话态：双栏协同审查工作台 ──────────────────
-  const goalText = detail.goal.trim() ? detail.goal : '全面安全审查（默认全量）';
+  const goalText = detail.goal.trim() ? detail.goal : '全面安全审查';
   const diffSummary = detail.diff_summary;
   const affectedEntrypointsStatus = diffSummary?.affected_entrypoints_status;
   const selectedRun = detail.runs.find((run) => run.id === selectedRunId) ?? detail.runs[0];
@@ -697,7 +678,7 @@ export function ChatWorkspace({
             onChange={(val) => setCompactPane(val as 'stream' | 'canvas')}
             options={[
               { label: '分析过程', value: 'stream', icon: <MessageOutlined /> },
-              { label: '审查报告', value: 'canvas', icon: <CodeOutlined /> },
+              { label: '审查结果', value: 'canvas', icon: <CodeOutlined /> },
             ]}
           />
         </div>
@@ -729,24 +710,16 @@ export function ChatWorkspace({
                     </span>
                   </Tooltip>
                 )}
-                {detail.snapshot_digest && (
-                  <Tooltip title={`代码包摘要 ${detail.snapshot_digest}`}>
-                    <span className="ms-baseline-digest ms-mono">
-                      #{shortId(detail.snapshot_digest)}
-                      <CopyButton text={detail.snapshot_digest} label="复制摘要" />
-                    </span>
-                  </Tooltip>
-                )}
               </div>
               {semgrepTool && (
                 <button
                   type="button"
                   className="ms-baseline-engine-btn"
                   onClick={() => onOpenTools?.()}
-                  title="查看已加载的 Semgrep 引擎版本与本地规则清单"
+                  title="查看分析引擎与规则清单"
                 >
                   <span className={`ms-engine-dot${semgrepTool.status === 'available' ? ' is-ready' : ''}`} />
-                  <span>{semgrepSummary}</span>
+                  <span>{engineSummary}</span>
                 </button>
               )}
             </div>
@@ -755,10 +728,10 @@ export function ChatWorkspace({
               <div className="ms-import-error-box">
                 <div className="ms-code-block">
                   <div className="ms-code-bar">
-                    <span className="ms-mono">import error</span>
+                    <span>失败原因</span>
                     <CopyButton text={detail.import_error ?? ''} label="复制错误信息" showLabel />
                   </div>
-                  <pre className="ms-mono">{detail.import_error || '服务端未返回失败原因'}</pre>
+                  <pre className="ms-mono">{detail.import_error || '未提供失败原因'}</pre>
                 </div>
               </div>
             )}
@@ -778,23 +751,23 @@ export function ChatWorkspace({
                       <div className="ms-user-content">
                         <div className="ms-message-file">
                           {detail.source_kind === 'git'
-                            ? <><BranchesOutlined /> Git 仓库快照{detail.git_ref ? ` · ${detail.git_ref}` : ''}{detail.git_commit ? ` (${shortCommit(detail.git_commit)})` : ''}</>
-                            : <><FileZipOutlined /> ZIP 源码快照</>}
+                            ? <><BranchesOutlined /> Git 仓库代码{detail.git_ref ? ` · ${detail.git_ref}` : ''}{detail.git_commit ? ` (${shortCommit(detail.git_commit)})` : ''}</>
+                            : <><FileZipOutlined /> ZIP 代码包</>}
                         </div>
                         <div className="ms-message-text">{goalText}</div>
                         {diffSummary && (
-                          <div className="ms-diff-summary-box" role="region" aria-label="增量变更摘要">
+                          <div className="ms-diff-summary-box" role="region" aria-label="改动摘要">
                             <span className="ms-diff-summary-head">
-                              <DiffOutlined /> 增量复审（相对 #{shortId(diffSummary.base_task_id)}）
+                              <DiffOutlined /> 只审查改动（对比 #{shortId(diffSummary.base_task_id)}）
                             </span>
                             <span className="ms-mono ms-diff-summary-counts">
                               +{diffSummary.added.length} 新增 · ~{diffSummary.modified.length} 修改 · -{diffSummary.deleted.length} 删除
                               {affectedEntrypointsStatus !== undefined || diffSummary.affected_entrypoints?.length
-                                ? ` · 已识别 ${diffSummary.affected_entrypoints?.length ?? 0} 处受影响入口`
+                                ? ` · 涉及 ${diffSummary.affected_entrypoints?.length ?? 0} 个入口`
                                 : ''}
-                              {affectedEntrypointsStatus === 'truncated' && ' · 入口清单已截断'}
-                              {affectedEntrypointsStatus === 'incomplete' && ' · 入口清单不完整'}
-                              {affectedEntrypointsStatus === undefined && ' · 入口清单完整性未知'}
+                              {affectedEntrypointsStatus === 'truncated' && ' · 入口列表未列全'}
+                              {affectedEntrypointsStatus === 'incomplete' && ' · 入口列表不完整'}
+                              {affectedEntrypointsStatus === undefined && ' · 入口列表完整性未知'}
                             </span>
                           </div>
                         )}
@@ -809,9 +782,9 @@ export function ChatWorkspace({
 
                 {/* 2. 代码导入里程碑（紧跟初始提交） */}
                 {(scanLevelEvents.length > 0 || conn) && (
-                  <section className="ms-stream-import-events" aria-label="代码导入记录">
+                  <section className="ms-stream-import-events" aria-label="代码准备记录">
                     <div className="ms-events-head">
-                      <span>代码导入</span>
+                      <span>代码准备</span>
                       {conn && (
                         <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
                           <i />{conn === 'connected' ? '实时同步' : '连接已断开'}
@@ -826,7 +799,7 @@ export function ChatWorkspace({
                       detail.import_status === 'importing' && (
                         <p className="ms-events-empty">
                           <MsLoader kind="sweep" label="导入中" />
-                          正在等待代码导入…
+                          正在准备代码…
                         </p>
                       )
                     )}
@@ -838,7 +811,7 @@ export function ChatWorkspace({
                   <div className="ms-stream-notice">
                     {detail.import_status === 'importing'
                       ? <><MsLoader kind="sweep" label="导入中" /><span>正在校验并解包代码…</span></>
-                      : <span>代码已导入，可在下方输入审查重点开始分析。</span>}
+                      : <span>代码已就绪，在下方填写审查重点即可开始分析。</span>}
                   </div>
                 ) : (
                   chronologicalRuns.map((run, idx) => {
@@ -862,7 +835,7 @@ export function ChatWorkspace({
                               placement="end"
                               header={
                                 <span className="ms-message-head">
-                                  <span>{run.business_context ? '业务续审' : '补充重点'}</span>
+                                  <span>{run.business_context ? '按业务规则复查' : '补充重点'}</span>
                                   <time className="ms-mono">{clockOf(run.started_at)}</time>
                                   <span className="ms-user-avatar">你</span>
                                 </span>
@@ -888,12 +861,11 @@ export function ChatWorkspace({
                           }}
                         >
                           <div className="ms-run-artifact-head">
-                            <span className="ms-run-index">第 {runNumber} 次审查{run.business_context ? ' · 业务续审' : ''}</span>
+                            <span className="ms-run-index">第 {runNumber} 次审查{run.business_context ? ' · 按业务规则' : ''}</span>
                             <span className={`ms-run-status ms-run-status--${stateKey}`}>
                               {isRunning && <MsLoader kind="dots" label={status.label} />}
                               {status.label}
                             </span>
-                            {run.generation > 1 && <span className="ms-run-gen ms-mono">第 {run.generation} 代</span>}
                             <time className="ms-mono">{clockOf(run.started_at)}</time>
                           </div>
                           <div className="ms-run-artifact-sub">
@@ -915,7 +887,7 @@ export function ChatWorkspace({
                                 aria-expanded={isExpanded}
                                 onClick={() => setExpandedRuns((prev) => ({ ...prev, [run.id]: !isExpanded }))}
                               >
-                                <span>{isExpanded ? '收起' : '展开'}分析过程（{runEvents.length} 条记录）</span>
+                                <span>{isExpanded ? '收起' : '展开'}分析过程（{runEvents.length} 条）</span>
                               </button>
                             )}
                             {isExpanded && runEvents.length > 0 && (
@@ -949,6 +921,18 @@ export function ChatWorkspace({
                 </button>
               )}
             </div>
+
+            {pausedRun && (
+              <PauseRunBanner
+                key={`${pausedRun.id}:${pausedRun.generation}`}
+                scanId={detail.id}
+                run={pausedRun}
+                onUpdated={() => {
+                  onRefreshDetail();
+                  onRefreshScans?.();
+                }}
+              />
+            )}
 
             <div className="ms-workbench-composer">
               <QueuedFollowUpBar
@@ -996,12 +980,12 @@ export function ChatWorkspace({
                 onStopRunning={runningRun ? () => void handleCancelRunning(runningRun) : undefined}
                 stoppingRunning={Boolean(runningRun && stoppingRunId === runningRun.id)}
                 stopLabel={runningIsScanFlow ? '取消' : '停止'}
-                stopTooltip={runningIsScanFlow ? '取消当前审查并终止未完成工作项' : '立即停止当前审查'}
+                stopTooltip={runningIsScanFlow ? '取消本次审查，未完成的步骤不再执行' : '停止本次审查'}
                 onPauseRunning={runningRun ? () => void handlePauseRunning(runningRun) : undefined}
                 pausingRunning={Boolean(runningRun && pausingRunId === runningRun.id)}
                 pauseTooltip={runningIsScanFlow
-                  ? '暂停当前审查（保留已提交工作项结果，恢复时进入新代次）'
-                  : '当前轮次结束后暂停并保存进度，之后可继续审查'}
+                  ? '暂停本次审查，已完成的步骤会保留'
+                  : '当前步骤结束后暂停并保存进度，之后可以继续'}
               />
             </div>
           </section>
@@ -1027,8 +1011,8 @@ export function ChatWorkspace({
         )}
 
         {showRightPane && (
-          <section className="ms-workbench-right" aria-label="审查分诊与源码画布">
-            {selectedRun?.status === 'paused' && (
+          <section className="ms-workbench-right" aria-label="审查结果与源码">
+            {selectedRun?.status === 'paused' && !showLeftPane && (
               <PauseRunBanner
                 key={`${selectedRun.id}:${selectedRun.generation}`}
                 scanId={detail.id}
@@ -1045,7 +1029,6 @@ export function ChatWorkspace({
                   key={`${selectedRun.id}:${selectedRun.status}:${selectedRun.control_state}:${selectedRun.generation}`}
                   scanId={detail.id}
                   runId={selectedRun.id}
-                  goal={detail.goal}
                   runs={detail.runs}
                   events={selectedRunEvents}
                   activeTab={canvasTab}
@@ -1063,14 +1046,12 @@ export function ChatWorkspace({
                 <LiveAuditCanvas
                   scanId={detail.id}
                   runId={selectedRun?.id}
-                  goal={detail.goal}
                   runNumber={activeRunNumber}
                   running={Boolean(selectedRun?.status === 'running')}
                   events={selectedRunEvents}
                   workItems={selectedRun?.work_items ?? []}
                   workEdges={selectedRun?.work_edges ?? []}
                   stageTimings={selectedRun?.stage_timings ?? []}
-                  generation={selectedRun?.generation}
                   controlState={selectedRun?.control_state}
                   activeTab={canvasTab}
                   onTabChange={onCanvasTabChange}

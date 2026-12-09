@@ -26,13 +26,13 @@ import { effectiveWorkStatus, formatWorkDuration } from './workItemView';
 import './WorkItemDag.css';
 
 const evidenceRoleLabels: Record<string, string> = {
-  profiler: '业务分析',
+  profiler: '业务梳理',
   planner: '规划',
   worker: '调查',
   investigator: '调查',
-  verifier: '独立复核',
-  arbiter: '争议仲裁',
-  synthesizer: '归约研判',
+  verifier: '复核',
+  arbiter: '仲裁',
+  synthesizer: '汇总结论',
 };
 
 export function WorkItemInspector({
@@ -78,7 +78,7 @@ export function WorkItemInspector({
       })
       .catch((err: Error) => {
         if (!cancelled) {
-          setError(err instanceof ApiError ? err.message : '工作项详情读取失败');
+          setError(err instanceof ApiError ? err.message : '步骤详情读取失败');
         }
       })
       .finally(() => {
@@ -134,7 +134,7 @@ export function WorkItemInspector({
         },
       });
     } catch (err) {
-      message.error(err instanceof ApiError ? err.message : '源码证据读取失败');
+      message.error(err instanceof ApiError ? err.message : '源码读取失败');
     } finally {
       setOpeningEvidenceId(null);
     }
@@ -155,21 +155,20 @@ export function WorkItemInspector({
   };
 
   return (
-    <section className="ms-dag-inspector" aria-label="当前节点检视器" aria-busy={loading}>
+    <section className="ms-dag-inspector" aria-label="当前步骤详情" aria-busy={loading}>
       <div className="ms-dag-inspector-head">
         <div className="ms-dag-inspector-title">
-          <span className="ms-timeline-section-title">当前节点检视器</span>
+          <span className="ms-timeline-section-title">当前步骤详情</span>
           <span className="ms-badge">{workItemKindLabels[current.kind]}</span>
           <span className="ms-mono ms-dag-inspector-key">{current.work_key}</span>
           <StatusChip view={statusView} />
-          <span className="ms-badge ms-mono">第 {current.generation} 代</span>
         </div>
         <Button
           type="text"
           size="small"
           icon={<CloseOutlined />}
           onClick={() => onSelectWorkItem(null)}
-          aria-label="关闭节点检视器"
+          aria-label="关闭步骤详情"
         />
       </div>
 
@@ -192,7 +191,7 @@ export function WorkItemInspector({
             {current.finished_at
               ? formatTime(current.finished_at)
               : current.status === 'running'
-                ? (controlState === 'paused' ? '暂停挂起' : '执行中')
+                ? (controlState === 'paused' ? '已暂停' : '执行中')
                 : '未知'}
           </dd>
         </div>
@@ -212,10 +211,10 @@ export function WorkItemInspector({
           </dd>
         </div>
         <div>
-          <dt>节点编号</dt>
+          <dt>步骤编号</dt>
           <dd className="ms-mono">
             {current.id.slice(0, 8)}
-            <CopyButton text={current.id} label="复制工作项编号" />
+            <CopyButton text={current.id} label="复制步骤编号" />
           </dd>
         </div>
         {(upstreamItems.length > 0 || downstreamItems.length > 0) && (
@@ -264,7 +263,7 @@ export function WorkItemInspector({
         <Alert
           type="warning"
           showIcon
-          message="工作项详情暂不可读"
+          message="步骤详情暂不可读"
           description={error}
           action={
             <Button size="small" onClick={() => setReloadTick((n) => n + 1)}>
@@ -284,13 +283,13 @@ export function WorkItemInspector({
           />
           <div className="ms-dag-inspector-block">
             <div className="ms-dag-inspector-subhead">
-              <span>读取证据</span>
+              <span>读取的源码</span>
               <span className="ms-mono">{detail.evidence.length} 条</span>
             </div>
             {detail.evidence.length === 0 ? (
-              <p className="ms-chat-meta">本节点未记录源码读取凭证。</p>
+              <p className="ms-chat-meta">这一步没有记录读取的源码。</p>
             ) : (
-              <ul className="ms-dag-evidence-list" aria-label="节点读取证据">
+              <ul className="ms-dag-evidence-list" aria-label="这一步读取的源码">
                 {detail.evidence.map((ev) => {
                   const loc = `${ev.path}:${ev.start}${ev.end === ev.start ? '' : `–${ev.end}`}`;
                   return (
@@ -326,11 +325,11 @@ export function WorkItemInspector({
 
           <div className="ms-dag-inspector-block">
             <div className="ms-dag-inspector-subhead">
-              <span>关联模型调用</span>
+              <span>这一步的模型调用</span>
               <span className="ms-mono">{detail.model_calls.length} 次</span>
             </div>
             {detail.model_calls.length === 0 ? (
-              <p className="ms-chat-meta">本节点未记录模型调用。</p>
+              <p className="ms-chat-meta">这一步没有记录模型调用。</p>
             ) : (
               <div className="ms-dag-calls-wrap">
                 <table className="ms-detail-table">

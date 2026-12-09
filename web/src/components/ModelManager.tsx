@@ -317,7 +317,7 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
       <header className="ms-workpage-head">
         <div>
           <h2>模型与用量</h2>
-          <p>管理多套模型 API 配置并切换生效项，集中查看调用次数、Token 消耗与异常记录。</p>
+          <p>管理模型接入，查看调用次数与 Token 消耗。</p>
         </div>
       </header>
       <Tabs
@@ -335,8 +335,8 @@ export function ModelManager({ onOpenScan }: { onOpenScan?: (scanId: string, run
                     ? `当前生效配置：${activeProfile.name}（${activeProfile.provider} / ${activeProfile.model}）`
                     : '当前使用服务端默认环境配置'}
                   description={activeProfile
-                    ? '新建审查任务与续审将优先使用该配置；API Key 仅保存在服务端并脱敏展示，不会明文回传。'
-                    : '可新建多套 API 配置并点击「设为生效」随时切换；若某配置未填写 API Key，将沿用服务端环境变量。'}
+                    ? '新发起的审查和复查都用这套配置。API Key 只保存在服务端。'
+                    : '可以新建多套配置并点「设为生效」切换；不填 API Key 时沿用服务端环境变量。'}
                 />
                 <div className="ms-tasks-toolbar">
                   <Button icon={<ReloadOutlined />} onClick={reload} aria-label="刷新模型配置列表">

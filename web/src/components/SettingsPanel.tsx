@@ -191,10 +191,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
               </div>
               <div className="ms-setting-row">
                 <span><strong>默认审查范围</strong><small>可在提交需求中提出读取限制</small></span>
-                <span className="ms-setting-value">整个源码快照</span>
+                <span className="ms-setting-value">整个代码包</span>
               </div>
               <div className="ms-settings-callout">
-                模型接入由服务端统一管理。
+                模型接入在「模型与用量」页面维护。
               </div>
             </div>
           )}

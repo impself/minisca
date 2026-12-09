@@ -61,7 +61,7 @@ export function SnapshotCodeViewer({
   highlightRange,
   anchors,
   readRanges,
-  ariaLabel = '快照源码全文',
+  ariaLabel = '代码包文件全文',
 }: SnapshotCodeViewerProps) {
   const anchorList = useMemo(() => anchors ?? [], [anchors]);
   const [activeAnchorIdx, setActiveAnchorIdx] = useState<number>(() =>
@@ -126,31 +126,31 @@ export function SnapshotCodeViewer({
   return (
     <div className="ms-snapshot-viewer-wrap">
       {anchorList.length > 0 && (
-        <div className="ms-anchor-bar" role="toolbar" aria-label="源码证据锚点导航">
+        <div className="ms-anchor-bar" role="toolbar" aria-label="源码引用位置导航">
           <div className="ms-anchor-step">
             <span className="ms-mono ms-anchor-counter">
               {activeAnchorIdx >= 0
-                ? `锚点 ${activeAnchorIdx + 1}/${anchorList.length}`
-                : `锚点 共 ${anchorList.length} 处`}
+                ? `引用位置 ${activeAnchorIdx + 1}/${anchorList.length}`
+                : `引用位置 共 ${anchorList.length} 处`}
             </span>
-            <Tooltip title="上一处锚点">
+            <Tooltip title="上一处引用位置">
               <Button
                 type="text"
                 size="small"
                 icon={<UpOutlined />}
                 disabled={anchorList.length <= 1 && activeAnchorIdx >= 0}
                 onClick={() => stepAnchor(-1)}
-                aria-label="上一处锚点"
+                aria-label="上一处引用位置"
               />
             </Tooltip>
-            <Tooltip title="下一处锚点">
+            <Tooltip title="下一处引用位置">
               <Button
                 type="text"
                 size="small"
                 icon={<DownOutlined />}
                 disabled={anchorList.length <= 1 && activeAnchorIdx >= 0}
                 onClick={() => stepAnchor(1)}
-                aria-label="下一处锚点"
+                aria-label="下一处引用位置"
               />
             </Tooltip>
           </div>

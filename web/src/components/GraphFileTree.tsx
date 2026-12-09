@@ -120,7 +120,7 @@ export function GraphFileTree({ files, relatedPaths, selectedFile, onSelect }: {
           role="button"
           tabIndex={0}
           aria-pressed={selectedFile === file.path}
-          aria-label={`${file.path}${file.totalLines > 0 ? `，已读 ${file.readLines}/${file.totalLines} 行` : ''}${file.candidateCount > 0 ? `，候选 ${file.candidateCount} 项` : ''}`}
+          aria-label={`${file.path}${file.totalLines > 0 ? `，已读 ${file.readLines}/${file.totalLines} 行` : ''}${file.candidateCount > 0 ? `，问题 ${file.candidateCount} 项` : ''}`}
           onClick={() => onSelect(file.path)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
@@ -154,16 +154,16 @@ export function GraphFileTree({ files, relatedPaths, selectedFile, onSelect }: {
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <Tooltip title="仅显示候选涉及的文件">
+        <Tooltip title="仅显示问题涉及的文件">
           <span className="ms-ft-switch">
             相关
-            <Switch size="small" checked={relatedOnly} onChange={setRelatedOnly} aria-label="仅显示候选涉及的文件" />
+            <Switch size="small" checked={relatedOnly} onChange={setRelatedOnly} aria-label="仅显示问题涉及的文件" />
           </span>
         </Tooltip>
       </div>
       <div className="ms-ft-body">
         {visible.length === 0 ? (
-          <p className="ms-ft-empty">{query ? '没有匹配的文件' : '快照中没有文件记录'}</p>
+          <p className="ms-ft-empty">{query ? '没有匹配的文件' : '代码包中没有文件记录'}</p>
         ) : (
           renderLevel(tree, 0)
         )}

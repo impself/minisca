@@ -291,7 +291,7 @@ export function AgentWorkspace({
           {configError && <span className="ms-chat-meta" title={configError}>配置未加载</span>}
         </div>
         <span className="ms-agent-chat-usage ms-mono">
-          调用 {usage.count} · {usage.tokens} tok{usage.unknown ? ` · ${usage.unknown} 条未知` : ''}
+          调用 {usage.count} 次 · {usage.tokens} Token{usage.unknown ? ` · ${usage.unknown} 条用量未知` : ''}
         </span>
         {conn && (
           <span className={`ms-conn${conn === 'connected' ? ' ms-conn--on' : ''}`}>
@@ -357,7 +357,7 @@ export function AgentWorkspace({
                         !streamingReply.reasoning && (
                           <div className="ms-stream-live-row">
                             <MsLoader kind="dots" label="等待模型输出" />
-                            <span>正在连接模型并流式生成…</span>
+                            <span>正在连接模型…</span>
                           </div>
                         )
                       )}
@@ -377,7 +377,7 @@ export function AgentWorkspace({
                 content={(
                   <div className="ms-stream-live-row">
                     <MsLoader kind="dots" label="回复生成中" />
-                    <span>正在后台继续生成回复，可点击下方「停止」中断并保留已生成内容…</span>
+                    <span>回复还在生成，可以点「停止」中断，已生成的内容会保留。</span>
                   </div>
                 )}
                 classNames={{ content: 'ms-agent-bubble' }}
@@ -401,7 +401,7 @@ export function AgentWorkspace({
             sending={isGenerating}
             stopping={stopping}
             sendKey={sendKey}
-            placeholder={isGenerating ? '回复生成中，可点击停止或等待完成…' : '继续提问…'}
+            placeholder={isGenerating ? '回复生成中…' : '继续提问…'}
           />
           {error && <p className="ms-composer-error" role="alert">{error}</p>}
         </div>

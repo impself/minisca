@@ -25,7 +25,7 @@ function sourceLocationText({ path, start, end }: AttackSurfaceLocation): string
 }
 
 export function entrypointFollowUp(entry: AttackSurfaceEntry): string {
-  return `请补充核查入口 ${entry.id}（${sourceLocationText(entry)}）。只读检查注册位置与访问控制，引用相关源码，并说明尚缺的证据。不要执行受审程序或生成攻击载荷。`;
+  return `请补充核查入口 ${entry.id}（${sourceLocationText(entry)}）。只读检查注册位置与访问控制，引用相关源码，并说明还缺哪些依据。`;
 }
 
 export function AttackSurfacePanel({ inventory, onInspect, onPrefillFollowUp }: {
@@ -37,11 +37,11 @@ export function AttackSurfacePanel({ inventory, onInspect, onPrefillFollowUp }: 
   return (
     <details className="ms-coverage-details ms-entrypoint-panel">
       <summary className="ms-coverage-details-summary">
-        攻击面清单（{inventory.entrypoints.length} 条）
+        入口列表（{inventory.entrypoints.length} 条）
       </summary>
       <div className="ms-detail-panel">
         <p className="ms-entrypoint-summary">
-          有结论 {summary.covered} · 已读待核对 {summary.read_unconcluded} · 未读 {summary.unread}
+          有结论 {summary.covered} · 已读待确认 {summary.read_unconcluded} · 未读 {summary.unread}
         </p>
         {!inventory.complete && (
           <p className="ms-entrypoint-notice">
@@ -60,7 +60,7 @@ export function AttackSurfacePanel({ inventory, onInspect, onPrefillFollowUp }: 
                   <div className="ms-entrypoint-label">
                     <span className="ms-mono">{entry.id}</span>
                     <span>{kind}</span>
-                    {entry.role === 'auxiliary' && <span>辅助取证</span>}
+                    {entry.role === 'auxiliary' && <span>参考</span>}
                   </div>
                   {route && <code className="ms-mono">{route}</code>}
                   {entry.handler_symbol && <span>处理函数：<code className="ms-mono">{entry.handler_symbol}</code></span>}

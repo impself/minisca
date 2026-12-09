@@ -1258,10 +1258,10 @@ button.ms-ft-row--dir {
   color: var(--ms-text-3);
 }
 
-/* 候选行内判定下拉 */
-.ms-anno-select {
-  min-width: 104px;
-  margin-left: auto;
+/* 候选行内判定按钮 */
+.ms-verdict-btns {
+  display: inline-flex;
+  gap: 4px;
 }
 
 .ms-anno-list {

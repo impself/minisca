@@ -33,14 +33,12 @@ function canvasTabKey(activeTab: ReportTab, hasWorkItems: boolean): 'code' | 'ti
 export function LiveAuditCanvas({
   scanId,
   runId,
-  goal,
   runNumber,
   running,
   events,
   workItems,
   workEdges,
   stageTimings,
-  generation,
   controlState,
   activeTab,
   onTabChange,
@@ -51,14 +49,12 @@ export function LiveAuditCanvas({
 }: {
   scanId: string;
   runId?: string;
-  goal: string;
   runNumber: number;
   running: boolean;
   events: ScanEventMsg[];
   workItems: WorkItem[];
   workEdges: WorkEdge[];
   stageTimings: StageTiming[];
-  generation?: number;
   controlState?: RunControlState;
   activeTab: ReportTab;
   onTabChange: (tab: ReportTab) => void;
@@ -80,19 +76,15 @@ export function LiveAuditCanvas({
   }, [events]);
   const workDone = workItems.filter((item) => item.status === 'succeeded').length;
   const timelineLabel = workItems.length > 0
-    ? `Agent 分工 (${workDone}/${workItems.length} 项)`
-    : 'Agent 分工';
+    ? `执行步骤 (${workDone}/${workItems.length})`
+    : '执行步骤';
 
   return (
     <div className="ms-audit-canvas">
       <div className="ms-report-topbar">
         <div className="ms-report-topbar-main">
-          <span className="ms-report-goal">{goal || '全面安全审查'}</span>
           {runNumber > 0 && (
-            <span className="ms-badge">第 {runNumber} 次</span>
-          )}
-          {generation !== undefined && (generation > 1 || workItems.length > 0) && (
-            <span className="ms-badge ms-mono">第 {generation} 代</span>
+            <span className="ms-report-goal">第 {runNumber} 次审查</span>
           )}
         </div>
         <div className="ms-report-topbar-status">
@@ -128,7 +120,7 @@ export function LiveAuditCanvas({
         items={[
           {
             key: 'code',
-            label: '代码浏览',
+            label: '源码',
             children: (
               <div className="ms-canvas-code-tab">
                 <Suspense fallback={liveTabSkeleton}>
@@ -159,7 +151,6 @@ export function LiveAuditCanvas({
                     stageTimings={stageTimings}
                     scanId={scanId}
                     runId={runId}
-                    generation={generation}
                     controlState={controlState}
                     onInspectTarget={(next) => {
                       onInspectTarget(next);

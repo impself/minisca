@@ -3,8 +3,9 @@ import { Alert, Empty, Input, Skeleton } from 'antd';
 import { FileOutlined, SearchOutlined } from '@ant-design/icons';
 import { ApiError, browseSnapshotFile, listScans, listSnapshotFiles, type ScanItem, type SnapshotFile } from '../api';
 import { formatTime, relativeTime } from '../format';
+import { defaultScanGoalLabel } from '../status';
 
-// CodeManager 代码管理视图：快照库列表 + 选中快照的文件树 + 只读文件内容。
+// CodeManager 代码管理视图：代码包列表 + 选中代码包的文件树 + 只读文件内容。
 // 浏览走独立接口，不写入覆盖与证据记录。
 export function CodeManager() {
   const [scans, setScans] = useState<ScanItem[] | null>(null);
@@ -24,7 +25,7 @@ export function CodeManager() {
         if (!cancelled) setScans(result.scans.filter((item) => item.import_status === 'ready'));
       })
       .catch((err: Error) => {
-        if (!cancelled) setError(err instanceof ApiError ? err.message : '快照列表加载失败');
+        if (!cancelled) setError(err instanceof ApiError ? err.message : '代码包列表加载失败');
       });
     return () => {
       cancelled = true;
@@ -45,7 +46,7 @@ export function CodeManager() {
         if (!cancelled) setFiles(list);
       })
       .catch((err: Error) => {
-        if (!cancelled) setFilesError(err instanceof ApiError ? err.message : '快照清单加载失败');
+        if (!cancelled) setFilesError(err instanceof ApiError ? err.message : '文件列表加载失败');
       });
     return () => {
       cancelled = true;
@@ -97,7 +98,7 @@ export function CodeManager() {
       </header>
       <div className="ms-code-manager">
         <div className="ms-code-list">
-          {error && <Alert type="error" showIcon message="快照列表加载失败" description={error} />}
+          {error && <Alert type="error" showIcon message="代码包列表加载失败" description={error} />}
           {!scans && !error && <Skeleton active paragraph={{ rows: 6 }} />}
           {scans && scans.length === 0 && <Empty description="暂无可用代码包" />}
           {scans?.map((scan) => (
@@ -110,7 +111,7 @@ export function CodeManager() {
             >
               <FileOutlined />
               <span className="ms-code-item-main">
-                <span className="ms-code-item-title">{scan.goal || '默认全量审查'}</span>
+                <span className="ms-code-item-title">{scan.goal || defaultScanGoalLabel}</span>
                 <span className="ms-code-item-meta ms-mono">
                   {scan.id.slice(0, 8)} · <time title={formatTime(scan.created_at)}>{relativeTime(scan.created_at)}</time>
                 </span>

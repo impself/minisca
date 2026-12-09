@@ -365,7 +365,7 @@ export function GraphCanvas({
           dragRef.current = null;
         }}
         role="application"
-        aria-label="候选与证据引用图谱"
+        aria-label="问题与源码引用关系图"
       >
         <defs>
           <pattern id="ms-gc-dots" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -440,7 +440,7 @@ export function GraphCanvas({
                 key={`${arc.chainIndex}:${arc.step}:${i}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`组合攻击链 ${arc.chainTitle} 第 ${arc.step} 步：#C${String(arc.from + 1).padStart(2, '0')} 到 #C${String(arc.to + 1).padStart(2, '0')}`}
+                aria-label={`组合攻击链 ${arc.chainTitle} 第 ${arc.step} 步：#${String(arc.from + 1).padStart(2, '0')} 到 #${String(arc.to + 1).padStart(2, '0')}`}
                 className={`ms-gc-chain-group${hot ? ' ms-gc-chain-group--hot' : ''}${dim ? ' ms-gc-dim' : ''}`}
                 onClick={(event) => {
                   event.stopPropagation();
@@ -484,7 +484,7 @@ export function GraphCanvas({
               role="button"
               tabIndex={0}
               aria-pressed={selectedFile === file.path}
-              aria-label={`文件 ${file.path}${file.candidateCount > 0 ? `，${file.candidateCount} 条候选` : ''}`}
+              aria-label={`文件 ${file.path}${file.candidateCount > 0 ? `，${file.candidateCount} 个问题` : ''}`}
               className={`ms-gc-node${fileDimmed(file.path) ? ' ms-gc-dim' : ''}${selectedFile === file.path ? ' ms-gc-node--sel' : ''}`}
               onClick={(event) => {
                 event.stopPropagation();
@@ -523,7 +523,7 @@ export function GraphCanvas({
               role="button"
               tabIndex={0}
               aria-pressed={selectedCandidate === cand.index}
-              aria-label={`候选 #C${String(cand.index + 1).padStart(2, '0')} ${cand.title}，${cand.status.detail}，位于 ${cand.location}`}
+              aria-label={`问题 #${String(cand.index + 1).padStart(2, '0')} ${cand.title}，${cand.status.detail}，位于 ${cand.location}`}
               className={[
                 'ms-gc-node',
                 'ms-gc-cand',

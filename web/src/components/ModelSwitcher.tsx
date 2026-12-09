@@ -32,7 +32,7 @@ export function ModelSwitcher() {
     try {
       await activateModelProfile(profile.id);
       await load();
-      message.success(`已切换生效模型：${profile.name}`);
+      message.success(`已切换默认模型：${profile.name}`);
     } catch (err) {
       message.error(err instanceof ApiError ? err.message : '切换模型失败，请重试');
     } finally {
@@ -52,15 +52,15 @@ export function ModelSwitcher() {
       trigger={['click']}
       menu={{ items, selectedKeys: active ? [active.id] : [], onClick: (info) => void switchTo(info) }}
     >
-      <Tooltip title="全局生效模型；切换后进行中的审查从下一次模型请求起改用新模型" placement="top">
+      <Tooltip title="新发起的审查使用该模型；进行中的审查从下一次请求起改用新模型" placement="top">
         <button
           type="button"
           className="ms-tool-pill ms-tool-pill--text"
-          aria-label={active ? `切换生效模型，当前为 ${active.name}` : '切换生效模型，当前为服务端默认模型'}
+          aria-label={active ? `切换默认模型，当前为 ${active.name}` : '切换默认模型，当前未指定'}
           disabled={switching}
         >
           <RobotOutlined />
-          <span className="ms-tool-pill-label ms-model-switch-name">{active ? active.name : '服务端默认模型'}</span>
+          <span className="ms-tool-pill-label ms-model-switch-name">{active ? active.name : '默认模型'}</span>
         </button>
       </Tooltip>
     </Dropdown>

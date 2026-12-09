@@ -55,12 +55,12 @@ export function ProbeReportPanel({
   return (
     <div className="ms-detail-panel">
       <p className="ms-chat-meta">
-        {probe.kind === 'source-review' ? '指定区间独立复核' : '无模型源码读取诊断'}
+        {probe.kind === 'source-review' ? '指定区间复核' : '源码读取自检'}
         {' · '}共 {probe.checks.length} 项
       </p>
       <table className="ms-detail-table">
         <thead>
-          <tr><th>工作项</th><th>文件</th><th>核对状态</th><th>复核结论</th><th>证据</th></tr>
+          <tr><th>步骤</th><th>文件</th><th>核对状态</th><th>复核结论</th><th>依据</th></tr>
         </thead>
         <tbody>
           {probe.checks.map((item) => {

@@ -35,11 +35,11 @@ const SkillDraftDialog = lazy(() =>
 type TriageFilter = 'all' | 'candidates' | 'pending' | 'confirmed' | 'false_positive' | 'excluded' | 'open';
 
 const openItemKindLabels: Record<string, string> = {
-  open: '待确认',
-  reference_out_of_read: '引用待核对',
+  open: '需要补充分析',
+  reference_out_of_read: '引用待确认',
   missing_evidence: '缺少依据',
   investigation_stopped: '分析中止',
-  entrypoint_gap: '入口待核对',
+  entrypoint_gap: '入口待确认',
 };
 
 type TriageAnnotationMap = Record<string, CandidateAnnotation>;
@@ -196,9 +196,9 @@ export function ReportView({
         confirmedEntries.map((c) => ({ item: c.item, note: c.annotation.note })),
       );
       await navigator.clipboard.writeText(promptText);
-      message.success(`已复制 ${confirmedEntries.length} 条已确认漏洞的修复 Prompt`);
+      message.success(`已复制 ${confirmedEntries.length} 条问题的修复提示词`);
     } catch {
-      message.error('复制修复 Prompt 失败，请检查浏览器剪贴板权限');
+      message.error('复制失败，请检查浏览器剪贴板权限');
     } finally {
       setExportBusy(false);
     }
@@ -208,13 +208,13 @@ export function ReportView({
     {
       key: 'prompt',
       icon: <CopyOutlined />,
-      label: '复制已确认修复 Prompt',
+      label: '复制修复提示词',
       onClick: () => void copyConfirmedPrompt(),
     },
     {
       key: 'md',
       icon: <DownloadOutlined />,
-      label: '导出已确认 Markdown',
+      label: '导出 Markdown',
       onClick: () => {
         triggerDownload(
           `minisca-confirmed-${runId.slice(0, 8)}.md`,
@@ -226,7 +226,7 @@ export function ReportView({
     {
       key: 'json',
       icon: <DownloadOutlined />,
-      label: '导出已确认 JSON',
+      label: '导出 JSON',
       onClick: () => {
         triggerDownload(
           `minisca-confirmed-${runId.slice(0, 8)}.json`,
@@ -247,11 +247,11 @@ export function ReportView({
           options={[
             { label: '全部', value: 'all' },
             { label: `问题 ${ruleCandidates.length}`, value: 'candidates' },
-            { label: `待审核 ${counts.pending}`, value: 'pending' },
+            { label: `待确认 ${counts.pending}`, value: 'pending' },
             { label: `已确认 ${counts.confirmed}`, value: 'confirmed' },
             { label: `误报 ${counts.fp}`, value: 'false_positive' },
             { label: `已排除 ${ruleExcluded.length}`, value: 'excluded' },
-            { label: `待补充 ${ruleOpenItems.length}`, value: 'open' },
+            { label: `需补充 ${ruleOpenItems.length}`, value: 'open' },
           ]}
         />
       </div>
@@ -261,7 +261,7 @@ export function ReportView({
           size="small"
           prefix={<SearchOutlined />}
           placeholder="搜索问题标题、文件路径或描述…"
-          aria-label="筛选问题条目"
+          aria-label="筛选问题"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           className="ms-triage-search"
@@ -278,8 +278,8 @@ export function ReportView({
         >
           <Tooltip
             title={confirmedEntries.length === 0
-              ? '先将至少一条问题标为「确认漏洞」，即可导出清单或复制修复 Prompt'
-              : '批量导出已确认漏洞或生成带源码片段的修复 Prompt'}
+              ? '先把至少一条问题标为「确认漏洞」，即可导出或复制修复提示词'
+              : '导出已确认的问题，或生成带源码片段的修复提示词'}
           >
             <Button
               size="small"
@@ -288,7 +288,7 @@ export function ReportView({
               disabled={confirmedEntries.length === 0}
               className="ms-triage-export-btn"
             >
-              已确认导出 ({confirmedEntries.length}) <DownOutlined />
+              导出已确认 ({confirmedEntries.length}) <DownOutlined />
             </Button>
           </Tooltip>
         </Dropdown>
@@ -403,10 +403,10 @@ export function ReportView({
             <Empty
               image={Empty.PRESENTED_IMAGE_SIMPLE}
               description={selectedRule && filter === 'all' && !q
-                ? '本次报告暂无与该条款关联的审查条目'
+                ? '这条规则下没有审查结果'
                 : ruleCandidates.length === 0 && selectedRule === null
-                  ? '本次已审查范围内未形成漏洞候选'
-                  : '当前筛选条件下没有匹配的候选条目'}
+                  ? '本次审查没有发现问题'
+                  : '当前筛选下没有问题'}
             />
           </div>
         )
@@ -430,10 +430,10 @@ export function ReportView({
       )}
 
       {visibleOpenItems.length > 0 && (
-        <section className="ms-open-section" aria-label="待补充核查">
+        <section className="ms-open-section" aria-label="需要补充分析">
           <div className="ms-open-head">
             <QuestionCircleOutlined style={{ color: 'var(--ms-warning-text)' }} />
-            <span>待补充核查（{visibleOpenItems.length}）</span>
+            <span>需要补充分析（{visibleOpenItems.length}）</span>
           </div>
           <ul className="ms-open-list">
             {visibleOpenItems.map((item, i) => {
@@ -466,7 +466,7 @@ export function ReportView({
                           type="link"
                           icon={<FileSearchOutlined />}
                           onClick={() => onPrefillFollowUp(entry ? entrypointFollowUp(entry)
-                            : `针对待补充项「${item.detail}」继续核对相关源码并给出明确结论。`)}
+                            : `针对「${item.detail}」继续核对相关源码并给出明确结论。`)}
                         >
                           补充分析
                         </Button>
@@ -485,14 +485,14 @@ export function ReportView({
           size="small"
           items={[{
             key: 'coverage',
-            label: `文件阅读覆盖（已读 ${covReadCount}/${covTotalCount}）`,
+            label: `文件阅读记录（已读 ${covReadCount}/${covTotalCount}）`,
             children: (
               <div className="ms-coverage">
                 <div className="ms-code-bar">
-                  <span>覆盖分布概览</span>
+                  <span>阅读分布</span>
                   <CopyButton
                     text={coverageLines.join('\n')}
-                    label="复制覆盖明细"
+                    label="复制阅读明细"
                   />
                 </div>
                 {rep.coverage.files && rep.coverage.files.length > 0 && (
@@ -502,12 +502,12 @@ export function ReportView({
                       <span><i className="ms-cov-full" />已读</span>
                       <span><i className="ms-cov-partial" />部分读取</span>
                       <span><i className="ms-cov-unread" />未读取</span>
-                      <span><i className="ms-cov-candidate-dot" />存在候选</span>
+                      <span><i className="ms-cov-candidate-dot" />有问题</span>
                     </div>
                   </div>
                 )}
                 <pre className="ms-mono ms-coverage-body">
-                  {coverageLines.join('\n') || '（无覆盖记录）'}
+                  {coverageLines.join('\n') || '（没有阅读记录）'}
                   {rep.coverage.note ? `\n${rep.coverage.note}` : ''}
                 </pre>
               </div>

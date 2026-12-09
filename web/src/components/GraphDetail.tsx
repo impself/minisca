@@ -75,10 +75,10 @@ export function GraphDetail({
           // 404 多为历史报告缺少运行级取证关联：给出确定的原因，并提供
           // 只读快照对应位置的入口，而不是让用户对着重试提示。
           if (err instanceof ApiError && err.status === 404) {
-            setEvidenceError('无法确认本次运行的取证记录（该报告早于取证关联机制或无运行级读取记录）');
+            setEvidenceError('找不到这次审查的读取记录（报告生成时没有保存，或记录已清理）');
             setEvidenceMissing(true);
           } else {
-            setEvidenceError(err instanceof ApiError ? err.message : '证据回查失败');
+            setEvidenceError(err instanceof ApiError ? err.message : '源码原文读取失败');
           }
         }
       });
@@ -115,7 +115,7 @@ export function GraphDetail({
             <p className="ms-gd-title">{selectedChain.chain.title}</p>
           </div>
           <div className="ms-gd-refs">
-            <span className="ms-field-key">涉及候选</span>
+            <span className="ms-field-key">涉及问题</span>
             {selectedChain.validIndices.map((idx, stepIdx) => {
               const targetCand = candidates[idx];
               if (!targetCand) return null;
@@ -152,7 +152,7 @@ export function GraphDetail({
     }] : []),
     {
       key: 'detail',
-      label: '候选详情',
+      label: '问题详情',
       children: candidate ? (
         <div className="ms-gd-body">
           <p className="ms-gd-title">
@@ -166,7 +166,7 @@ export function GraphDetail({
             </div>
           )}
           <p className="ms-gd-field">
-            <span className="ms-field-key">位置</span>
+            <span className="ms-field-key">漏洞位置</span>
             <span className="ms-mono">{locationText(candidate.location)}</span>
           </p>
           {candidate.description && (
@@ -187,7 +187,7 @@ export function GraphDetail({
           )}
           {candidate.verification_review?.arbiter_reason && (
             <p className="ms-gd-field">
-              <span className="ms-field-key">仲裁裁决</span>
+              <span className="ms-field-key">仲裁结论</span>
               {candidate.verification_review.arbiter_reason}
             </p>
           )}
@@ -212,19 +212,19 @@ export function GraphDetail({
           </div>
         </div>
       ) : (
-        <p className="ms-gd-empty">在画布中点击候选节点查看详情。</p>
+        <p className="ms-gd-empty">在图中点击一个问题查看详情。</p>
       ),
     },
     {
       key: 'evidence',
-      label: '证据原文',
+      label: '源码原文',
       children: !activeRef ? (
-        <p className="ms-gd-empty">在候选详情中点击引用查看原文。</p>
+        <p className="ms-gd-empty">在问题详情中点击位置查看原文。</p>
       ) : !activeRef.evidence_id ? (
-        <p className="ms-gd-empty">该引用没有证据编号，不能回查原文。</p>
+        <p className="ms-gd-empty">这条引用没有关联的读取记录，无法显示原文。</p>
       ) : evidenceError ? (
         <div>
-          <Alert type={evidenceMissing ? 'warning' : 'error'} showIcon message="证据回查失败" description={evidenceError} />
+          <Alert type={evidenceMissing ? 'warning' : 'error'} showIcon message="源码原文读取失败" description={evidenceError} />
           {evidenceMissing && onInspectTarget && (
             <Button
               size="small"
@@ -236,7 +236,7 @@ export function GraphDetail({
                 reference: activeRef,
               })}
             >
-              在只读快照中查看该位置
+              在代码包中查看该位置
             </Button>
           )}
         </div>
@@ -272,7 +272,7 @@ export function GraphDetail({
     },
     {
       key: 'trace',
-      label: '链路 Trace',
+      label: '漏洞链路',
       children: candidate?.trace_steps && candidate.trace_steps.length > 0 ? (
         <ol className="ms-trace">
           {candidate.trace_steps.map((step, i) => (
@@ -301,7 +301,7 @@ export function GraphDetail({
           ))}
         </ol>
       ) : (
-        <p className="ms-gd-empty">{candidate ? '该候选没有链路描述。' : '在画布中选择候选节点后查看链路。'}</p>
+        <p className="ms-gd-empty">{candidate ? '这个问题没有漏洞链路。' : '在图中选择一个问题后查看漏洞链路。'}</p>
       ),
     },
   ];

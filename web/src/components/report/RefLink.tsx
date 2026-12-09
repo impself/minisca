@@ -24,7 +24,7 @@ export function RefLink({
 
   if (!item.evidence_id) {
     return (
-      <Tooltip title="无证据编号，点击在快照浏览器查看该文件位置">
+      <Tooltip title="没有关联证据，点击查看代码包里的这个位置">
         <button
           type="button"
           className={`ms-ref-link ms-ref-link--unverified ms-mono${active ? ' ms-ref-link--active' : ''}`}
@@ -37,7 +37,7 @@ export function RefLink({
   }
 
   return (
-    <Tooltip title="点击在画布内检视取证原文与完整文件">
+    <Tooltip title="点击查看这段源码">
       <button
         type="button"
         className={`ms-ref-link ms-mono${active ? ' ms-ref-link--active' : ''}`}
@@ -58,11 +58,11 @@ export function RefLink({
             // 历史报告可能没有本次运行的取证关联（取证关联机制之前完成，
             // 且检查点无读取记录可证明）：降级为打开只读快照对应位置。
             if (err instanceof ApiError && err.status === 404) {
-              message.warning('无法确认本次运行的取证记录，已打开只读快照对应位置');
+              message.warning('没有找到这次审查的读取记录，已打开代码包对应位置');
               onInspectTarget({ path: item.path, start: item.start, end: item.end, reference: item });
               return;
             }
-            message.error(err instanceof ApiError ? `证据回查失败：${err.message}` : '证据回查失败，请重试');
+            message.error(err instanceof ApiError ? `打开源码失败：${err.message}` : '打开源码失败，请重试');
           } finally {
             setLoading(false);
           }

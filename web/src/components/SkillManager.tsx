@@ -111,7 +111,7 @@ export function SkillManager() {
 
   return <div className="ms-workpage ms-skill-page" role="region" aria-labelledby="ms-skill-page-title" tabIndex={0}>
     <header className="ms-workpage-head"><h2 id="ms-skill-page-title">审查技能</h2>
-      <p>使用 SKILL.md 编写审查步骤。脚本和参考资料可随 ZIP 一起导入，审查时只读查阅。</p>
+      <p>用 SKILL.md 写下审查步骤，脚本和参考资料可以一起导入。</p>
     </header>
     {error && <Alert type="error" showIcon message={error} />}
     <Space>

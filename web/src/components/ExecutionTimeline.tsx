@@ -23,9 +23,8 @@ const toolLabels: Record<string, string> = {
 
 function eventSummary(event: ScanEventMsg): string {
   const payload = event.payload;
-  const gen = typeof payload.generation === 'number' ? `第 ${payload.generation} 代` : '';
   if (event.type === 'run.round') {
-    const round = typeof payload.round === 'number' ? `第 ${payload.round} 轮` : '分析轮次';
+    const round = typeof payload.round === 'number' ? `第 ${payload.round} 步` : '分析步骤';
     const role = typeof payload.role === 'string' && payload.role ? ` · ${roundRoleLabels[payload.role] ?? payload.role}` : '';
     const status = typeof payload.status === 'string' ? ` · ${roundStatusLabels[payload.status] ?? payload.status}` : '';
     const actions = Array.isArray(payload.actions)
@@ -36,31 +35,29 @@ function eventSummary(event: ScanEventMsg): string {
     return `${round}${role}${status}${actions ? ` · ${actions}` : ''}`;
   }
   if (event.type === 'run.paused') {
-    const reason = payload.reason === 'user_paused' ? '用户手动暂停' : '运行已暂停';
-    return [gen, reason].filter(Boolean).join(' · ');
+    return payload.reason === 'user_paused' ? '用户手动暂停' : '运行已暂停';
   }
   if (event.type === 'run.resumed') {
-    if (gen) return `进入${gen}，保留已提交结果`;
-    return '已从检查点恢复审查';
+    return '已从上次保存的进度继续';
   }
   if (event.type === 'run.finished') {
     if (payload.control_state === 'cancelled') {
-      return [gen, '未完成工作项已取消'].filter(Boolean).join(' · ');
+      return '未完成的分析任务已取消';
     }
     if (payload.status === 'failed') {
-      return [gen, '运行以失败结束'].filter(Boolean).join(' · ');
+      return '运行以失败结束';
     }
     if (payload.finalized_from === 'paused') {
       return '按暂停前成果结束';
     }
-    return [gen, '报告已保存'].filter(Boolean).join(' · ');
+    return '报告已保存';
   }
   if (event.type === 'run.failed') {
-    if (payload.reason === 'instance_interrupted') return '执行实例中断，材料已保留';
+    if (payload.reason === 'instance_interrupted') return '服务中断，已保存的内容都还在';
     return typeof payload.reason === 'string' && payload.reason ? payload.reason : '运行异常中断';
   }
   if (event.type === 'import.completed') {
-    return typeof payload.file_count === 'number' ? `共导入 ${payload.file_count} 个文件` : '源码快照已就绪';
+    return typeof payload.file_count === 'number' ? `共 ${payload.file_count} 个文件` : '代码已就绪';
   }
   if (event.type === 'import.failed' || event.type === 'scan.failed') {
     return typeof payload.reason === 'string' && payload.reason ? payload.reason : '';
@@ -91,7 +88,6 @@ export function ExecutionTimeline({
   stageTimings = [],
   scanId,
   runId,
-  generation,
   controlState,
   report,
   onInspectTarget,
@@ -102,7 +98,6 @@ export function ExecutionTimeline({
   stageTimings?: StageTiming[];
   scanId?: string;
   runId?: string;
-  generation?: number;
   controlState?: RunControlState;
   report?: RunReport['run']['report'];
   onInspectTarget?: (target: CodeInspectionTarget) => void;
@@ -120,7 +115,6 @@ export function ExecutionTimeline({
       items: workItems.filter((item) => item.kind === kind),
     }))
     .filter((group) => group.items.length > 0);
-  const displayGen = generation ?? workItems[0]?.generation;
   const activeWorkItem = selectedWorkId
     ? workItems.find((item) => item.id === selectedWorkId) ?? null
     : null;
@@ -142,19 +136,18 @@ export function ExecutionTimeline({
     <div className="ms-timeline-wrap">
       {stageGroups.length === 0 && <AgentRunRoles key={runId} scanId={scanId} runId={runId} events={events} report={report} />}
       {stageGroups.length > 0 && (
-        <section className="ms-timeline-stages" aria-label="Agent 分工与结果">
+        <section className="ms-timeline-stages" aria-label="执行步骤">
           <div className="ms-timeline-section-head">
-            <span className="ms-timeline-section-title">Agent 分工与结果</span>
-            {displayGen !== undefined && <span className="ms-badge ms-mono">第 {displayGen} 代</span>}
+            <span className="ms-timeline-section-title">执行步骤</span>
             <span className="ms-timeline-section-meta ms-mono">{summarizeWorkItems(workItems, controlState)}</span>
             <Segmented
               size="small"
-              aria-label="工作项视图切换"
+              aria-label="执行步骤视图切换"
               value={viewMode}
               onChange={(val) => setViewMode(val as 'dag' | 'list')}
               options={[
-                { label: '按角色', value: 'list' },
-                { label: '依赖图', value: 'dag' },
+                { label: '列表', value: 'list' },
+                { label: '流程图', value: 'dag' },
               ]}
             />
           </div>
@@ -175,7 +168,7 @@ export function ExecutionTimeline({
                       <span>已计时 {st.known_count}/{st.item_count}</span>
                     )}
                     <span>调用 {st.call_count}</span>
-                    {st.total_tokens > 0 && <span>{st.total_tokens.toLocaleString('zh-CN')} tok</span>}
+                    {st.total_tokens > 0 && <span>{st.total_tokens.toLocaleString('zh-CN')} Token</span>}
                   </div>
                 </div>
               ))}
@@ -195,7 +188,7 @@ export function ExecutionTimeline({
             </>
           ) : (
             <div className="ms-timeline-stage-list">
-              <p className="ms-chat-meta">选择工作项查看分工、结果和源码证据。</p>
+              <p className="ms-chat-meta">点击某一步，查看它做了什么、发现了什么、读了哪些源码。</p>
               {stageGroups.map((group) => (
                 <section key={group.kind} className="ms-timeline-stage" aria-label={workRoles[group.kind].name}>
                   <div className="ms-timeline-stage-head">
@@ -223,7 +216,7 @@ export function ExecutionTimeline({
                             </span>
                             <span className="ms-timeline-work-meta ms-mono">
                               <span>{durationText}</span>
-                              {item.pending_deps > 0 && <span>待前置 {item.pending_deps}</span>}
+                              {item.pending_deps > 0 && <span>等前一步 {item.pending_deps}</span>}
                               {item.attempt > 0 && (
                                 <span>尝试 {item.attempt}{item.max_attempts > 0 ? `/${item.max_attempts}` : ''}</span>
                               )}
@@ -253,9 +246,9 @@ export function ExecutionTimeline({
       )}
 
       {events.length > 0 && (
-        <section className="ms-timeline-events" aria-label="持久执行事件">
+        <section className="ms-timeline-events" aria-label="事件记录">
           <div className="ms-timeline-section-head">
-            <span className="ms-timeline-section-title">执行时间线</span>
+            <span className="ms-timeline-section-title">事件记录</span>
             <span className="ms-timeline-section-meta ms-mono">{events.length} 条</span>
           </div>
           <ol className="ms-timeline-list">

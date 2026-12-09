@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/impself/minisca/internal/workspace"
@@ -172,9 +174,19 @@ func (s *Service) compactCoverage() error {
 		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := os.Rename(tmpName, s.covPath); err != nil {
+	var renameErr error
+	for _, wait := range []time.Duration{0, 15 * time.Millisecond, 30 * time.Millisecond, 60 * time.Millisecond, 120 * time.Millisecond} {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		renameErr = os.Rename(tmpName, s.covPath)
+		if renameErr == nil || !errors.Is(renameErr, fs.ErrPermission) {
+			break
+		}
+	}
+	if renameErr != nil {
 		_ = os.Remove(tmpName)
-		return err
+		return renameErr
 	}
 	_ = os.Remove(coverageJournalPath(s.covPath))
 	return nil

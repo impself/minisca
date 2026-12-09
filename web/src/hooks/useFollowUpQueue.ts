@@ -113,7 +113,7 @@ export function useFollowUpQueue({
         } else if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
           // 服务端明确拒绝（如已删技能导致 invalid_skills、参数超限或提交键冲突）：
           // 保留条目并写入错误原因，暂停自动重试，交由用户填回编辑或手动重试。
-          const reason = err.message || `续审提交被拒绝（HTTP ${err.status}）`;
+          const reason = err.message || `提交被拒绝（HTTP ${err.status}）`;
           updateScanQueue(scanId, (prev) => prev.map((item) => (
             item.id === latestHead.id ? { ...item, error: reason } : item
           )));

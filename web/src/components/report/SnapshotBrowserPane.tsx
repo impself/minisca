@@ -64,7 +64,7 @@ export function SnapshotBrowserPane({
         }
       })
       .catch((err: Error) => {
-        if (!cancelled) setFilesError(err instanceof ApiError ? err.message : '快照文件清单加载失败');
+        if (!cancelled) setFilesError(err instanceof ApiError ? err.message : '文件列表加载失败');
       });
     return () => {
       cancelled = true;
@@ -133,14 +133,14 @@ export function SnapshotBrowserPane({
             size="small"
             prefix={<SearchOutlined />}
             placeholder="过滤文件路径…"
-            aria-label="按路径过滤快照文件"
+            aria-label="按路径过滤文件"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           {coverageFiles && coverageFiles.length > 0 && (
             <label className="ms-ft-switch">
               <Switch size="small" checked={onlyCoveredOrCand} onChange={setOnlyCoveredOrCand} />
-              仅看已读/候选
+              仅看已读/有问题
             </label>
           )}
         </div>
@@ -173,7 +173,7 @@ export function SnapshotBrowserPane({
                   >
                     <span className={`ms-ft-dot ${dotCls}`} aria-hidden="true" />
                     <span className="ms-ft-name ms-mono">{name}</span>
-                    {hasCand && <span className="ms-ft-flag" title="存在候选问题">!</span>}
+                    {hasCand && <span className="ms-ft-flag" title="存在问题">!</span>}
                     <span className="ms-code-file-size ms-mono">{Math.max(1, Math.round(file.bytes / 1024))}K</span>
                   </button>
                 );

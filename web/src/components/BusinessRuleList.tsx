@@ -10,16 +10,16 @@ type RuleReview = {
 export function BusinessRuleList({ rules, review }: { rules: BusinessRule[]; review?: RuleReview }) {
   return (
     <details className="ms-business-rules" open={review ? true : undefined}>
-      <summary>{review ? '按条款查看' : '用户业务规则'}（{rules.length} 条）</summary>
+      <summary>{review ? '按条款查看' : '业务规则'}（{rules.length} 条）</summary>
       {review?.selected && (
         <Button type="link" size="small" onClick={() => review.onSelect(null)}>返回全部条款</Button>
       )}
       <dl>
         {rules.map((rule) => {
           const counts = review && [
-            { label: '候选', count: review.report.candidates.filter((item) => item.rule_ids?.includes(rule.id)).length },
+            { label: '问题', count: review.report.candidates.filter((item) => item.rule_ids?.includes(rule.id)).length },
             { label: '已排除', count: review.report.excluded.filter((item) => item.rule_ids?.includes(rule.id)).length },
-            { label: '待补充', count: review.report.open_items.filter((item) => item.rule_ids?.includes(rule.id)).length },
+            { label: '需补充', count: review.report.open_items.filter((item) => item.rule_ids?.includes(rule.id)).length },
           ];
           const status = counts?.filter(({ count }) => count > 0).map(({ label, count }) => `${label} ${count}`).join(' · ');
           return (

@@ -11,15 +11,15 @@ export interface StatusView {
 }
 
 export const importStatusView: Record<ScanItem['import_status'], StatusView> = {
-  ready: { label: '源码已导入', tone: 'ok', color: 'var(--ms-success-text)' },
-  importing: { label: '导入中', tone: 'info', color: 'var(--ms-warning-text)' },
-  failed: { label: '导入失败', tone: 'error', color: 'var(--ms-error-text)' },
+  ready: { label: '代码已就绪', tone: 'ok', color: 'var(--ms-success-text)' },
+  importing: { label: '正在准备代码', tone: 'info', color: 'var(--ms-warning-text)' },
+  failed: { label: '代码准备失败', tone: 'error', color: 'var(--ms-error-text)' },
 };
 
 export const taskStatusView: Record<ScanItem['import_status'], StatusView> = {
   ready: { label: '已就绪', tone: 'ok' },
-  importing: { label: '导入中', tone: 'info' },
-  failed: { label: '导入失败', tone: 'error' },
+  importing: { label: '正在准备代码', tone: 'info' },
+  failed: { label: '代码准备失败', tone: 'error' },
 };
 
 export const agentSessionView: StatusView = {
@@ -54,7 +54,7 @@ export const controlStateViewMap: Record<RunControlState, StatusView> = {
 export const workItemKindLabels: Record<WorkItemKind, string> = {
   plan: '规划',
   investigate: '调查',
-  verify: '独立复核',
+  verify: '复核',
   finalize: '汇总',
 };
 
@@ -70,12 +70,12 @@ export const workItemStatusView: Record<WorkItemStatus, StatusView> = {
 };
 
 export const modelCallPurposeLabels: Record<string, string> = {
-  profile: '业务分析',
+  profile: '业务梳理',
   plan: '规划',
   investigate: '调查',
-  verify: '独立复核',
-  arbitrate: '争议仲裁',
-  synthesize: '归约研判',
+  verify: '复核',
+  arbitrate: '仲裁',
+  synthesize: '汇总结论',
   summarize: '摘要',
   format: '整理',
 };
@@ -90,14 +90,14 @@ export const modelCallStatusView: Record<string, StatusView> = {
 };
 
 export const coverageRoleLabel: Record<string, string> = {
-  primary: '分析对象',
-  auxiliary: '辅助取证',
+  primary: '主要分析',
+  auxiliary: '参考',
   denied: '禁止读取',
 };
 
 export const entrypointCoverageView: Record<EntrypointCoverage, StatusView> = {
-  covered: { label: '已有证据关联的结论', tone: 'info' },
-  read_unconcluded: { label: '已读待核对', tone: 'warn' },
+  covered: { label: '已有关联结论', tone: 'info' },
+  read_unconcluded: { label: '已读待确认', tone: 'warn' },
   unread: { label: '未读', tone: 'muted' },
 };
 
@@ -111,23 +111,23 @@ export function scanEventView(event: ScanEventMsg): StatusView {
   const payload = event.payload;
   switch (event.type) {
     case 'import.started':
-      return { label: '导入开始', tone: 'info' };
+      return { label: '开始准备代码', tone: 'info' };
     case 'import.completed':
-      return { label: '导入完成', tone: 'ok' };
+      return { label: '代码已就绪', tone: 'ok' };
     case 'import.failed':
-      return { label: '导入失败', tone: 'error' };
+      return { label: '代码准备失败', tone: 'error' };
     case 'scan.failed':
       return { label: '启动失败', tone: 'error' };
     case 'run.round':
-      return { label: '调查轮次', tone: 'info' };
+      return { label: '分析步骤', tone: 'info' };
     case 'run.paused':
       return {
-        label: payload.reason === 'user_paused' ? '手动暂停' : '预算暂停',
+        label: payload.reason === 'user_paused' ? '手动暂停' : '因用量上限暂停',
         tone: 'warn',
       };
     case 'run.resumed':
       return {
-        label: typeof payload.generation === 'number' ? '恢复执行' : '预算恢复',
+        label: typeof payload.generation === 'number' ? '恢复执行' : '解除用量上限',
         tone: 'info',
       };
     case 'run.finished':
@@ -142,7 +142,7 @@ export function scanEventView(event: ScanEventMsg): StatusView {
       }
       return { label: '审查完成', tone: 'ok' };
     case 'run.failed':
-      return { label: '运行中断', tone: 'error' };
+      return { label: '审查中断', tone: 'error' };
     default:
       return { label: event.type, tone: 'muted' };
   }
@@ -155,21 +155,21 @@ export function statusOf(value: Record<string, StatusView>, key: string): Status
 // stopReasonLabels 报告停止原因的自然中文标签。
 export const stopReasonLabels: Record<string, string> = {
   model_concluded: '已完成',
-  budget_exhausted: '已达预算上限',
-  user_paused: '用户暂停',
-  rounds_exhausted: '已达轮次上限',
+  budget_exhausted: '已达用量上限',
+  user_paused: '已暂停',
+  rounds_exhausted: '已达分析上限',
   model_unavailable: '模型暂不可用',
   format_error: '输出异常',
 };
 
 // 轮次事件的角色与状态文案：聊天区与执行时间线共用同一份。
 export const roundRoleLabels: Record<string, string> = {
-  profiler: '业务分析',
+  profiler: '业务梳理',
   planner: '规划',
   worker: '调查',
-  verifier: '独立复核',
-  arbiter: '争议仲裁',
-  synthesizer: '归约研判',
+  verifier: '复核',
+  arbiter: '仲裁',
+  synthesizer: '汇总结论',
 };
 
 export const roundStatusLabels: Record<string, string> = {
@@ -177,8 +177,8 @@ export const roundStatusLabels: Record<string, string> = {
   denied: '已中止',
   format_error: '输出异常',
   concluded: '已完成',
-  rounds_exhausted: '已达轮次上限',
+  rounds_exhausted: '已达分析上限',
 };
 
 // defaultScanGoalLabel 是扫描未填写目标时的统一兜底文案。
-export const defaultScanGoalLabel = '默认全量审查';
+export const defaultScanGoalLabel = '全面安全审查';

@@ -3,6 +3,9 @@ package app
 import (
 	"fmt"
 	"math/rand"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"unicode/utf8"
@@ -108,5 +111,34 @@ func TestPropertySarifChainsAndIncrementalDiffAndThinkingUTF8(t *testing.T) {
 	}
 	if len(snap.Delta) > maxLiveThinkingBytes || !utf8.ValidString(snap.Delta) {
 		t.Fatalf("thinking snapshot corrupted: len=%d valid=%v", len(snap.Delta), utf8.ValidString(snap.Delta))
+	}
+}
+
+func TestPublishDirWindowsLockRecovery(t *testing.T) {
+	taskDir := t.TempDir()
+	staging := filepath.Join(taskDir, "source.staging")
+	target := filepath.Join(taskDir, "source")
+	if err := os.MkdirAll(filepath.Join(staging, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(staging, "pkg", "a.go"), []byte("package pkg\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// 模拟 Windows Defender / 索引器短暂持有 staging 内文件只读句柄导致目录 Rename 报 Access is denied。
+		locked, err := os.Open(filepath.Join(staging, "pkg", "a.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = locked.Close() })
+	}
+
+	if err := publishDir(staging, target); err != nil {
+		t.Fatalf("publishDir failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(target, "pkg", "a.go"))
+	if err != nil || string(got) != "package pkg\n" {
+		t.Fatalf("target file mismatch: %q err=%v", got, err)
 	}
 }

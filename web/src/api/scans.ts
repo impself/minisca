@@ -266,18 +266,18 @@ export function parseGeneration(value: unknown, invalidMessage?: string): number
   if (typeof value === 'number' && Number.isInteger(value) && value >= 1) {
     return value;
   }
-  throw new ApiError('invalid_response', invalidMessage ?? '运行代次字段无效', 0);
+  throw new ApiError('invalid_response', invalidMessage ?? '运行版本字段无效', 0);
 }
 
 function parseWorkItem(data: unknown, invalidMessage?: string): WorkItem {
-  if (!isObject(data)) throw new ApiError('invalid_response', invalidMessage ?? '工作项字段无效', 0);
+  if (!isObject(data)) throw new ApiError('invalid_response', invalidMessage ?? '步骤字段无效', 0);
   const kind = requireString(data, 'kind', invalidMessage);
   if (!workItemKinds.includes(kind as WorkItemKind)) {
-    throw new ApiError('invalid_response', invalidMessage ?? `未知工作项阶段 ${kind}`, 0);
+    throw new ApiError('invalid_response', invalidMessage ?? `未知步骤阶段 ${kind}`, 0);
   }
   const status = requireString(data, 'status', invalidMessage);
   if (!workItemStatuses.includes(status as WorkItemStatus)) {
-    throw new ApiError('invalid_response', invalidMessage ?? `未知工作项状态 ${status}`, 0);
+    throw new ApiError('invalid_response', invalidMessage ?? `未知步骤状态 ${status}`, 0);
   }
   return {
     id: requireString(data, 'id', invalidMessage),
@@ -302,10 +302,10 @@ function parseWorkItem(data: unknown, invalidMessage?: string): WorkItem {
 function parseWorkEdges(value: unknown, invalidMessage?: string): WorkEdge[] {
   if (value === undefined || value === null) return [];
   if (!Array.isArray(value)) {
-    throw new ApiError('invalid_response', invalidMessage ?? '工作项依赖响应无效', 0);
+    throw new ApiError('invalid_response', invalidMessage ?? '步骤依赖响应无效', 0);
   }
   return value.map((item) => {
-    if (!isObject(item)) throw new ApiError('invalid_response', invalidMessage ?? '工作项依赖条目无效', 0);
+    if (!isObject(item)) throw new ApiError('invalid_response', invalidMessage ?? '步骤依赖条目无效', 0);
     return {
       upstream_id: requireString(item, 'upstream_id', invalidMessage),
       downstream_id: requireString(item, 'downstream_id', invalidMessage),
@@ -314,13 +314,13 @@ function parseWorkEdges(value: unknown, invalidMessage?: string): WorkEdge[] {
 }
 
 function parseWorkItemEvidence(data: unknown): WorkItemEvidence {
-  if (!isObject(data)) throw new ApiError('invalid_response', '工作项证据条目无效', 0);
+  if (!isObject(data)) throw new ApiError('invalid_response', '步骤证据条目无效', 0);
   if (typeof data.start !== 'number' || typeof data.end !== 'number') {
-    throw new ApiError('invalid_response', '工作项证据行范围无效', 0);
+    throw new ApiError('invalid_response', '步骤证据行范围无效', 0);
   }
   return {
-    evidence_id: requireString(data, 'evidence_id', '工作项证据响应无效'),
-    path: requireString(data, 'path', '工作项证据响应无效'),
+    evidence_id: requireString(data, 'evidence_id', '步骤证据响应无效'),
+    path: requireString(data, 'path', '步骤证据响应无效'),
     start: data.start,
     end: data.end,
     role: optionalString(data, 'role') ?? '',
@@ -329,22 +329,22 @@ function parseWorkItemEvidence(data: unknown): WorkItemEvidence {
 }
 
 function parseWorkItemCall(data: unknown): WorkItemCall {
-  if (!isObject(data)) throw new ApiError('invalid_response', '工作项模型调用条目无效', 0);
+  if (!isObject(data)) throw new ApiError('invalid_response', '步骤模型调用条目无效', 0);
   return {
-    call_id: requireString(data, 'call_id', '工作项模型调用响应无效'),
+    call_id: requireString(data, 'call_id', '步骤模型调用响应无效'),
     purpose: optionalString(data, 'purpose') ?? '',
-    status: requireString(data, 'status', '工作项模型调用响应无效'),
+    status: requireString(data, 'status', '步骤模型调用响应无效'),
     model_name: optionalString(data, 'model_name') ?? '',
     prompt_tokens: typeof data.prompt_tokens === 'number' ? data.prompt_tokens : null,
     completion_tokens: typeof data.completion_tokens === 'number' ? data.completion_tokens : null,
-    created_at: requireString(data, 'created_at', '工作项模型调用响应无效'),
+    created_at: requireString(data, 'created_at', '步骤模型调用响应无效'),
   };
 }
 
 function parseAgentAssignments(data: unknown): AgentAssignment[] {
-  if (!Array.isArray(data)) throw new ApiError('invalid_response', 'Agent 分工响应无效', 0);
+  if (!Array.isArray(data)) throw new ApiError('invalid_response', '执行步骤响应无效', 0);
   return data.map((item) => {
-    if (!isObject(item)) throw new ApiError('invalid_response', 'Agent 分工条目无效', 0);
+    if (!isObject(item)) throw new ApiError('invalid_response', '执行步骤条目无效', 0);
     return {
       work_id: requireString(item, 'work_id'),
       open_question: requireString(item, 'open_question'),
@@ -394,7 +394,7 @@ function parseWorkItemBatchVerdicts(data: unknown, invalid: string): WorkItemBat
 
 export function parseWorkItemActivity(data: unknown): WorkItemActivity {
   if (data === undefined) return { assignments: [], batch_verdicts: [] };
-  const invalid = 'Agent 工作项结果响应无效';
+  const invalid = '执行步骤结果响应无效';
   if (!isObject(data)) throw new ApiError('invalid_response', invalid, 0);
   const summary = data.findings;
   let findings: WorkItemActivity['findings'];
@@ -432,7 +432,7 @@ export function parseWorkItemActivity(data: unknown): WorkItemActivity {
 export function getAgentPlan(scanId: string, runId: string): Promise<AgentAssignment[]> {
   const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/agent-plan`;
   return getJSON(path, (data) => {
-    if (!isObject(data)) throw new ApiError('invalid_response', 'Agent 分工响应无效', 0);
+    if (!isObject(data)) throw new ApiError('invalid_response', '执行步骤响应无效', 0);
     return parseAgentAssignments(data.assignments);
   });
 }
@@ -441,10 +441,10 @@ export function getWorkItemDetail(scanId: string, runId: string, workId: string)
   const path = `/api/scans/${encodeURIComponent(scanId)}/runs/${encodeURIComponent(runId)}/work-items/${encodeURIComponent(workId)}`;
   return getJSON(path, (data) => {
     if (!isObject(data) || !Array.isArray(data.evidence) || !Array.isArray(data.model_calls)) {
-      throw new ApiError('invalid_response', '工作项详情响应无效', 0);
+      throw new ApiError('invalid_response', '步骤详情响应无效', 0);
     }
     return {
-      work_item: parseWorkItem(data.work_item, '工作项详情响应无效'),
+      work_item: parseWorkItem(data.work_item, '步骤详情响应无效'),
       evidence: data.evidence.map(parseWorkItemEvidence),
       model_calls: data.model_calls.map(parseWorkItemCall),
       activity: parseWorkItemActivity(data.activity),
@@ -479,7 +479,7 @@ function parseScanRun(data: unknown, invalidMessage?: string): ScanRun {
   let workItems: WorkItem[] = [];
   if (data.work_items !== undefined) {
     if (!Array.isArray(data.work_items)) {
-      throw new ApiError('invalid_response', invalidMessage ?? '工作项列表响应无效', 0);
+      throw new ApiError('invalid_response', invalidMessage ?? '步骤列表响应无效', 0);
     }
     workItems = data.work_items.map((item) => parseWorkItem(item, invalidMessage));
   }
@@ -741,7 +741,7 @@ export function controlScanFlow(
       if (!isObject(data)) throw new ApiError('invalid_response', '控制响应无效', 0);
       return {
         run_id: requireString(data, 'run_id', '控制响应缺少运行编号'),
-        generation: parseGeneration(data.generation, '控制响应代次无效'),
+        generation: parseGeneration(data.generation, '控制响应版本无效'),
         status: requireString(data, 'status', '控制响应缺少状态'),
         control_state: parseControlState(data.control_state, '控制响应控制状态无效'),
       };
@@ -759,7 +759,7 @@ export interface SnapshotFile {
 export function listSnapshotFiles(scanId: string): Promise<SnapshotFile[]> {
   return getJSON(`/api/scans/${encodeURIComponent(scanId)}/files`, (data) => {
     if (!isObject(data) || !Array.isArray(data.files)) {
-      throw new ApiError('invalid_response', '快照清单响应无效', 0);
+      throw new ApiError('invalid_response', '文件列表响应无效', 0);
     }
     return data.files;
   });

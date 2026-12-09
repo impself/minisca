@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/impself/minisca/internal/store"
 	"github.com/impself/minisca/internal/tools"
@@ -189,13 +193,80 @@ func publishSnapshot(zipPath, taskDir string) (*workspace.Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Rename(staging, filepath.Join(taskDir, "source")); err != nil {
+	target := filepath.Join(taskDir, "source")
+	if err := publishDir(staging, target); err != nil {
 		return nil, fmt.Errorf("发布源码目录失败：%w", err)
 	}
 	if err := os.WriteFile(filepath.Join(taskDir, "manifest.json"), snap.JSON, 0o644); err != nil {
 		return nil, fmt.Errorf("保存文件清单失败：%w", err)
 	}
 	return snap, nil
+}
+
+// publishDir 将暂存目录发布为正式源码目录：Windows 下防病毒/索引器会短暂锁定刚解压的目录句柄，
+// 先以指数退避重试 os.Rename，仍遇权限拒绝时兜底复制发布并尽力清理 staging。
+func publishDir(staging, target string) error {
+	var err error
+	for _, wait := range []time.Duration{0, 25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond} {
+		if wait > 0 {
+			time.Sleep(wait)
+		}
+		err = os.Rename(staging, target)
+		if err == nil || !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	if runtime.GOOS != "windows" {
+		return err
+	}
+	if _, statErr := os.Lstat(target); statErr == nil {
+		return err
+	}
+	if copyErr := copyRegularDir(staging, target); copyErr != nil {
+		_ = os.RemoveAll(target)
+		return err
+	}
+	_ = os.RemoveAll(staging)
+	return nil
+}
+
+func copyRegularDir(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		outPath := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(outPath, 0o755)
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("unexpected non-regular file in staging: %s", rel)
+		}
+		in, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(outPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = out.Close()
+			return err
+		}
+		return out.Close()
+	})
 }
 
 func (s *Service) failImport(ctx context.Context, id, taskDir string, cause error) error {

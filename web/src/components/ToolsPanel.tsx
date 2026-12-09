@@ -114,7 +114,6 @@ export function ToolsPanel({ embedded = false }: { embedded?: boolean }) {
     <div className="ms-workpage">
       <header className="ms-workpage-head">
         <h2>分析能力</h2>
-        <p>当前已启用的代码阅读与静态分析能力。</p>
       </header>
       {content}
     </div>
@@ -145,11 +144,11 @@ function SemgrepRuleCatalog({ status, details }: { status: string; details: Semg
       )}
       <div className="ms-semgrep-note">
         <span>
-          目录 <code className="ms-mono">{details.rules_dir}/</code>
-          {details.rules_digest ? <> · 摘要 <code className="ms-mono">{details.rules_digest.slice(0, 12)}</code></> : null}
+          规则目录 <code className="ms-mono">{details.rules_dir}/</code>
+          {details.rules_digest ? <> · 版本标识 <code className="ms-mono">{details.rules_digest.slice(0, 12)}</code></> : null}
         </span>
         <span>
-          已接入完整 Semgrep CLI 本地执行，默认仅挂载当前仓库基线规则（未连接在线规则库）；将自定义或社区 YAML 放入该目录即可自动加载。
+          规则全部来自上面这个本地目录，把自定义 YAML 放进去就会自动加载。
         </span>
       </div>
       {details.rules.length > 0 && (

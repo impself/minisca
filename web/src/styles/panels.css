@@ -78,6 +78,7 @@
   color: var(--ms-text-2);
   font-family: var(--ms-code-font);
   font-size: 11.5px;
+  word-break: break-all;
 }
 
 .ms-findings-scan-cell {
@@ -262,12 +263,6 @@
 
 /* ── Semgrep 引擎状态与规则清单 ──────────────────────── */
 
-.ms-engine-strip {
-  display: flex;
-  justify-content: flex-start;
-  margin-top: 2px;
-}
-
 /* 引擎读数：等宽字体 + 方形状态灯。 */
 .ms-engine-chip,
 .ms-baseline-engine-btn {
@@ -282,6 +277,7 @@
   font-family: var(--ms-code-font);
   font-size: 11px;
   line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
 }
@@ -303,15 +299,6 @@
 
 .ms-engine-dot.is-ready {
   background: var(--ms-success-text);
-}
-
-.ms-engine-sep {
-  color: var(--ms-text-4);
-}
-
-.ms-engine-link {
-  color: var(--ms-accent);
-  font-weight: 500;
 }
 
 .ms-semgrep-inventory {

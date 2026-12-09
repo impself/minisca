@@ -147,6 +147,7 @@ export default function App() {
   const startNewSession = useCallback(() => {
     setNewChatId((value) => value + 1);
     selectScan(null);
+    setView('chat');
   }, [selectScan]);
 
   const { mode, themePref, setThemePref, fontSize, setFontSize, chatWidth, setChatWidth, sidebarStyle, setSidebarStyle, sendKey, setSendKey } = usePreferences();
@@ -304,7 +305,7 @@ export default function App() {
   const toggleHistory = () => setCollapsed((value) => !value);
 
   return (
-    <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme}>
+    <XProvider locale={zhCN} theme={mode === 'dark' ? darkTheme : lightTheme} autoInsertSpaceInButton={false}>
       <AntApp>
         <Layout hasSider className={`ms-shell${railExpanded ? ' ms-shell--rail-expanded' : ''}${narrow && !historyCollapsed ? ' ms-shell--history-open' : ''}`}>
           {narrow && !historyCollapsed && (

@@ -225,7 +225,8 @@
   flex-direction: column;
   max-width: var(--ms-content-width);
   margin: 0 auto;
-  padding: 16px;
+  /* 底部留白给「有新进度」悬浮按钮，滚到底时最后一条记录不被遮住。 */
+  padding: 16px 16px 56px;
   gap: 12px;
 }
 

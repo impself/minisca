@@ -91,7 +91,6 @@ export function TasksView({ onOpenScan, onDeletedScan }: {
     <div className="ms-workpage">
       <header className="ms-workpage-head">
         <h2>审查记录</h2>
-        <p>查看全部代码审查状态，点击任意行进入详情。</p>
       </header>
       <div className="ms-tasks-toolbar">
         <Input
@@ -128,7 +127,7 @@ export function TasksView({ onOpenScan, onDeletedScan }: {
             <thead>
               <tr>
                 <th>名称</th>
-                <th>导入状态</th>
+                <th>状态</th>
                 <th>编号</th>
                 <th>项目</th>
                 <th>创建时间</th>
@@ -171,6 +170,11 @@ function TasksRow({
   onOpenScan: (id: string) => void;
 }) {
   const chip = taskStatusView[scan.import_status];
+  // 后端拒绝删除进行中或已暂停的会话，按钮与提示保持一致。
+  const deleteLocked = scan.import_status === 'importing' || Boolean(scan.running) || Boolean(scan.paused);
+  const deleteHint = scan.import_status === 'importing'
+    ? '代码准备中，不能删除'
+    : '审查进行中或已暂停，不能删除';
   return (
     <tr
       className="ms-tasks-row"
@@ -216,20 +220,20 @@ function TasksRow({
         </Tooltip>
         <Popconfirm
           title="确认删除该审查会话？"
-          description="将永久删除快照、运行报告与事件记录，不可撤销。"
+          description="将永久删除代码包、报告与事件记录，不可撤销。"
           okText="删除"
           okButtonProps={{ danger: true }}
           cancelText="取消"
-          disabled={scan.import_status === 'importing' || deleting}
+          disabled={deleteLocked || deleting}
           onConfirm={() => onDelete(scan.id)}
         >
-          <Tooltip title={scan.import_status === 'importing' ? '导入中不可删除' : '删除会话'}>
+          <Tooltip title={deleteLocked ? deleteHint : '删除会话'}>
             <Button
               type="text"
               size="small"
               danger
               loading={deleting}
-              disabled={scan.import_status === 'importing'}
+              disabled={deleteLocked}
               icon={<DeleteOutlined />}
               aria-label={`删除 ${scan.goal || scan.id}`}
             />

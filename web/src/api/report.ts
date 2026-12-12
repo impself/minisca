@@ -123,6 +123,16 @@ interface ScanReportBody {
   open_items: Array<{ kind: string; detail: string; rule_ids?: string[]; entrypoint_id?: string }>;
   coverage: CoverageBody;
   attack_surface?: AttackSurfaceInventory;
+  scope_expansions?: Array<{ paths: string[]; reason: string; refs: ReportRef[] }>;
+  prior_findings_review?: Array<{
+    origin_run_id: string;
+    candidate_index: number;
+    title: string;
+    status: 'fixed' | 'still_present' | 'needs_review' | 'not_rechecked';
+    last_result?: 'fixed' | 'still_present';
+    reason: string;
+    refs?: ReportRef[];
+  }>;
 }
 
 export type EntrypointCoverage = 'covered' | 'read_unconcluded' | 'unread';
@@ -340,6 +350,22 @@ export async function getReport(scanId: string, runId: string): Promise<RunRepor
         if (!isObject(item) || (item.entrypoint_id !== undefined && typeof item.entrypoint_id !== 'string')) {
           throw new ApiError('invalid_response', '待核查入口编号无效', 0);
         }
+      }
+      const expansions = report.scope_expansions;
+      if (expansions !== undefined && (!Array.isArray(expansions) || !expansions.every((entry) =>
+        isObject(entry) && isStringArray(entry.paths) && typeof entry.reason === 'string' &&
+        Array.isArray(entry.refs) && entry.refs.every((ref) => isSourceLocation(ref) && typeof ref.evidence_id === 'string')))) {
+        throw new ApiError('invalid_response', '范围扩大依据无效', 0);
+      }
+      const reviewed = report.prior_findings_review;
+      if (reviewed !== undefined && (!Array.isArray(reviewed) || !reviewed.every((entry) =>
+        isObject(entry) && typeof entry.origin_run_id === 'string' && Number.isSafeInteger(entry.candidate_index) &&
+        typeof entry.title === 'string' && typeof entry.reason === 'string' &&
+        typeof entry.status === 'string' && ['fixed', 'still_present', 'needs_review', 'not_rechecked'].includes(entry.status) &&
+        (entry.last_result === undefined || entry.last_result === 'fixed' || entry.last_result === 'still_present') &&
+        (entry.refs === undefined || (Array.isArray(entry.refs) &&
+          entry.refs.every((ref) => isSourceLocation(ref) && typeof ref.evidence_id === 'string')))))) {
+        throw new ApiError('invalid_response', '旧漏洞复核结果无效', 0);
       }
       const attackSurface = parseAttackSurface(report.attack_surface);
       const businessProfile = parseBusinessProfile(report.business_profile);

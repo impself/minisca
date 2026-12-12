@@ -16,14 +16,17 @@ import (
 
 // GitScanInput 描述一次受控 Git 仓库导入请求。
 type GitScanInput struct {
-	GitURL     string
-	GitRef     string
-	Goal       string
-	Key        string
-	ProjectID  string
-	BaseTaskID string
-	SkillIDs   []string
-	Scope      tools.Scope
+	GitURL           string
+	GitRef           string
+	Goal             string
+	Key              string
+	ProjectID        string
+	BaseTaskID       string
+	SkillIDs         []string
+	Scope            tools.Scope
+	githubRepository string
+	githubToken      string
+	githubDiff       *store.SnapshotDiffSummary
 }
 
 // ImportGitTask 用同一提交键重放时直接返回已保存的会话，不访问远端；
@@ -53,21 +56,28 @@ func (s *Service) ImportGitTask(ctx context.Context, input GitScanInput) (Import
 	_ = tmpFile.Close()
 	defer os.Remove(tmpZip)
 
-	exported, err := workspace.ExportGitArchive(ctx, input.GitURL, input.GitRef, tmpZip, workspace.DefaultLimits())
+	var exported workspace.GitExportResult
+	if input.githubRepository != "" {
+		exported, err = workspace.ExportGitHubArchive(ctx, input.githubRepository, input.GitRef, input.githubToken, tmpZip, workspace.DefaultLimits())
+	} else {
+		exported, err = workspace.ExportGitArchive(ctx, input.GitURL, input.GitRef, tmpZip, workspace.DefaultLimits())
+	}
 	if err != nil {
 		return ImportResult{}, err
 	}
 	return s.importTask(ctx, tmpZip, ScanInput{
-		Goal:       input.Goal,
-		Key:        input.Key,
-		SourceKind: "git",
-		GitURL:     exported.NormalizedURL,
-		GitRef:     exported.Ref,
-		GitCommit:  exported.Commit,
-		ProjectID:  input.ProjectID,
-		BaseTaskID: input.BaseTaskID,
-		SkillIDs:   input.SkillIDs,
-		Scope:      input.Scope,
+		Goal:         input.Goal,
+		Key:          input.Key,
+		SourceKind:   "git",
+		GitURL:       exported.NormalizedURL,
+		GitRef:       exported.Ref,
+		GitCommit:    exported.Commit,
+		ProjectID:    input.ProjectID,
+		BaseTaskID:   input.BaseTaskID,
+		SkillIDs:     input.SkillIDs,
+		Scope:        input.Scope,
+		githubReview: input.githubRepository != "",
+		githubDiff:   input.githubDiff,
 	}, digest)
 }
 

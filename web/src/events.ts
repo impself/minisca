@@ -8,6 +8,7 @@ const KNOWN_EVENT_TYPES = [
   'import.failed',
   'scan.failed',
   'run.round',
+  'run.scope_expanded',
   'run.paused',
   'run.resumed',
   'run.finished',
@@ -16,12 +17,15 @@ const KNOWN_EVENT_TYPES = [
 
 type ScanEventType = (typeof KNOWN_EVENT_TYPES)[number];
 
-export interface ScanEventMsg {
+interface ScanEventBase {
   seq: number;
-  type: ScanEventType;
-  payload: Record<string, unknown>;
   createdAt: string;
 }
+
+export type ScanEventMsg = ScanEventBase & (
+  { type: 'run.scope_expanded'; payload: { run_id: string; paths: string[] } } |
+  { type: Exclude<ScanEventType, 'run.scope_expanded'>; payload: Record<string, unknown> }
+);
 
 export type EventConnStatus = 'connected' | 'disconnected';
 
@@ -102,9 +106,15 @@ export function subscribeScanEvents(
         typeof data.payload === 'object' && data.payload !== null
           ? (data.payload as Record<string, unknown>)
           : {};
+      if (type === 'run.scope_expanded') {
+        if (!Array.isArray(payload.paths) || payload.paths.length === 0 ||
+          !payload.paths.every((path) => typeof path === 'string' && path.length > 0) || typeof payload.run_id !== 'string') return;
+        onEvent({ seq, type, payload: { run_id: payload.run_id, paths: payload.paths }, createdAt: data.created_at });
+        return;
+      }
       onEvent({
         seq,
-        type: type as ScanEventType,
+        type,
         payload,
         createdAt: data.created_at,
       });

@@ -42,6 +42,7 @@ import { type QueuedFollowUp } from '../followUpQueue';
 import type { PromptTemplate } from '../promptTemplates';
 import { runStateKey, runStatusView } from '../status';
 import { StreamEventItem } from './chat/StreamEventItem';
+import { IncrementalPrecheck } from './chat/IncrementalPrecheck';
 import { QueuedFollowUpBar, RecommendedSkillsBar } from './chat/FollowUpPanels';
 import type { SendKey } from './SettingsPanel';
 import {
@@ -607,7 +608,6 @@ export function ChatWorkspace({
   // ── 会话态：双栏协同审查工作台 ──────────────────
   const goalText = detail.goal.trim() ? detail.goal : '全面安全审查';
   const diffSummary = detail.diff_summary;
-  const affectedEntrypointsStatus = diffSummary?.affected_entrypoints_status;
   const selectedRun = detail.runs.find((run) => run.id === selectedRunId) ?? detail.runs[0];
   const hasTechnicalReport = detail.runs.some((run) => run.status === 'completed' && !run.business_context);
   const businessReviewBlocked = runInProgress || Boolean(pausedRun) || Boolean(dispatchingQueueId);
@@ -710,6 +710,26 @@ export function ChatWorkspace({
                     </span>
                   </Tooltip>
                 )}
+                {diffSummary?.base_task_id && (
+                  <>
+                    <span className="ms-baseline-sep">·</span>
+                    {onSelectScan ? (
+                      <Tooltip title="打开上一版会话">
+                        <button
+                          type="button"
+                          className="ms-baseline-link"
+                          onClick={() => onSelectScan(diffSummary.base_task_id)}
+                        >
+                          <DiffOutlined /> 复审 · 对比 <span className="ms-mono">#{shortId(diffSummary.base_task_id)}</span>
+                        </button>
+                      </Tooltip>
+                    ) : (
+                      <span className="ms-baseline-digest">
+                        <DiffOutlined /> 复审 · 对比 <span className="ms-mono">#{shortId(diffSummary.base_task_id)}</span>
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
               {semgrepTool && (
                 <button
@@ -755,22 +775,6 @@ export function ChatWorkspace({
                             : <><FileZipOutlined /> ZIP 代码包</>}
                         </div>
                         <div className="ms-message-text">{goalText}</div>
-                        {diffSummary && (
-                          <div className="ms-diff-summary-box" role="region" aria-label="改动摘要">
-                            <span className="ms-diff-summary-head">
-                              <DiffOutlined /> 只审查改动（对比 #{shortId(diffSummary.base_task_id)}）
-                            </span>
-                            <span className="ms-mono ms-diff-summary-counts">
-                              +{diffSummary.added.length} 新增 · ~{diffSummary.modified.length} 修改 · -{diffSummary.deleted.length} 删除
-                              {affectedEntrypointsStatus !== undefined || diffSummary.affected_entrypoints?.length
-                                ? ` · 涉及 ${diffSummary.affected_entrypoints?.length ?? 0} 个入口`
-                                : ''}
-                              {affectedEntrypointsStatus === 'truncated' && ' · 入口列表未列全'}
-                              {affectedEntrypointsStatus === 'incomplete' && ' · 入口列表不完整'}
-                              {affectedEntrypointsStatus === undefined && ' · 入口列表完整性未知'}
-                            </span>
-                          </div>
-                        )}
                         {detail.analyze_paths.length > 0 && <p>分析对象：{detail.analyze_paths.join('、')}</p>}
                         {detail.deny_read_paths.length > 0 && <p>禁止读取：{detail.deny_read_paths.join('、')}</p>}
                       </div>
@@ -779,6 +783,15 @@ export function ChatWorkspace({
                     classNames={{ content: 'ms-user-bubble', footer: 'ms-message-actions' }}
                   />
                 </div>
+
+                {diffSummary && (
+                  <IncrementalPrecheck
+                    diff={diffSummary}
+                    analyzePaths={detail.analyze_paths}
+                    onOpenBase={onSelectScan && diffSummary.base_task_id ? () => onSelectScan(diffSummary.base_task_id) : undefined}
+                    onInspectPath={handleInspectFileFromStream}
+                  />
+                )}
 
                 {/* 2. 代码导入里程碑（紧跟初始提交） */}
                 {(scanLevelEvents.length > 0 || conn) && (

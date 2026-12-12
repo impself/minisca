@@ -32,6 +32,13 @@ const SnapshotBrowserPane = lazy(() =>
   import('./report/SnapshotBrowserPane').then((m) => ({ default: m.SnapshotBrowserPane })),
 );
 
+const priorReviewLabels = {
+  fixed: '已修复',
+  still_present: '仍然存在',
+  needs_review: '待人工核对',
+  not_rechecked: '沿用上版记录',
+};
+
 const tabSkeleton = (
   <div className="ms-canvas-skeleton">
     <Skeleton active paragraph={{ rows: 6 }} />
@@ -321,6 +328,39 @@ export const ReportSwitcher = memo(function ReportSwitcher({
           {' · '}消耗 <strong className="ms-mono">{formatInt(tokens)}</strong> Token
         </span>
       </div>
+      {rep.scope_expansions?.map(({ paths, reason, refs }, index) => (
+        <div key={index} className="ms-stat-usage">
+          <span>扩大审查范围：{paths.join('、')}。{reason}</span>
+          {refs.map(({ evidence_id, path, start, end }) => (
+            <button
+              key={`${evidence_id}:${start}:${end}`}
+              type="button"
+              className="ms-precheck-link"
+              onClick={() => setTarget({ path, start, end, evidenceId: evidence_id })}
+            >
+              {path}:{start}-{end}
+            </button>
+          ))}
+        </div>
+      ))}
+      {rep.prior_findings_review?.map(({ origin_run_id, candidate_index, title, status, last_result, reason, refs }) => (
+        <div key={`${origin_run_id}:${candidate_index}`} className="ms-stat-usage">
+          <span>旧漏洞复核：<strong>{priorReviewLabels[status]}</strong> · {title}。{reason}</span>
+          {last_result && (status === 'not_rechecked' || status === 'needs_review') && (
+            <span>上次明确结论：{priorReviewLabels[last_result]}</span>
+          )}
+          {refs?.map(({ evidence_id, path, start, end }) => (
+            <button
+              key={`${evidence_id}:${start}:${end}`}
+              type="button"
+              className="ms-precheck-link"
+              onClick={() => setTarget({ path, start, end, evidenceId: evidence_id })}
+            >
+              {path}:{start}-{end}
+            </button>
+          ))}
+        </div>
+      ))}
     </div>
   );
 

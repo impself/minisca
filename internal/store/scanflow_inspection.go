@@ -278,15 +278,16 @@ func OriginalWorkID(ctx context.Context, tx pgx.Tx, runID, workKey string) (stri
 
 // UpstreamResult 是一个上游工作项的结果；Data 是独立拷贝，可在查询结束后继续持有。
 type UpstreamResult struct {
-	Kind string
-	Key  string
-	Data []byte
+	Kind           string
+	Key            string
+	Data           []byte
+	ScopeExpansion []byte
 }
 
 // UpstreamResults 返回某工作项的全部上游结果，按 kind 与 work_key 排序。
 func (s *Store) UpstreamResults(ctx context.Context, workID string) ([]UpstreamResult, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT w.kind, w.work_key, w.result
+		`SELECT w.kind, w.work_key, w.result, w.payload->'scope_expansion'
 		 FROM work_deps d JOIN work_items w ON w.id = d.upstream_id
 		 WHERE d.downstream_id = $1::uuid ORDER BY w.kind, w.work_key`, workID)
 	if err != nil {
@@ -296,7 +297,7 @@ func (s *Store) UpstreamResults(ctx context.Context, workID string) ([]UpstreamR
 	var out []UpstreamResult
 	for rows.Next() {
 		var r UpstreamResult
-		if err := rows.Scan(&r.Kind, &r.Key, &r.Data); err != nil {
+		if err := rows.Scan(&r.Kind, &r.Key, &r.Data, &r.ScopeExpansion); err != nil {
 			return nil, err
 		}
 		r.Data = append([]byte(nil), r.Data...)

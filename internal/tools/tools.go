@@ -309,14 +309,10 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 		}
 	}
 	lowerNeedle := ""
-	var lowerNeedleBytes []byte
 	needleBytes := []byte(opts.Needle)
-	needleASCII := isASCIIBytes(needleBytes)
+	needleASCII := isASCII(opts.Needle)
 	if !opts.Regex && opts.CaseInsensitive {
 		lowerNeedle = strings.ToLower(opts.Needle)
-		if needleASCII {
-			lowerNeedleBytes = []byte(strings.ToLower(opts.Needle))
-		}
 	}
 	prefix := strings.TrimSuffix(opts.PathPrefix, "/")
 	prefixSlash := ""
@@ -348,8 +344,8 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 			res.SkippedDenied++
 			continue
 		}
-		// 快速预过滤：未命中原始字节时跳过拆行，同时保持 SkipNonUTF 校验语义。
-		raw, err := s.readVerifiedBytes(f)
+		// 预过滤与后续匹配使用同一份已验证的文件内容。
+		file, err := s.readFile(f)
 		if err != nil {
 			if errors.Is(err, ErrNotText) {
 				res.SkippedNonUTF++
@@ -359,24 +355,17 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 		}
 		if re == nil {
 			if !opts.CaseInsensitive {
-				if !bytes.Contains(raw, needleBytes) {
+				if !bytes.Contains(file.raw, needleBytes) {
 					continue
 				}
-			} else if needleASCII && isASCIIBytes(raw) {
-				if asciiIndexFold(raw, lowerNeedleBytes) < 0 {
+			} else if needleASCII && isASCII(file.raw) {
+				if asciiIndexFold(file.raw, lowerNeedle) < 0 {
 					continue
 				}
 			}
 		}
 
-		lines, err := s.readLines(f)
-		if err != nil {
-			if errors.Is(err, ErrNotText) {
-				res.SkippedNonUTF++
-				continue
-			}
-			return SearchResult{}, err
-		}
+		lines := file.sourceLines()
 		firstLine := 1
 		if f.Path == opts.FromPath {
 			// 游标行从 1 计数；缺省 0 或误填负数都从首行开始。
@@ -392,12 +381,12 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 				}
 				matchAnchor = line[loc[0]:loc[1]]
 			} else if opts.CaseInsensitive {
-				if needleASCII && isASCIIString(line) {
-					at := asciiIndexFoldString(line, lowerNeedleBytes)
+				if needleASCII && isASCII(line) {
+					at := asciiIndexFold(line, lowerNeedle)
 					if at < 0 {
 						continue
 					}
-					matchAnchor = line[at : at+len(lowerNeedleBytes)]
+					matchAnchor = line[at : at+len(lowerNeedle)]
 				} else {
 					lowerLine := strings.ToLower(line)
 					at := strings.Index(lowerLine, lowerNeedle)
@@ -436,60 +425,16 @@ func (s *Service) SearchWithOptions(opts SearchOptions) (SearchResult, error) {
 	return res, nil
 }
 
-func isASCIIBytes(b []byte) bool {
-	for _, c := range b {
-		if c >= utf8.RuneSelf {
+func isASCII[T ~string | ~[]byte](text T) bool {
+	for i := range len(text) {
+		if text[i] >= utf8.RuneSelf {
 			return false
 		}
 	}
 	return true
 }
 
-func isASCIIString(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
-}
-
-func asciiIndexFold(haystack, lowerNeedle []byte) int {
-	if len(lowerNeedle) == 0 {
-		return 0
-	}
-	if len(haystack) < len(lowerNeedle) {
-		return -1
-	}
-	limit := len(haystack) - len(lowerNeedle)
-	first := lowerNeedle[0]
-	for i := 0; i <= limit; i++ {
-		c := haystack[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != first {
-			continue
-		}
-		matched := true
-		for j := 1; j < len(lowerNeedle); j++ {
-			hc := haystack[i+j]
-			if hc >= 'A' && hc <= 'Z' {
-				hc += 'a' - 'A'
-			}
-			if hc != lowerNeedle[j] {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return i
-		}
-	}
-	return -1
-}
-
-func asciiIndexFoldString(haystack string, lowerNeedle []byte) int {
+func asciiIndexFold[T ~string | ~[]byte](haystack T, lowerNeedle string) int {
 	if len(lowerNeedle) == 0 {
 		return 0
 	}
@@ -690,14 +635,16 @@ func TruncateUTF8Bytes(s string, maxBytes int) string {
 // readVerifiedBytes 读取并校验快照文件原始字节与 UTF-8 有效性。
 // 启用 SharedCache 时按 (snapshotDigest, path, sha256) 复用已校验字节，调用方不得修改返回切片。
 func (s *Service) readVerifiedBytes(entry workspace.FileEntry) ([]byte, error) {
+	file, err := s.readFile(entry)
+	return file.raw, err
+}
+
+func (s *Service) readFile(entry workspace.FileEntry) (cachedFile, error) {
 	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
-		cf, err := s.loadCachedFile(entry)
-		if err != nil {
-			return nil, err
-		}
-		return cf.raw, nil
+		return s.loadCachedFile(entry)
 	}
-	return s.readVerifiedBytesUncached(entry)
+	raw, err := s.readVerifiedBytesUncached(entry)
+	return cachedFile{raw: raw}, err
 }
 
 func (s *Service) readVerifiedBytesUncached(entry workspace.FileEntry) ([]byte, error) {
@@ -718,16 +665,16 @@ func (s *Service) loadCachedFile(entry workspace.FileEntry) (cachedFile, error) 
 // readLines 校验内容摘要与文本有效性后按行拆分；\r\n 归一为无 \r 文本。
 // 单文件解压上限 50 MiB，经 os.Root 打开后整读即可。
 func (s *Service) readLines(entry workspace.FileEntry) ([]string, error) {
-	if s.sharedCache != nil && s.snapshotDigest != "" && entry.SHA256 != "" {
-		cf, err := s.loadCachedFile(entry)
-		if err != nil {
-			return nil, err
-		}
-		return cf.lines, nil
-	}
-	raw, err := s.readVerifiedBytesUncached(entry)
+	file, err := s.readFile(entry)
 	if err != nil {
 		return nil, err
 	}
-	return splitLines(raw), nil
+	return file.sourceLines(), nil
+}
+
+func (f cachedFile) sourceLines() []string {
+	if f.lines != nil {
+		return f.lines
+	}
+	return splitLines(f.raw)
 }

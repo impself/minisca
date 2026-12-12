@@ -19,9 +19,10 @@ import { ComposerCharCount, ComposerShortcutHint, ComposerStopButton } from './C
 import { presetIcon } from '../presets';
 import type { SendKey } from './SettingsPanel';
 
-const maxZipBytes = 100 * 1024 * 1024;
+// 顶栏「复审新版本」与输入区共用同一份前端预检口径，避免两处提示或上限不一致。
+export const maxZipBytes = 100 * 1024 * 1024;
 
-function localIssueOf(invalidGitUrl: boolean, invalidType: boolean, oversize: boolean): string | null {
+export function localIssueOf(invalidGitUrl: boolean, invalidType: boolean, oversize: boolean): string | null {
   if (invalidGitUrl) return 'Git 地址需要以 http:// 或 https:// 开头';
   if (invalidType) return '只支持 ZIP 压缩包';
   if (oversize) return '文件超过 100 MB';

@@ -22,6 +22,8 @@ export interface SnapshotDiffSummary {
   deleted: string[];
   affected_entrypoints?: AffectedEntrypoint[];
   affected_entrypoints_status?: 'complete' | 'incomplete' | 'truncated';
+  expanded_reason?: string;
+  unchanged?: boolean;
 }
 
 export interface ScanItem {
@@ -530,6 +532,8 @@ function parseDiffSummary(data: unknown): SnapshotDiffSummary | undefined {
     deleted: parseList(data.deleted),
     affected_entrypoints: affected.length > 0 ? affected : undefined,
     affected_entrypoints_status: status,
+    expanded_reason: optionalString(data, 'expanded_reason'),
+    unchanged: data.unchanged === true,
   };
 }
 

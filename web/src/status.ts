@@ -108,6 +108,7 @@ export function coverageStatusView(file: CoverageFile): StatusView {
 }
 
 export function scanEventView(event: ScanEventMsg): StatusView {
+  if (event.type === 'run.scope_expanded') return { label: '已扩大审查范围', tone: 'info' };
   const payload = event.payload;
   switch (event.type) {
     case 'import.started':
@@ -143,8 +144,6 @@ export function scanEventView(event: ScanEventMsg): StatusView {
       return { label: '审查完成', tone: 'ok' };
     case 'run.failed':
       return { label: '审查中断', tone: 'error' };
-    default:
-      return { label: event.type, tone: 'muted' };
   }
 }
 
@@ -155,6 +154,7 @@ export function statusOf(value: Record<string, StatusView>, key: string): Status
 // stopReasonLabels 报告停止原因的自然中文标签。
 export const stopReasonLabels: Record<string, string> = {
   model_concluded: '已完成',
+  source_unchanged: '源码一致，未调用模型',
   budget_exhausted: '已达用量上限',
   user_paused: '已暂停',
   rounds_exhausted: '已达分析上限',

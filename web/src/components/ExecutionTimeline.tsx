@@ -22,6 +22,7 @@ const toolLabels: Record<string, string> = {
 };
 
 function eventSummary(event: ScanEventMsg): string {
+  if (event.type === 'run.scope_expanded') return event.payload.paths.join('、');
   const payload = event.payload;
   if (event.type === 'run.round') {
     const round = typeof payload.round === 'number' ? `第 ${payload.round} 步` : '分析步骤';

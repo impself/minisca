@@ -713,7 +713,6 @@ class BaseAgent:
             dedup_key = f"{'|'.join(norm_paths)}::{topic}"
             if dedup_key in self._spawned_keys:
                 return f"忽略重复派生：针对「{title}」的子任务已登记"
-            self._spawned_keys.add(dedup_key)
             base_scope = self._handoff.get("scope") if isinstance(self._handoff.get("scope"), dict) else {}
             sub_scope = {k: v for k, v in base_scope.items() if k not in ("focus_files", "owned_files")}
             if norm_paths:
@@ -726,6 +725,22 @@ class BaseAgent:
                 "parent_work_id": self._work_id,
                 "depth": self._task_depth + 1,
             }
+            if self._handoff.get("change_scoped"):
+                refs = []
+                locations = action.get("basis_refs")
+                for loc in locations if isinstance(locations, list) else []:
+                    if (not isinstance(loc, dict) or not isinstance(loc.get("path"), str)
+                            or not isinstance(loc.get("start"), int) or not isinstance(loc.get("end"), int)):
+                        continue
+                    ref = self._refs_for(loc["path"], loc["start"], loc["end"])
+                    if ref.get("evidence_id"):
+                        refs.append(ref)
+                focus_files = base_scope.get("focus_files") or []
+                read_paths = {ref["path"] for ref in refs}
+                if not open_q or not norm_paths or not read_paths.intersection(focus_files) or not read_paths.issuperset(norm_paths):
+                    return "请说明需要继续核对的问题，并引用本项已读的改动文件及所有目标文件。"
+                sub["basis_refs"] = refs
+            self._spawned_keys.add(dedup_key)
             self._spawned_subtasks.append(sub)
             return f"已登记动态子任务（{len(self._spawned_subtasks)}/3）：{title}（将由队列独立派发调查）"
         base_scope = self._handoff.get("scope") if isinstance(self._handoff.get("scope"), dict) else {}
@@ -902,7 +917,18 @@ class BaseAgent:
                 ))
                 continue
             if not any(s["path"] == path and s["role"] == "primary" for s in self._read_spans):
-                demoted.append(self._open_item(item, "reference_out_of_read", f"候选「{title}」的位置不属于分析对象"))
+                detail = f"候选「{title}」的位置不属于分析对象"
+                if self._handoff.get("change_scoped"):
+                    before = len(self._spawned_subtasks)
+                    self._act_spawn_subtask({
+                        "title": title,
+                        "target_paths": [_norm_path(path)],
+                        "open_question": f"独立核对关联文件中的问题：{title}",
+                        "basis_refs": self._finding_refs(item, path, start, end),
+                    })
+                    if len(self._spawned_subtasks) > before:
+                        detail = f"候选「{title}」的主要位置在关联文件，已申请扩大范围，等待继续核对"
+                demoted.append(self._open_item(item, "reference_out_of_read", detail))
                 continue
             entry = {
                 "title": title,

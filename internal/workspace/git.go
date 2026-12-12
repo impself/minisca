@@ -3,6 +3,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -35,6 +36,14 @@ type GitExportResult struct {
 	Ref           string
 	Commit        string
 	ZipPath       string
+}
+
+type githubGitTokenKey struct{}
+
+// ExportGitHubArchive 为 GitHub 仓库导入使用本次请求的短期凭据。
+func ExportGitHubArchive(ctx context.Context, repository, ref, token, outZipPath string, lim Limits) (GitExportResult, error) {
+	ctx = context.WithValue(ctx, githubGitTokenKey{}, token)
+	return ExportGitArchive(ctx, "https://github.com/"+repository+".git", ref, outZipPath, lim)
 }
 
 // validateGitURL 在入口层校验 Git 仓库地址：只允许 http/https，拒绝凭据段、
@@ -280,10 +289,23 @@ func runGit(ctx context.Context, gitBin string, args ...string) (string, error) 
 	fullArgs := append(hardened, args...)
 	cmd := exec.CommandContext(ctx, gitBin, fullArgs...)
 	cmd.Env = gitSafeEnv(nullPath)
+	token, _ := ctx.Value(githubGitTokenKey{}).(string)
+	if token != "" {
+		cmd.Env = append(cmd.Env,
+			"GIT_CONFIG_COUNT=2",
+			"GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader",
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)),
+			"GIT_CONFIG_KEY_1=http.followRedirects",
+			"GIT_CONFIG_VALUE_1=false",
+		)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
+		if token != "" {
+			return "", fmt.Errorf("GitHub Git 命令未完成: %w", err)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()

@@ -22,6 +22,7 @@ func renderReportMarkdown(export []byte) ([]byte, error) {
 	}
 	var b strings.Builder
 	writeReportHeader(&b, &doc.Run)
+	writeIncrementalDecisions(&b, &doc.Run.Report)
 	writeCandidates(&b, &doc.Run)
 	writeExcludedAndOpenItems(&b, &doc.Run)
 	writeCoverageAndModelCalls(&b, &doc.Run.Report, doc.ModelCalls)
@@ -59,6 +60,47 @@ type reportExport struct {
 	OpenItems       []reportOpenItem        `json:"open_items"`
 	AttackSurface   *reportAttackSurface    `json:"attack_surface"`
 	Coverage        reportExportCoverage    `json:"coverage"`
+	ScopeExpansions []gitHubScopeExpansion  `json:"scope_expansions"`
+	PriorFindings   []gitHubFindingReview   `json:"prior_findings_review"`
+}
+
+func writeIncrementalDecisions(b *strings.Builder, report *reportExport) {
+	if len(report.ScopeExpansions) > 0 {
+		b.WriteString("## 扩大审查范围\n\n")
+		for _, expansion := range report.ScopeExpansions {
+			fmt.Fprintf(b, "- `%s`：%s\n", strings.Join(expansion.Paths, "`、`"), expansion.Reason)
+			for _, ref := range expansion.Refs {
+				fmt.Fprintf(b, "  - `%s:%d-%d`（证据编号：`%s`）\n", ref.Path, ref.Start, ref.End, ref.EvidenceID)
+			}
+		}
+		b.WriteByte('\n')
+	}
+	if len(report.PriorFindings) > 0 {
+		b.WriteString("## 旧漏洞复核\n\n")
+		for _, finding := range report.PriorFindings {
+			fmt.Fprintf(b, "- %s · %s：%s\n", priorFindingStatusLabel(finding.Status), finding.Title, finding.Reason)
+			if finding.LastResult != "" && (finding.Status == "not_rechecked" || finding.Status == "needs_review") {
+				fmt.Fprintf(b, "  - 上次明确结论：%s\n", priorFindingStatusLabel(finding.LastResult))
+			}
+			for _, ref := range finding.Refs {
+				fmt.Fprintf(b, "  - `%s:%d-%d`（证据编号：`%s`）\n", ref.Path, ref.Start, ref.End, ref.EvidenceID)
+			}
+		}
+		b.WriteByte('\n')
+	}
+}
+
+func priorFindingStatusLabel(status string) string {
+	switch status {
+	case "fixed":
+		return "已修复"
+	case "still_present":
+		return "仍存在"
+	case "not_rechecked":
+		return "本轮未复核"
+	default:
+		return "待人工核对"
+	}
 }
 
 type reportAttackChain struct {

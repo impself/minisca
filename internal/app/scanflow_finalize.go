@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/impself/minisca/internal/scanflow"
@@ -63,16 +64,30 @@ func (s *Service) finalizeScanFlowReview(
 		raw     []byte
 	}
 	var investigates []invDoc
+	var expansions []gitHubScopeExpansion
+	var rechecks []gitHubFindingReview
 	verdicts := make(map[string]scanFlowVerifyResult)
 	var businessProfile any
 	for _, row := range upstream {
 		switch row.Kind {
 		case "investigate":
 			investigates = append(investigates, invDoc{workKey: row.Key, raw: row.Data})
+			if len(row.ScopeExpansion) > 0 {
+				var expansion gitHubScopeExpansion
+				if err := json.Unmarshal(row.ScopeExpansion, &expansion); err != nil {
+					return scanflow.Execution{Failure: fmt.Errorf("decode expanded scope %s: %w", row.Key, err)}, nil
+				}
+				expansions = append(expansions, expansion)
+				effScope.Analyze = slices.Concat(effScope.Analyze, expansion.Paths)
+			}
 		case "verify":
 			var vr scanFlowVerifyResult
 			if err := json.Unmarshal(row.Data, &vr); err != nil {
 				return scanflow.Execution{Failure: fmt.Errorf("decode verify %s: %w", row.Key, err)}, nil
+			}
+			if vr.PriorFinding != nil {
+				rechecks = append(rechecks, *vr.PriorFinding)
+				continue
 			}
 			if vr.Batch && len(vr.Items) > 0 {
 				for _, item := range vr.Items {
@@ -86,6 +101,7 @@ func (s *Service) finalizeScanFlowReview(
 			}
 		}
 	}
+	details.Task.AnalyzePaths = effScope.Analyze
 	for _, inv := range investigates {
 		if businessProfile != nil {
 			break
@@ -175,6 +191,10 @@ func (s *Service) finalizeScanFlowReview(
 			"note": strings.Join(notes, "；"),
 		},
 	}
+	if isUnchangedGitHubReview(details, run) {
+		mergedObj["stop_reason"] = "source_unchanged"
+		mergedObj["coverage"] = map[string]any{"note": "源码快照与上一版完全一致，本轮未运行模型审查。请查看基准报告。"}
+	}
 	if businessProfile != nil {
 		mergedObj["business_profile"] = businessProfile
 	}
@@ -189,6 +209,22 @@ func (s *Service) finalizeScanFlowReview(
 			if raw, merged, serr := s.checkMergedReport(ctx, lease, effScope, synthObj); serr == nil {
 				mergedRaw, parsed = raw, merged
 			}
+		}
+	}
+	if len(expansions) > 0 || len(rechecks) > 0 {
+		var doc map[string]any
+		if err := json.Unmarshal(mergedRaw, &doc); err != nil {
+			return scanflow.Execution{Failure: err}, nil
+		}
+		if len(expansions) > 0 {
+			doc["scope_expansions"] = expansions
+		}
+		if len(rechecks) > 0 {
+			doc["prior_findings_review"] = rechecks
+		}
+		mergedRaw, err = json.Marshal(doc)
+		if err != nil {
+			return scanflow.Execution{Failure: err}, nil
 		}
 	}
 

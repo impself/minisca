@@ -41,6 +41,7 @@ func newRouter(svc *app.Service, ssePoll, sseHeartbeat time.Duration) *gin.Engin
 	a.registerFindingRoutes(r)
 	a.registerWorkspaceRoutes(r)
 	a.registerMetricsRoutes(r)
+	a.registerGitHubRoutes(r)
 	serveStatic(r)
 	return r
 }

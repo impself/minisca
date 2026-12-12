@@ -553,27 +553,73 @@
   color: var(--ms-on-tint);
 }
 
-.ms-diff-summary-box {
+/* 顶栏「复审新版本」弹层 */
+.ms-rescan-btn {
+  flex: none;
+}
+
+.ms-rescan-pop {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 10px;
+  width: 320px;
+}
+
+.ms-rescan-pop .ms-skill-pop-title {
+  margin: 0;
+}
+
+.ms-rescan-base {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-  padding: 6px 10px;
-  border-radius: var(--ms-radius-sm);
-  border: 1px solid var(--ms-border);
-  background: var(--ms-surface-2);
+  gap: 6px;
+  min-width: 0;
+}
+
+.ms-rescan-base-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ms-text);
   font-size: 12px;
 }
 
-.ms-diff-summary-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 500;
-  color: var(--ms-text);
+.ms-rescan-base-id {
+  flex: none;
+  color: var(--ms-text-3);
+  font-size: 11px;
 }
 
-.ms-diff-summary-counts {
-  color: var(--ms-text-2);
+.ms-rescan-source {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ms-rescan-file {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  gap: 10px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+}
+
+.ms-rescan-git {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-rescan-error {
+  font-size: 12px;
+}
+
+.ms-rescan-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

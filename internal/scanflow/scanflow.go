@@ -53,20 +53,37 @@ func EnqueuePlan(ctx context.Context, tx pgx.Tx, run Run, payload []byte) error 
 // ExpandPlan 在 plan 完成的事务内创建调查项和本代次唯一的汇总项：汇总项的前置数
 // 等于调查数，每个调查项有一条指向它的依赖边。
 func ExpandPlan(ctx context.Context, tx pgx.Tx, run Run, investigates []Item) error {
-	finalID, err := insertItem(ctx, tx, run, "finalize", finalizeKey, "waiting_deps", len(investigates), []byte(`{}`))
+	return ExpandPlanWithVerifications(ctx, tx, run, investigates, nil)
+}
+
+func ExpandPlanWithVerifications(ctx context.Context, tx pgx.Tx, run Run, investigates, verifies []Item) error {
+	pending := len(investigates) + len(verifies)
+	status := "waiting_deps"
+	if pending == 0 {
+		status = "ready"
+	}
+	finalID, err := insertItem(ctx, tx, run, "finalize", finalizeKey, status, pending, []byte(`{}`))
 	if err != nil {
 		return err
 	}
-	for _, inv := range investigates {
-		id, err := insertItem(ctx, tx, run, "investigate", inv.Key, "ready", 0, inv.Payload)
-		if err != nil {
-			return err
-		}
-		if err := addDep(ctx, tx, run, id, finalID); err != nil {
-			return err
-		}
-		if err := enqueue(ctx, tx, run, id); err != nil {
-			return err
+	if pending == 0 {
+		return enqueue(ctx, tx, run, finalID)
+	}
+	for _, group := range []struct {
+		kind  string
+		items []Item
+	}{{"investigate", investigates}, {"verify", verifies}} {
+		for _, item := range group.items {
+			id, err := insertItem(ctx, tx, run, group.kind, item.Key, "ready", 0, item.Payload)
+			if err != nil {
+				return err
+			}
+			if err := addDep(ctx, tx, run, id, finalID); err != nil {
+				return err
+			}
+			if err := enqueue(ctx, tx, run, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

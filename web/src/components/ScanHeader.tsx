@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons';
 import type { ScanDetail } from '../api';
 import { defaultScanGoalLabel, importStatusView, runStatusView } from '../status';
+import { RescanPanel } from './RescanPanel';
 import { StatusDot } from './StatusChip';
 
 interface ScanHeaderProps {
@@ -24,6 +25,8 @@ interface ScanHeaderProps {
   canvasOpen: boolean;
   onToggleCanvas?: () => void;
   onOpenSnapshotFiles?: () => void;
+  /** 以当前会话为基线创建复审任务后，切换到新会话。 */
+  onRescanSubmitted?: (scanId: string) => void;
 }
 
 export function ScanHeader({
@@ -38,6 +41,7 @@ export function ScanHeader({
   canvasOpen,
   onToggleCanvas,
   onOpenSnapshotFiles,
+  onRescanSubmitted,
 }: ScanHeaderProps) {
   const status = scan ? importStatusView[scan.import_status] : null;
   const title = loading
@@ -92,6 +96,9 @@ export function ScanHeader({
       </div>
 
       <div className="ms-header-actions">
+        {scan && scan.import_status === 'ready' && onRescanSubmitted && (
+          <RescanPanel key={scan.id} scan={scan} onSubmitted={onRescanSubmitted} />
+        )}
         {status && scan?.import_status !== 'ready' && (
           <StatusDot view={status} className="ms-header-status" />
         )}

@@ -373,6 +373,10 @@ export default function App() {
                     setCanvasTab('code');
                     setCanvasFocusSignal((n) => n + 1);
                   }}
+                  onRescanSubmitted={(scanId) => {
+                    void refreshScans();
+                    selectScan(scanId);
+                  }}
                 />
               ) : <span />}
             </Layout.Header>

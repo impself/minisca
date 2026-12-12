@@ -44,6 +44,7 @@ MiniSCA 用 Agent 阅读源码，生成可以逐条核对原文的漏洞报告�
 - **W7 已实现与运行验收：**
   - **Web 主审查流接入 ScanFlow 队列：** 新增 `serve --scanflow`（默认 `MINISCA_EXECUTION_MODE=scanflow` 时自动开启）与内置 250ms Outbox 派发器；Python 新增 `stage_plan`/`stage_investigate`/`stage_verify` 单阶段模式，Go `ExecuteScanFlowWork` 统一执行完整四阶段 DAG（`finalize` 零模型调用确定性合并、去重、证据校验、数据库重建 `coverage` 与 `attack_surface` 核对），按 `work_id` 统一归属全部阶段调用与凭证，前端零改动无缝展示实时 `stage_timings`、四列 SVG DAG 与 `WorkItemInspector`。
   - **真实模型与全量验收：** Web→ScanFlow 双 Worker 集成测试（`TestWebScanFlowFullMultiRoleParallelPipeline`）与 13/13 Go 包 PG 18.1 + Redis 7 回归、`go test -race`（13/13）、`agent-check`（42/42）、`eval-check`、`web` 生产构建与 `semgrep --test`（47/47）全绿；真实 `glm-5.3` + 4 独立 Worker 跑通 `samples/dropnote` 全量并行复核（`13/13` 工作项、`62/62` 调用 `518,696` tok、8 候选 6 `confirmed_both`/2 `disputed`、7/7 攻击面全覆盖）与受控 Git 增量复审 `v1 → main`（`11/11` 工作项、`670.7s` 约 `2.22×` 并行加速、`50/50` 调用 `296,929` tok、精准检出新增 `export.go:9-17` 路径穿越与未鉴权、8/8 攻击面全覆盖），并通过实时 Chrome 核验（0px 溢出、刷新零写请求、0 新增模型调用）。[W7 验收记录](data/doc-updates/20261204-w7-real-model/verification.md)
+- **增量复审 Web 入口（已实现，未做浏览器端到端验收）：** 源码就绪的审查会话可在顶栏「复审新版本」以当前会话为基线提交新版本的 ZIP 或受控 Git 仓库（`base_task_id`），新版本进入新会话并沿用基线所在项目；带基线的会话在左栏首条提交下方展示「影响预检卡」（新增／修改／删除文件数、受影响入口及完整性、本次范围，可展开并跳转源码），基准条与预检卡提供回跳上一版的链接。卡片如实说明当前增量只审查改动文件、未改动文件不重新检查；影响范围收窄与基线漏洞核验尚未实现。该入口仅通过 `tsc --noEmit`、`vite build` 与现有前端单元测试，真实浏览器检查未执行。
 
 Go Web 使用 Gin，Python 使用自研 Agent 循环，环境与依赖统一通过 uv 管理。前端使用 React、TypeScript、Vite、Ant Design 与 Ant Design X，面向桌面浏览器。这些技术已确定，具体依赖版本和锁文件随对应开发任务固定。
 
@@ -195,6 +196,8 @@ go run ./cmd/minisca serve
 配置文件可通过 MINISCA_CONFIG 指定，数据库连接可通过 MINISCA_PG_DSN 指定。模型连接读取 MINISCA_BASE_URL、MINISCA_API_KEY 和 MINISCA_MODEL。`go run ./cmd/minisca llm test` 检查模型连接，会产生真实模型调用。
 
 ### 审查执行与独立评测入口
+
+GitHub 仓库可安装 [合并请求安全审查工作流](docs/specs/GitHub合并请求安全审查.md)。MiniSCA 根据 Git 改动安排调查，生成当前提交的安全审查报告。已通过私有仓库的真实 GitHub 事件、模型调用和单条评论更新验收；公有仓库已通过真实源码导入和模型审查，公有工作流与评论仍待验收。
 
 `go run ./cmd/minisca review run --task <任务编号> --prompt "核对调用关系与已有保护" [--mode scanflow|arbitrate|verify|single] [--workers 2] [--detach]` 默认使用与 Web 一致的 Go ScanFlow 纯 PG 并发引擎（`scanflow`/`arbitrate`），也保留单进程对照模式（`verify` 独立复核 / `single` 单 Agent），不设人为调用次数、Token 或轮次上限（保留调用账本、手动暂停恢复与连续协议异常熔断）。每次模型调用进入 `model_calls` 账本并结算 token 与 `cached_tokens` 用量，公开源码范围限制继续生效。
 

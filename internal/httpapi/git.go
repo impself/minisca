@@ -43,8 +43,8 @@ func (a api) createGitScan(c *gin.Context) {
 		return
 	}
 	idemKey := c.GetHeader("Idempotency-Key")
-	if len(idemKey) > maxIdempotencyKeyBytes {
-		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
+	if len(idemKey) > maxIdempotencyKeyBytes || strings.HasPrefix(idemKey, app.GitHubReviewKeyPrefix) {
+		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制或使用了保留前缀")
 		return
 	}
 	projectID := strings.TrimSpace(body.ProjectID)

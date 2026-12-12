@@ -23,6 +23,26 @@ func (s *Service) executeScanFlowPlan(
 	effScope tools.Scope,
 	config workerhost.Config,
 ) (scanflow.Execution, error) {
+	var rechecks []scanflow.Item
+	githubReview := details.Task.IdempotencyKey != nil && strings.HasPrefix(*details.Task.IdempotencyKey, GitHubReviewKeyPrefix) && run.BusinessContext == nil
+	if githubReview {
+		unchanged := isUnchangedGitHubReview(details, run)
+		var err error
+		rechecks, err = s.planGitHubRechecks(ctx, details, effScope, unchanged)
+		if err != nil {
+			return scanflow.Execution{}, err
+		}
+		if unchanged {
+			return scheduleInvestigations(lease, nil, nil, rechecks)
+		}
+	}
+	if githubReview && len(effScope.Analyze) > 0 {
+		handoffs, err := s.planGitHubChanges(ctx, details, lease, effScope)
+		if err != nil {
+			return scanflow.Execution{Failure: err}, nil
+		}
+		return scheduleInvestigations(lease, handoffs, nil, rechecks)
+	}
 	planCfg := config
 	// 未显式指定 PipelineMode（如 Web serve / 独立 Worker 默认配置）时保持默认开启业务画像；
 	// 显式传入 PipelineMode（如 CLI --mode verify / --mode arbitrate --profile=...）时严格尊重 EnableBusinessProfile。
@@ -54,6 +74,14 @@ func (s *Service) executeScanFlowPlan(
 	if rawBP := ev["business_profile"]; len(rawBP) > 0 && string(rawBP) != "null" {
 		_ = json.Unmarshal(rawBP, &businessProfile)
 	}
+	return scheduleInvestigations(lease, handoffs, businessProfile, rechecks)
+}
+
+func isUnchangedGitHubReview(details TaskDetails, run store.Run) bool {
+	return run.BusinessContext == nil && run.Focus == "" && details.Task.DiffSummary != nil && details.Task.DiffSummary.Unchanged
+}
+
+func scheduleInvestigations(lease scanflow.Lease, handoffs []map[string]any, businessProfile any, rechecks []scanflow.Item) (scanflow.Execution, error) {
 	items := make([]scanflow.Item, 0, len(handoffs))
 	for i, h := range handoffs {
 		key := fmt.Sprintf("I%d", i+1)
@@ -68,6 +96,9 @@ func (s *Service) executeScanFlowPlan(
 		items = append(items, scanflow.Item{Key: key, Payload: payload})
 	}
 	planOut := map[string]any{"investigations": len(items), "handoffs": handoffs}
+	if len(rechecks) > 0 {
+		planOut["prior_rechecks"] = len(rechecks)
+	}
 	if businessProfile != nil {
 		planOut["business_profile"] = businessProfile
 	}
@@ -78,7 +109,7 @@ func (s *Service) executeScanFlowPlan(
 	return scanflow.Execution{
 		Result: result,
 		Next: func(ctx context.Context, tx pgx.Tx) error {
-			return scanflow.ExpandPlan(ctx, tx, lease.Run, items)
+			return scanflow.ExpandPlanWithVerifications(ctx, tx, lease.Run, items, rechecks)
 		},
 	}, nil
 }
@@ -106,6 +137,17 @@ func (s *Service) executeScanFlowInvestigate(
 	}
 	if parsed.StopReason != "model_concluded" {
 		return scanflow.Execution{Failure: fmt.Errorf("investigate %s did not conclude: %s", lease.WorkKey, parsed.StopReason)}, nil
+	}
+	var parentMeta struct {
+		Depth         int      `json:"depth"`
+		ChangeScoped  bool     `json:"change_scoped"`
+		ExpandedPaths []string `json:"expanded_paths"`
+		Scope         struct {
+			FocusFiles []string `json:"focus_files"`
+		} `json:"scope"`
+	}
+	if err := json.Unmarshal(lease.Payload, &parentMeta); err != nil {
+		return scanflow.Execution{Failure: fmt.Errorf("decode investigation scope: %w", err)}, nil
 	}
 
 	// 同文件 >= 2 条候选按每批最多 6 条打包为同文件批量盲审项（VB-n），单候选文件保持独立复核项（V-Cn）。
@@ -162,9 +204,10 @@ func (s *Service) executeScanFlowInvestigate(
 					})
 				}
 				bp := scanFlowBatchVerifyPayload{
-					Batch:    true,
-					FilePath: fpath,
-					Items:    items,
+					Batch:         true,
+					FilePath:      fpath,
+					Items:         items,
+					ExpandedPaths: parentMeta.ExpandedPaths,
 				}
 				b, err := json.Marshal(bp)
 				if err != nil {
@@ -184,6 +227,7 @@ func (s *Service) executeScanFlowInvestigate(
 				TargetLocation:   entry.target,
 				RelatedLocations: entry.related,
 				CheckFocus:       entry.focus,
+				ExpandedPaths:    parentMeta.ExpandedPaths,
 			}
 			b, err := json.Marshal(vp)
 			if err != nil {
@@ -197,11 +241,8 @@ func (s *Service) executeScanFlowInvestigate(
 	}
 
 	// 动态子任务：仅当父调查深度为 0 且 Python 返回合法 spawned_subtasks 时原子创建子 investigate 工作项（最多 3 条）。
-	var parentMeta struct {
-		Depth int `json:"depth"`
-	}
-	_ = json.Unmarshal(lease.Payload, &parentMeta)
 	var subtaskItems []scanflow.Item
+	var expandedPaths []string
 	if parentMeta.Depth == 0 && len(ev["spawned_subtasks"]) > 0 && string(ev["spawned_subtasks"]) != "null" {
 		var rawSubs []scanFlowSpawnedSubtask
 		if json.Unmarshal(ev["spawned_subtasks"], &rawSubs) == nil {
@@ -224,6 +265,19 @@ func (s *Service) executeScanFlowInvestigate(
 				} else if len(sub.TargetPaths) > 0 {
 					subPayload["scope"] = map[string]any{"focus_files": sub.TargetPaths}
 				}
+				if parentMeta.ChangeScoped {
+					paths, err := s.validateGitHubExpansion(ctx, lease, effScope, parentMeta.Scope.FocusFiles, sub)
+					if err != nil {
+						return scanflow.Execution{}, err
+					}
+					if len(paths) == 0 {
+						continue
+					}
+					subPayload["expanded_paths"] = paths
+					expandedPaths = append(expandedPaths, paths...)
+					subPayload["scope"] = map[string]any{"focus_files": sub.TargetPaths}
+					subPayload["scope_expansion"] = gitHubScopeExpansion{Paths: paths, Reason: sub.OpenQuestion, Refs: sub.BasisRefs}
+				}
 				if parsed.BusinessProfile != nil {
 					subPayload["business_profile"] = parsed.BusinessProfile
 				}
@@ -239,9 +293,20 @@ func (s *Service) executeScanFlowInvestigate(
 	return scanflow.Execution{
 		Result: reportRaw,
 		Next: func(ctx context.Context, tx pgx.Tx) error {
-			return scanflow.ExpandInvestigateWithSubtasks(ctx, tx, lease.Run, lease.WorkKey, verifyItems, subtaskItems)
+			return recordInvestigationWork(ctx, tx, lease, verifyItems, subtaskItems, expandedPaths)
 		},
 	}, nil
+}
+
+func recordInvestigationWork(ctx context.Context, tx pgx.Tx, lease scanflow.Lease, verifies, subtasks []scanflow.Item, expandedPaths []string) error {
+	if err := scanflow.ExpandInvestigateWithSubtasks(ctx, tx, lease.Run, lease.WorkKey, verifies, subtasks); err != nil {
+		return err
+	}
+	if len(expandedPaths) == 0 {
+		return nil
+	}
+	slices.Sort(expandedPaths)
+	return store.RecordGitHubScopeExpansion(ctx, tx, lease.Run.ScanID, lease.Run.RunID, slices.Compact(expandedPaths))
 }
 
 func collectRelatedLocations(cand reportFinding, target scanFlowLocation) []scanFlowLocation {

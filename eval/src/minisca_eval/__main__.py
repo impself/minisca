@@ -6,6 +6,7 @@ import urllib.request
 from pathlib import Path
 
 from .business_review import prepare_blind_review
+from .git_pair import write_git_pair
 from .owasp import collect_report_docs, load_owasp_expected, render_owasp_markdown, score_owasp
 from .scorer import load_labels, render_comparison_markdown, score_report
 
@@ -35,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     p_blind.add_argument("--verify", required=True, type=Path, help="独立复核组的持久化报告")
     p_blind.add_argument("--out", required=True, type=Path, help="保存评审材料和分组对照表的新目录")
 
+    p_git = sub.add_parser("git-pair", help="核对同源码同模型的增量与全量报告，生成匿名评审材料")
+    p_git.add_argument("--incremental", required=True, type=Path, help="增量审查导出的 JSON")
+    p_git.add_argument("--full", required=True, type=Path, help="全量审查导出的 JSON")
+    p_git.add_argument("--out", required=True, type=Path, help="匿名评审材料输出目录")
+
     p_owasp = sub.add_parser("owasp-score", help="按 OWASP Benchmark expectedresults CSV 离线计分（TPR/FPR/Youden）")
     p_owasp.add_argument("--expected", required=True, type=Path, help="OWASP expectedresults-*.csv 文件路径")
     p_owasp.add_argument("--report", action="append", required=True, type=Path,
@@ -54,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_fetch(args)
     if args.command == "blind-business":
         prepare_blind_review(args.single, args.verify, args.out)
+        return 0
+    if args.command == "git-pair":
+        write_git_pair(args.incremental, args.full, args.out)
         return 0
     if args.command == "owasp-score":
         return _cmd_owasp_score(args)

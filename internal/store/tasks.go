@@ -33,16 +33,24 @@ type AffectedEntrypoint struct {
 	End           int    `json:"end"`
 }
 
-// SnapshotDiffSummary 记录相对于基线任务的确定性文件变更与受影响入口。
+type ChangedLineRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// SnapshotDiffSummary 记录基准版本与新版之间的文件变更和受影响入口。
 type SnapshotDiffSummary struct {
-	BaseTaskID                string               `json:"base_task_id"`
-	BaseCommit                string               `json:"base_commit,omitempty"`
-	HeadCommit                string               `json:"head_commit,omitempty"`
-	Added                     []string             `json:"added"`
-	Modified                  []string             `json:"modified"`
-	Deleted                   []string             `json:"deleted"`
-	AffectedEntrypoints       []AffectedEntrypoint `json:"affected_entrypoints,omitempty"`
-	AffectedEntrypointsStatus string               `json:"affected_entrypoints_status,omitempty"`
+	BaseTaskID                string                        `json:"base_task_id"`
+	BaseCommit                string                        `json:"base_commit,omitempty"`
+	HeadCommit                string                        `json:"head_commit,omitempty"`
+	Added                     []string                      `json:"added"`
+	Modified                  []string                      `json:"modified"`
+	Deleted                   []string                      `json:"deleted"`
+	ChangedLines              map[string][]ChangedLineRange `json:"changed_lines,omitempty"`
+	AffectedEntrypoints       []AffectedEntrypoint          `json:"affected_entrypoints,omitempty"`
+	AffectedEntrypointsStatus string                        `json:"affected_entrypoints_status,omitempty"`
+	ExpandedReason            string                        `json:"expanded_reason,omitempty"`
+	Unchanged                 bool                          `json:"unchanged,omitempty"`
 }
 
 // Task 对应 tasks 表。ID 为 uuid 字符串（服务端 uuidv7()

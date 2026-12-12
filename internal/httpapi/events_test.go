@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/impself/minisca/internal/app"
+	"github.com/impself/minisca/internal/store"
 )
 
 // readSSE 在真实 HTTP 服务器上打开事件流，收集到满足条件或超时，
@@ -138,6 +139,43 @@ func TestScanEventsResume(t *testing.T) {
 				t.Fatalf("应从较大的游标续传 import.completed:\n%s", body)
 			}
 		})
+	}
+}
+
+func TestScanEventsStreamsCommittedGitHubExpansion(t *testing.T) {
+	_, svc := newTestRouter(t)
+	archive := writeSourceZip(t, "related.go", "package main\n")
+	imported, err := svc.ImportTask(t.Context(), archive, app.ScanInput{Goal: "检查相关源码"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanID := imported.Task.ID
+	runID, err := svc.Store.StartReview(t.Context(), scanID, *imported.Task.SourceDigest, "local-check", "", "", store.RunIdempotency{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := svc.Store.Pool().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if err := store.RecordGitHubScopeExpansion(t.Context(), tx, scanID, runID, []string{"related.go"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(newRouter(svc, 30*time.Millisecond, time.Hour))
+	t.Cleanup(server.Close)
+	endpoint := server.URL + "/api/scans/" + scanID + "/events"
+	body := readSSE(t, endpoint, map[string]string{"Last-Event-ID": "2"}, 99, time.Second)
+	for _, want := range []string{"event: run.scope_expanded", `"run_id":"` + runID + `"`, `"paths":["related.go"]`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in event stream: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "event: import.") || strings.Count(body, "event: run.scope_expanded") != 1 {
+		t.Fatalf("unexpected expansion event replay: %s", body)
 	}
 }
 

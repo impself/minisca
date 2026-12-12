@@ -28,7 +28,13 @@ func (s *Service) executeScanFlowVerify(
 	}
 
 	var vp scanFlowVerifyPayload
-	if err := json.Unmarshal(lease.Payload, &vp); err != nil || vp.TargetLocation.Path == "" {
+	if err := json.Unmarshal(lease.Payload, &vp); err != nil {
+		return scanflow.Execution{Failure: fmt.Errorf("decode verify stage payload: %w", err)}, nil
+	}
+	if vp.PriorFinding != nil {
+		return s.executeGitHubRecheck(ctx, lease, details, run, effScope, config, *vp.PriorFinding)
+	}
+	if vp.TargetLocation.Path == "" {
 		return scanflow.Execution{Failure: errors.New("invalid verify stage payload")}, nil
 	}
 	neutralQ := fmt.Sprintf("请独立审查快照内 %s:%d-%d 及其关联调用方与保护措施，判断该位置是否存在成立的安全漏洞、已有可靠保护措施，或证据不足以定论。",

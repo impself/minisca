@@ -110,8 +110,8 @@ func (a api) validateUploadForm(c *gin.Context) (uploadForm, bool) {
 		skillIDs: parseSkillIDs(c.PostForm("skills")),
 		idemKey:  c.GetHeader("Idempotency-Key"),
 	}
-	if len(form.idemKey) > maxIdempotencyKeyBytes {
-		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制")
+	if len(form.idemKey) > maxIdempotencyKeyBytes || strings.HasPrefix(form.idemKey, app.GitHubReviewKeyPrefix) {
+		respondError(c, http.StatusBadRequest, "invalid_idempotency_key", "提交键超过长度限制或使用了保留前缀")
 		return uploadForm{}, false
 	}
 	// 可选项目归属：选中项目范围时新会话直接挂到该项目下。

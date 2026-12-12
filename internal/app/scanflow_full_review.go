@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/impself/minisca/internal/modelgate"
@@ -40,6 +41,15 @@ func (s *Service) ExecuteScanFlowWork(ctx context.Context, lease scanflow.Lease,
 	if details.Task.SourceDigest == nil || *details.Task.SourceDigest != lease.SnapshotDigest {
 		return scanflow.Execution{Failure: errors.New("snapshot digest mismatch")}, nil
 	}
+	if len(details.Task.AnalyzePaths) > 0 && (lease.Kind == "investigate" || lease.Kind == "verify") {
+		var input struct {
+			ExpandedPaths []string `json:"expanded_paths"`
+		}
+		if err := json.Unmarshal(lease.Payload, &input); err != nil {
+			return scanflow.Execution{Failure: fmt.Errorf("decode work scope: %w", err)}, nil
+		}
+		details.Task.AnalyzePaths = slices.Concat(details.Task.AnalyzePaths, input.ExpandedPaths)
+	}
 	effScope := tools.Scope{
 		Focus:    run.Focus,
 		Analyze:  details.Task.AnalyzePaths,
@@ -69,11 +79,13 @@ type scanFlowLocation struct {
 // scanFlowVerifyPayload 是 investigate 传给 verify 的物理盲复核载荷：
 // 严禁包含 Worker 的 title/description/poc/impact/trace/verdict，仅允许正则校验后的中立 check_focus（如 CWE-798）。
 type scanFlowVerifyPayload struct {
-	InvestigateKey   string             `json:"investigate_key"`
-	CandidateIndex   int                `json:"candidate_index"`
-	TargetLocation   scanFlowLocation   `json:"target_location"`
-	RelatedLocations []scanFlowLocation `json:"related_locations,omitempty"`
-	CheckFocus       string             `json:"check_focus,omitempty"`
+	InvestigateKey   string               `json:"investigate_key"`
+	CandidateIndex   int                  `json:"candidate_index"`
+	TargetLocation   scanFlowLocation     `json:"target_location"`
+	RelatedLocations []scanFlowLocation   `json:"related_locations,omitempty"`
+	CheckFocus       string               `json:"check_focus,omitempty"`
+	ExpandedPaths    []string             `json:"expanded_paths,omitempty"`
+	PriorFinding     *gitHubFindingReview `json:"prior_finding,omitzero"`
 }
 
 type scanFlowBatchVerifyItem struct {
@@ -86,9 +98,10 @@ type scanFlowBatchVerifyItem struct {
 }
 
 type scanFlowBatchVerifyPayload struct {
-	Batch    bool                      `json:"batch"`
-	FilePath string                    `json:"file_path"`
-	Items    []scanFlowBatchVerifyItem `json:"items"`
+	Batch         bool                      `json:"batch"`
+	FilePath      string                    `json:"file_path"`
+	Items         []scanFlowBatchVerifyItem `json:"items"`
+	ExpandedPaths []string                  `json:"expanded_paths,omitempty"`
 }
 
 type scanFlowSpawnedSubtask struct {
@@ -98,6 +111,7 @@ type scanFlowSpawnedSubtask struct {
 	Scope        map[string]any `json:"scope,omitempty"`
 	ParentWorkID string         `json:"parent_work_id,omitempty"`
 	Depth        int            `json:"depth"`
+	BasisRefs    []reportRef    `json:"basis_refs,omitempty"`
 }
 
 type scanFlowVerifierVerdict struct {
@@ -114,6 +128,7 @@ type scanFlowVerifyResult struct {
 	Verdict        *scanFlowVerifierVerdict `json:"verdict,omitempty"`
 	Items          []scanFlowVerifyResult   `json:"items,omitempty"`
 	StopReason     string                   `json:"stop_reason"`
+	PriorFinding   *gitHubFindingReview     `json:"prior_finding,omitzero"`
 }
 
 var scanFlowCWERegex = regexp.MustCompile(`(?i)\bCWE-(\d{1,5})\b`)

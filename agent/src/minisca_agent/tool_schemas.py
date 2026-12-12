@@ -210,6 +210,10 @@ def worker_tool_schemas() -> list[dict]:
             "title": {"type": "string", "description": "子任务标题"},
             "target_paths": {"type": "array", "items": {"type": "string"}, "description": "子任务聚焦的目标文件路径列表"},
             "open_question": {"type": "string", "description": "需要子任务核查的具体安全问题与已知上下文线索"},
+            "basis_refs": {"type": "array", "description": "GitHub 增量调查须引用本任务已读的改动文件和拟扩大的文件，说明两者为何相关", "items": {
+                "type": "object", "properties": {"path": {"type": "string"}, "start": {"type": "integer"}, "end": {"type": "integer"}},
+                "required": ["path", "start", "end"],
+            }},
         },
         required=["title", "target_paths", "open_question"],
     )

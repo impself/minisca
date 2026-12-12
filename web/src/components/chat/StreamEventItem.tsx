@@ -20,6 +20,7 @@ export function StreamEventItem({ event, onInspectFile }: StreamEventItemProps) 
         <span className={`ms-event-chip ms-event-chip--${view.tone}`}>
           {view.label}
         </span>
+        {event.type === 'run.scope_expanded' && <span className="ms-event-paths">{event.payload.paths.join('、')}</span>}
         <time className="ms-mono" title={formatTime(event.createdAt)}>{formatClock(new Date(event.createdAt))}</time>
       </li>
     );

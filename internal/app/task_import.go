@@ -22,16 +22,18 @@ type ImportResult struct {
 }
 
 type ScanInput struct {
-	Goal       string
-	Key        string
-	SourceKind string
-	GitURL     string
-	GitRef     string
-	GitCommit  string
-	ProjectID  string
-	BaseTaskID string
-	SkillIDs   []string
-	Scope      tools.Scope
+	Goal         string
+	Key          string
+	SourceKind   string
+	GitURL       string
+	GitRef       string
+	GitCommit    string
+	ProjectID    string
+	BaseTaskID   string
+	SkillIDs     []string
+	Scope        tools.Scope
+	githubReview bool
+	githubDiff   *store.SnapshotDiffSummary
 }
 
 // ErrIdempotencyConflict 表示提交键已绑定不同内容（摘要不一致），拒绝新任务。
@@ -118,7 +120,13 @@ func (s *Service) importTask(ctx context.Context, zipPath string, input ScanInpu
 	task.DiffSummary = staged.diff
 	if s.autoRun {
 		if staged.diff != nil {
-			runInput.ComposedGoal += formatIncrementalGoalHint(staged.diff)
+			if staged.diff.Unchanged {
+				runInput.ComposedGoal += "\n当前源码快照与上一版完全一致。"
+			} else if staged.diff.ExpandedReason != "" {
+				runInput.ComposedGoal += "\n审查范围已更新：" + staged.diff.ExpandedReason
+			} else if staged.diff.BaseTaskID != "" {
+				runInput.ComposedGoal += formatIncrementalGoalHint(staged.diff)
+			}
 		}
 		runInput.TaskID, runInput.SnapshotDigest = task.ID, staged.digest
 		s.goRun(func() { s.autoExecute(runInput) })
@@ -146,16 +154,35 @@ func (s *Service) stageImport(ctx context.Context, taskID, zipPath, taskDir stri
 	for _, file := range snap.Files {
 		paths = append(paths, file.Path)
 	}
-	var diffSummary *store.SnapshotDiffSummary
+	diffSummary := input.githubDiff
 	analyzePaths := input.Scope.Analyze
 	if input.BaseTaskID != "" {
 		var changed []string
 		diffSummary, changed, err = buildIncrementalDiff(ctx, base.Task, base.Files, snap, taskDir, input.GitCommit, input.Scope.DenyRead)
+		if input.githubReview && errors.Is(err, ErrNoChangedFiles) {
+			_, _, deleted := diffSnapshots(base.Files, snap.Files)
+			diffSummary = &store.SnapshotDiffSummary{BaseTaskID: base.Task.ID, HeadCommit: input.GitCommit, Added: []string{}, Modified: []string{}, Deleted: deleted}
+			if base.Task.GitCommit != nil {
+				diffSummary.BaseCommit = *base.Task.GitCommit
+			}
+			if len(deleted) == 0 && base.Task.SourceDigest != nil && *base.Task.SourceDigest == snap.Digest {
+				diffSummary.Unchanged = true
+			} else {
+				diffSummary.ExpandedReason = "本次没有可单独检查的新增或修改文件，扩大到全量审查"
+			}
+			err = nil
+		}
 		if err != nil {
 			return stagedImport{}, err
 		}
-		if len(analyzePaths) == 0 {
+		if input.githubReview && !diffSummary.Unchanged && diffSummary.ExpandedReason == "" && (len(diffSummary.Deleted) > 0 || diffSummary.AffectedEntrypointsStatus != "complete") {
+			diffSummary.ExpandedReason = "包含文件删除或无法完整识别受影响入口，扩大到全量审查"
+		}
+		if diffSummary.ExpandedReason == "" && len(analyzePaths) == 0 {
 			analyzePaths = changed
+		}
+		if diffSummary.ExpandedReason == "" && input.githubDiff != nil {
+			diffSummary.ChangedLines = input.githubDiff.ChangedLines
 		}
 	}
 	resolvedScope := tools.Scope{Focus: input.Scope.Focus, Analyze: analyzePaths, DenyRead: input.Scope.DenyRead}

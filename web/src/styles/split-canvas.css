@@ -205,6 +205,23 @@
   height: 20px;
 }
 
+/* 基准条里的回链：跳回本次复审的上一版会话。 */
+.ms-baseline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ms-text-2);
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.ms-baseline-link:hover {
+  color: var(--ms-accent);
+}
+
 .ms-import-error-box {
   padding: 8px 16px 0;
 }
@@ -357,6 +374,151 @@
   color: var(--ms-accent);
 }
 
+/* 影响预检卡：导入时确定的改动与入口摘要，不依赖模型结果。 */
+.ms-precheck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-surface);
+  font-size: 12px;
+}
+
+.ms-precheck-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ms-precheck-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ms-text);
+  font-weight: 500;
+}
+
+.ms-precheck-base {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ms-text-2);
+}
+
+button.ms-precheck-base {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+button.ms-precheck-base:hover {
+  color: var(--ms-accent);
+}
+
+.ms-precheck-toggle {
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--ms-border);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-surface-2);
+  color: var(--ms-text-2);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.ms-precheck-toggle:hover {
+  border-color: var(--ms-accent);
+  color: var(--ms-text);
+}
+
+.ms-precheck-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ms-precheck-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.ms-precheck-row .ms-label {
+  flex: none;
+  min-width: 28px;
+}
+
+.ms-precheck-value {
+  min-width: 0;
+  color: var(--ms-text-2);
+}
+
+.ms-precheck-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  padding-top: 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--ms-hairline);
+}
+
+.ms-precheck-detail p {
+  margin: 0 0 2px;
+}
+
+.ms-precheck-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-precheck-link {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  width: 100%;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--ms-radius-sm);
+  background: transparent;
+  color: var(--ms-text);
+  font-family: var(--ms-code-font);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ms-precheck-link:hover {
+  background: var(--ms-hover-bg);
+  color: var(--ms-accent);
+}
+
+.ms-precheck-loc {
+  flex: none;
+  max-width: 55%;
+  color: var(--ms-text-3);
+  overflow-wrap: anywhere;
+}
+
+.ms-precheck-removed {
+  display: block;
+  padding: 2px 4px;
+  color: var(--ms-text-3);
+  font-family: var(--ms-code-font);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 /* ── 结构化取证推理流 ───────────────────────── */
 
 .ms-round-stream {
@@ -382,6 +544,10 @@
   margin-left: auto;
   color: var(--ms-text-3);
   font-size: 10.5px;
+}
+
+.ms-event-paths {
+  overflow-wrap: anywhere;
 }
 
 .ms-round-card {

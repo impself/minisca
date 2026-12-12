@@ -53,9 +53,9 @@ def prepare_blind_review(single: Path, verify: Path, out: Path) -> None:
         (out / name).write_text(json.dumps(content, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def blind_report(report: dict) -> dict:
+def blind_report(report: dict, *, candidate_fields: tuple[str, ...] = ()) -> dict:
     groups = {
-        "candidates": ("title", "description", "impact", "rule_ids"),
+        "candidates": ("title", "description", "impact", "rule_ids", *candidate_fields),
         "excluded": ("title", "reason", "rule_ids"),
         "open_items": ("kind", "detail", "rule_ids"),
     }
